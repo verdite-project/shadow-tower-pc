@@ -1,0 +1,52 @@
+/*
+ * LIBETC: VSync and the callback system. There are no interrupts: each VSync
+ * is one simulated vertical blank, and the work the PS1 did in its interrupt
+ * handlers (root counter events, CD-ROM callbacks, the controllers) runs at
+ * that point (port_vblank). M0 runs as fast as it can; nothing waits for real
+ * time.
+ */
+#include <LIBETC.H>
+#include <port/host.h>
+#include <port/overlays.h>
+#include "sdk.h"
+
+void port_vblank(void) {
+    port_vblank_count++;
+    port_events_vblank();
+    port_pad_vblank();
+    port_cd_vblank();
+    if (port_options.frames > 0 && port_frame_hook_calls >= (unsigned int)port_options.frames) {
+        port_log("[port] reached %u main-loop frames\n", port_frame_hook_calls);
+        port_exit(0, "frame limit reached");
+    }
+    if (port_options.max_vblanks > 0 && port_vblank_count >= (unsigned int)port_options.max_vblanks) {
+        port_log("[port] %u main-loop frames ran before the vblank limit\n", port_frame_hook_calls);
+        port_exit(2, "vblank limit reached before the frame limit");
+    }
+}
+
+/* VSync(0) waits for the next vertical blank, VSync(n > 1) for the n-th since
+ * the last VSync; VSync(-1) gives the vertical blanks so far, VSync(1) the
+ * horizontal ones since the last (none here). */
+int VSync(int mode) {
+    int i;
+
+    if (mode < 0) {
+        return (int)port_vblank_count;
+    }
+    if (mode == 1) {
+        return 0;
+    }
+    for (i = 0; i < (mode == 0 ? 1 : mode); i++) {
+        port_vblank();
+    }
+    return 0;
+}
+
+int ResetCallback(void) {
+    return 0;
+}
+
+int StopCallback(void) {
+    return 0;
+}
