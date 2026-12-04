@@ -21,34 +21,33 @@
 #ifndef ST_INLINE_C_H
 #define ST_INLINE_C_H
 
-#include <stdint.h>
-#include <string.h>
+#include "gte_stdint.h"
 
 #include "gte.h"
 
 static inline uint32_t stgte_rd32(const void *p, unsigned off)
 {
     uint32_t v;
-    memcpy(&v, (const uint8_t *)p + off, 4);
+    __builtin_memcpy(&v, (const uint8_t *)p + off, 4);
     return v; /* hosts are little-endian, like the PS1 */
 }
 
 static inline void stgte_wr32(void *p, unsigned off, uint32_t v)
 {
-    memcpy((uint8_t *)p + off, &v, 4);
+    __builtin_memcpy((uint8_t *)p + off, &v, 4);
 }
 
 static inline uint32_t stgte_rd16u(const void *p, unsigned off)
 {
     uint16_t v;
-    memcpy(&v, (const uint8_t *)p + off, 2);
+    __builtin_memcpy(&v, (const uint8_t *)p + off, 2);
     return v;
 }
 
 static inline void stgte_wr16(void *p, unsigned off, uint32_t v)
 {
     uint16_t h = (uint16_t)v;
-    memcpy((uint8_t *)p + off, &h, 2);
+    __builtin_memcpy((uint8_t *)p + off, &h, 2);
 }
 
 /* ---- type 1: loads ------------------------------------------------------ */

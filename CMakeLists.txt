@@ -102,10 +102,12 @@ set(ST_GAME_INCLUDES ${CMAKE_SOURCE_DIR}/port/override ${ST_SRC}/include ${CMAKE
 # NULL as a pointer, as the PS1's int 0 was pointer-sized there: it is passed through `...` (effect_spawn)
 set(ST_GAME_DEFINES "NULL=((void *)0)")
 # the C GTE's DMPSX packet stores (gte_stsxy3_*) write the port's LIBGPU.H POLY_* members by name
-list(APPEND ST_GAME_DEFINES STGTE_HAVE_LIBGPU)
+# and its headers take their fixed-width types from the compiler, not the host's <stdint.h>
+list(APPEND ST_GAME_DEFINES STGTE_HAVE_LIBGPU STGTE_NO_HOST_HEADERS)
 # The SDK's and the game's `long` is a 32-bit word (VECTOR, MATRIX.t, player_hit's `long *`), as it
 # is on Windows. On an LP64 host (Linux) the game side is compiled with long as int. Game-side code
-# (the game, port/sdk, port/gte) therefore never includes a host header but the compiler's own.
+# (the game, port/sdk, and the port/gte headers they include) therefore never includes a host header
+# but the compiler's own.
 if(NOT WIN32)
     list(APPEND ST_GAME_DEFINES "long=int")
 endif()

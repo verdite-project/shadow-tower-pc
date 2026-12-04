@@ -13,7 +13,7 @@
 #ifndef ST_GTE_H
 #define ST_GTE_H
 
-#include <stdint.h>
+#include "gte_stdint.h"
 
 #ifdef __cplusplus
 extern "C" {

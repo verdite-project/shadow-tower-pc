@@ -13,8 +13,7 @@
 #ifndef ST_LIBGTE_H
 #define ST_LIBGTE_H
 
-#include <stddef.h>
-#include <stdint.h>
+#include "gte_stdint.h"
 
 #include "gte.h"
 
@@ -156,7 +155,7 @@ void stgte_tables_init(void);
 /* The generated table block, laid out like ST.EXE's (0x80081710 onwards,
  * little-endian halfwords): sin[1025], gap, catan[12] words, sqrt[192],
  * gap, isqrt[192], gap, sincos[4096] words, ratan[1025]. */
-const int16_t *stgte_tables_image(size_t *halfwords);
+const int16_t *stgte_tables_image(__typeof__(sizeof(0)) *halfwords); /* size_t */
 
 #ifdef __cplusplus
 }
