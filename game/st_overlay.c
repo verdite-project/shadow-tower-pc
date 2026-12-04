@@ -1,0 +1,63 @@
+/*
+ * Installing an FDAT overlay. On the PS1, ST.EXE reads FDAT.T member
+ * area * 10 + 2 to the overlay area (overlay_area_start) and then calls through
+ * the handler table at overlay_area_start + 4 (area_load.c). Here all 36
+ * overlays are linked into the program (CMakeLists.txt, port/include/port/
+ * overlays.h). The read still happens, so the CD layer reports the first
+ * sector; its id word names the overlay. Then, as a load from disc would:
+ * - the overlay's .data and .bss start over (port_image_reset), and
+ * - ST.EXE's handler-table pointer (overlay_area_hooks, which area_load_update
+ *   copies to area_state.hooks once the read is done) is pointed at the
+ *   overlay's native table (64-bit pointers to its renamed functions) instead
+ *   of the bytes read from disc. Those bytes are left alone: the read's
+ *   checksum covers them.
+ */
+#include <kf/lib/types.h>
+#include <kf/lib/null.h>
+#include <game/area/area.h>
+#include <game/area/hooks.h>
+#include <game/core/data.h>
+#include <maps/fdat_header.h>
+#include <MEMORY.H>
+#include <port/host.h>
+#include <port/images.h>
+#include <port/overlays.h>
+
+unsigned int port_frame_hook_calls;
+static AreaHook frame_hook;
+static AreaHooks overlay_hooks;
+
+/* the current overlay's frame handler, counted: one call per main-loop frame */
+static void counted_frame_hook(void) {
+    port_frame_hook_calls++;
+    frame_hook();
+}
+
+void port_overlay_copied(void *dest, unsigned int bytes) {
+    const PortOverlay *overlay = NULL;
+    const FdatHeader *header;
+    s32 id;
+    int i;
+
+    if ((u8 *)dest != overlay_area_start || bytes < 4) {
+        return;
+    }
+    memcpy(&id, dest, sizeof id);
+    for (i = 0; i < port_overlay_count; i++) {
+        if (((const FdatHeader *)port_overlays[i].header)->id == id) {
+            overlay = &port_overlays[i];
+            break;
+        }
+    }
+    if (overlay == NULL) {
+        port_log("[overlay] no linked overlay has id %d\n", id);
+        port_exit(1, "unknown FDAT overlay");
+    }
+    port_log("[overlay] %s (area %d) loaded at vblank %u\n", overlay->file, overlay->area, port_vblank_count);
+    port_image_reset(overlay->image);
+    header = (const FdatHeader *)overlay->header;
+    overlay_hooks = header->hooks;
+    frame_hook = overlay_hooks.frame;
+    overlay_hooks.frame = counted_frame_hook;
+    overlay_area_hooks = (u8 *)&overlay_hooks;
+}

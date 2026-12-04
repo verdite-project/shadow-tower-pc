@@ -23,4 +23,4 @@ Versus mode (VS.EXE) comes after the main game.
 
 ## Status
 
-Just started. Nothing builds yet.
+M0 in progress: ST.EXE and the 36 map overlays build as one native 64-bit program (Windows and Linux) that boots headless into the main loop. See [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
