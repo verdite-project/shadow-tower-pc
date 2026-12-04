@@ -1,2 +1,2 @@
-/* LIBGTE.H: the C GTE's (port/gte/, owned by the GTE work). */
+/* LIBGTE.H: the C GTE's LIBGTE (port/gte/libgte.h). */
 #include "../../gte/libgte.h"

@@ -101,9 +101,13 @@ set(ST_GAME_INCLUDES ${CMAKE_SOURCE_DIR}/port/override ${ST_SRC}/include ${CMAKE
     ${CMAKE_SOURCE_DIR}/port/include)
 # NULL as a pointer, as the PS1's int 0 was pointer-sized there: it is passed through `...` (effect_spawn)
 set(ST_GAME_DEFINES "NULL=((void *)0)")
+# the C GTE's DMPSX packet stores (gte_stsxy3_*) write the port's LIBGPU.H POLY_* members by name
+# and its headers take their fixed-width types from the compiler, not the host's <stdint.h>
+list(APPEND ST_GAME_DEFINES STGTE_HAVE_LIBGPU STGTE_NO_HOST_HEADERS)
 # The SDK's and the game's `long` is a 32-bit word (VECTOR, MATRIX.t, player_hit's `long *`), as it
 # is on Windows. On an LP64 host (Linux) the game side is compiled with long as int. Game-side code
-# (the game, port/sdk, port/gte) therefore never includes a host header but the compiler's own.
+# (the game, port/sdk, and the port/gte headers they include) therefore never includes a host header
+# but the compiler's own.
 if(NOT WIN32)
     list(APPEND ST_GAME_DEFINES "long=int")
 endif()
@@ -269,8 +273,19 @@ string(APPEND text "};\nconst int port_image_count = ${image_count};\n")
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/gen/image_table.c CONTENT "${text}" @ONLY)
 
 # ---- The PS1 side ----------------------------------------------------------------------------------
-# port/sdk and port/gte are compiled like the game (they see its headers and the SDK's, not the host's);
+# port/sdk is compiled like the game (it sees the game's headers and the SDK's, not the host's);
 # port/platform is host code and sees only the host's headers and port/include.
+enable_testing()
+
+# port/gte: the C GTE, LIBGTE and the DMPSX macros (st_gte, with its own unit tests). Its headers are
+# included by game code through port/sdk/include/{INLINE_C,GTEMAC,LIBGTE}.H; its .c files are host code
+# with fixed-width types. With the port's LIBGPU.H, RCpoly* and gte_stsxy3_* write the POLY_* records by
+# member name; primitives are linked into ordering tables through stgte_prim_addr, which port/sdk/gpu.c
+# points at the same 24-bit link setaddr() stores.
+set(ST_GTE_LIBGPU_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/port/sdk/include CACHE PATH
+    "Directory containing the port's LIBGPU.H (port/gte)" FORCE)
+add_subdirectory(port/gte)
+
 add_library(st_sdk STATIC
     port/sdk/api.c
     port/sdk/card.c
@@ -282,7 +297,6 @@ add_library(st_sdk STATIC
     port/sdk/pad.c
     port/sdk/press.c
     port/sdk/snd.c
-    port/gte/gte_stub.c
     game/st_creature_types.c
     game/st_overlay.c
     game/st_programs.c
@@ -300,7 +314,7 @@ target_include_directories(st_platform PUBLIC port/include)
 target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(shadowtower port/platform/main.c ${ST_LINK_OBJECTS})
-target_link_libraries(shadowtower PRIVATE st_sdk st_platform st_sdk)
+target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_platform st_sdk)
 # Two ST.EXE objects each define a variable retail's linker merged as COMMON (cmake/check_duplicates.cmake):
 # the first definition takes every reference. The st_duplicates test allows only those.
 set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
@@ -311,7 +325,8 @@ if(NOT WIN32)
 endif()
 
 # ---- Tests ---------------------------------------------------------------------------------------
-enable_testing()
+# (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last
+# checks LIBGTE's generated tables against ST_RETAIL_EXE/ST_RETAIL_VS_EXE when they are set)
 # every overlay's and ST's .data/.bss symbols lie between their image's markers
 add_test(NAME image_layout
     COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DEXE=$<TARGET_FILE:shadowtower> "-DIMAGES=${ST_IMAGES}"

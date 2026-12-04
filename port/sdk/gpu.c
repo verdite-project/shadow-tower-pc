@@ -6,6 +6,7 @@
  */
 #include <kf/lib/null.h>
 #include <LIBGPU.H>
+#include <LIBGTE.H>
 #include <MEMORY.H>
 #include <port/stubs.h>
 
@@ -88,8 +89,15 @@ int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
     return 0;
 }
 
+/* The ordering-table link of a primitive, as setaddr() stores it: the low 24 bits of its address.
+ * LIBGTE's RCpoly* link the primitives they write through this (port/gte, stgte_prim_addr). */
+static uint32_t gpu_prim_link(const void *prim) {
+    return (uint32_t)(usize)prim & 0xffffffu;
+}
+
 int ResetGraph(int mode) {
     (void)mode;
+    stgte_prim_addr = gpu_prim_link;
     return 0;
 }
 

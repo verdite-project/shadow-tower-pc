@@ -1,2 +1,2 @@
-/* DMPSX's INLINE_C.H: the C GTE's macros (port/gte/, owned by the GTE work). */
+/* DMPSX's INLINE_C.H: the C GTE's (port/gte/inline_c.h). */
 #include "../../gte/inline_c.h"

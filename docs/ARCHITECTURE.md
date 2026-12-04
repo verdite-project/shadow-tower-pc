@@ -1,14 +1,15 @@
 # Architecture (M0)
 
 M0 compiles ST.EXE's game code and the 36 FDAT.T map overlays from the decomp
-as one native 64-bit program and runs it headless. There is no renderer, no
-audio and no GTE yet; the SDK is replaced by host code under `port/sdk/`.
+as one native 64-bit program and runs it headless. There is no renderer and no
+audio yet; the SDK is replaced by host code under `port/sdk/`, and the GTE
+(COP2) by the C GTE in `port/gte/`.
 
 ```
 port/platform/   host side: main, logging and crashes, disc image, host buffers, image reset
 port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
 port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
-port/gte/        GTE and LIBGTE (stubs here; the C GTE lands from branch m0/gte)
+port/gte/        the C GTE, DMPSX INLINE_C.H/GTEMAC.H and LIBGTE (st_gte; port/gte/README.md)
 port/override/   decomp headers the port replaces (searched before the decomp's include/)
 game/            port-side game code: the program state machine, overlay install, ST bounds
 cmake/           units.toml reader, decomp staging, overlay renaming, layout tests
@@ -26,18 +27,23 @@ units except `st.rdata_bss_bounds` form the `st_game` object library; that
 one unit is replaced by `game/units/st/rdata_bss_bounds.c`, which places the
 overlay area in the host's main RAM buffer.
 
-Game-side code (game units, `port/sdk`, `port/gte`, `game/`) sees only the
-port's headers, the decomp's and the compiler's own. Host code
+Game-side code (game units, `port/sdk`, `game/`, and the `port/gte` headers
+they include) sees only the port's headers, the decomp's and the compiler's
+own. `port/gte`'s `.c` files are host code with fixed-width types; its headers
+take those types from the compiler (`gte_stdint.h`, `STGTE_NO_HOST_HEADERS`)
+when game code includes them. Host code
 (`port/platform`) uses the system headers. Where an SDK name collides with
 the C library or Win32 (`open`, `read`, `printf`, `malloc`, `rand`, `exit`,
 `EnterCriticalSection`, `catan`, ...), the SDK header renames it with a
-function-like macro to `psx_*` (`gte_catan`), so game code calls the port's
-version and the host keeps its own.
+function-like macro to `psx_*`, so game code calls the port's version and
+the host keeps its own (LIBGTE's `catan` is `stgte_catan`).
 
 `long` is a 32-bit word in the SDK and the game (`VECTOR`, `MATRIX.t`,
 `u_long` primitives). On Windows it already is; on Linux the game side is
 compiled with `-Dlong=int`, which is why game-side headers spell size types
-as `__typeof__(sizeof(0))` rather than with `long`.
+as `__typeof__(sizeof(0))` rather than with `long`. LIBGTE's `long` fields and
+arguments are `stgte_long`: `long` on Windows, so the decomp's `long *`
+arguments match them, and `int32_t` (that is, `int`) on Linux.
 
 ## Overlays
 
@@ -108,7 +114,7 @@ the controllers and the CD drive. Nothing waits for real time.
 | LIBGPU | VRAM transfers (`LoadImage`, `StoreImage`, `MoveImage`, `ClearImage`) on a 1024x512 buffer; drawing (`DrawOTag`, `DrawPrim`, `PutDrawEnv`, `PutDispEnv`) counted and dropped |
 | LIBSND, LIBSPU | silent stubs |
 | LIBPRESS (MDEC) | stubs |
-| LIBGTE, DMPSX | stubs (`/* STUB: replaced by m0/gte */`); the macros that store GTE results write zeros, so runs are repeatable |
+| LIBGTE, DMPSX | the C GTE (`port/gte`): every COP2 command bit-exact, LIBGTE as literal translations of the retail routines. The game's DMPSX macros store into `POLY_*` members by name (`STGTE_HAVE_LIBGPU`), and `RCpoly*` link primitives into the OT with the same 24-bit link as `setaddr` (`stgte_prim_addr`, set by `ResetGraph`) |
 
 Each stub counts its calls (`PORT_STUB()`); the counts print at exit.
 
@@ -138,5 +144,8 @@ Known gaps:
   types are converted, the others are not yet audited.
 - `texanim_start`, `world_run_frame` and `main` fall off their end in
   retail; their values are unused.
-- No GTE, so geometry, collision and visibility give zeros. The game runs its
-  loop but what it computes is not yet meaningful.
+- `player_update_walk` copies an unset local (`v.vy`) into the GTE's V0 each
+  frame, as retail does. Only the unused Y result depends on it, but the
+  GTE's register trace then differs between Windows and Linux builds (with
+  that one value fixed, a 2000-frame trace of 7.5M commands is identical on
+  both).
