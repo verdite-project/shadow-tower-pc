@@ -1,0 +1,142 @@
+# Architecture (M0)
+
+M0 compiles ST.EXE's game code and the 36 FDAT.T map overlays from the decomp
+as one native 64-bit program and runs it headless. There is no renderer, no
+audio and no GTE yet; the SDK is replaced by host code under `port/sdk/`.
+
+```
+port/platform/   host side: main, logging and crashes, disc image, host buffers, image reset
+port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
+port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
+port/gte/        GTE and LIBGTE (stubs here; the C GTE lands from branch m0/gte)
+port/override/   decomp headers the port replaces (searched before the decomp's include/)
+game/            port-side game code: the program state machine, overlay install, ST bounds
+cmake/           units.toml reader, decomp staging, overlay renaming, layout tests
+patches/decomp/  decomp changes not yet in the submodule (retail build byte-identical)
+```
+
+## What is compiled
+
+The decomp's `config/units.toml` decides what each image is made of. Every
+unit becomes one generated translation unit
+(`out/<preset>/gen/tu/<unit>.c`): the unit's `defines`, then an `#include`
+of each of its sources, from the staged copy of the decomp in
+`out/<preset>/decomp_src` (the submodule plus `patches/decomp/`). ST.EXE's
+units except `st.rdata_bss_bounds` form the `st_game` object library; that
+one unit is replaced by `game/units/st/rdata_bss_bounds.c`, which places the
+overlay area in the host's main RAM buffer.
+
+Game-side code (game units, `port/sdk`, `port/gte`, `game/`) sees only the
+port's headers, the decomp's and the compiler's own. Host code
+(`port/platform`) uses the system headers. Where an SDK name collides with
+the C library or Win32 (`open`, `read`, `printf`, `malloc`, `rand`, `exit`,
+`EnterCriticalSection`, `catan`, ...), the SDK header renames it with a
+function-like macro to `psx_*` (`gte_catan`), so game code calls the port's
+version and the host keeps its own.
+
+`long` is a 32-bit word in the SDK and the game (`VECTOR`, `MATRIX.t`,
+`u_long` primitives). On Windows it already is; on Linux the game side is
+compiled with `-Dlong=int`, which is why game-side headers spell size types
+as `__typeof__(sizeof(0))` rather than with `long`.
+
+## Overlays
+
+On the PS1 each FDAT_NNN.BIN is linked at the same address, the overlay area,
+and loaded there when the player enters its area. All 36 define the same
+names (`fdat_header`, `map_init`, their local tables, ...).
+
+The port links all 36 into the program at once:
+
+- **Namespacing.** After compiling, every global an overlay's objects define
+  is renamed with the prefix `fdat_NNN_` (`cmake/overlay_rename.cmake`:
+  `nm` lists them, `objcopy --redefine-syms` renames them). References to
+  ST.EXE's globals are not defined in the overlay and keep their names.
+  This was chosen over compiling each overlay with `-D` renames or wrapping
+  each in a namespace header because it needs no list of names, cannot miss
+  one, and leaves the decomp's sources untouched.
+- **Registration.** CMake generates `gen/overlay_table.c`: for each overlay
+  its number, area, file name, its renamed `FdatHeader` and its image.
+- **Pristine data.** Each image (ST and every overlay) is linked between a
+  begin and an end marker object (`port/platform/image_marker.c`), whose
+  `.data` and `.bss` variables bound the image's data. At start-up
+  `port_images_init` copies every image's `.data` aside; `port_image_reset`
+  copies it back and clears `.bss`. The `image_layout` test checks that
+  every renamed global lies inside its overlay's markers.
+- **Loading.** The game still reads FDAT_NNN.BIN from the disc into the
+  overlay area (its request ring checksums what it reads). When the CD layer
+  copies data to `overlay_area_start`, `port_overlay_copied` reads the
+  overlay id from the header, resets that overlay's image and points
+  `overlay_area_hooks` at a copy of the native overlay's `AreaHooks`. The
+  disc bytes are left as read. The frame hook is wrapped to count main-loop
+  frames (`--frames`).
+
+## Program state machine
+
+PSX.EXE is the PS1's boot program: it loads program 0 and, whenever a program
+returns, the one whose index it left in the mailbox's next-program byte.
+`game/st_programs.c` is that loop as host code. Only ST.EXE is ported; the
+others are skipped to where their usual path leads:
+
+| Program | M0 |
+| --- | --- |
+| 0 STR.EXE (attract movie) | skipped to TITLE |
+| 1 TITLE.EXE (title menu) | skipped to OPTXT as a new game (mailbox byte 1 = 0) |
+| 2 OPTXT.EXE (opening text) | skipped to ST |
+| 3 ST.EXE | runs; its `.data`/`.bss` are reset before each run |
+| 4 END.EXE (ending) | skipped to TITLE |
+| 5 VS.EXE (versus mode) | skipped to TITLE |
+
+## Memory
+
+`port/override/kf/lib/memory_layout.h` replaces the decomp's fixed PS1
+addresses: main RAM (`KF_KSEG0_BASE`, 4 MiB), the 16 KiB scratchpad and the
+mailbox are host buffers (`port/platform/memory.c`). The SDK heap
+(`InitHeap`/`malloc`) is a first-fit allocator over the game's heap range.
+
+## SDK layer
+
+Time is simulated: each `VSync` is one vertical blank (`port_vblank`), at
+which the work of the PS1's interrupt handlers runs: root counter events,
+the controllers and the CD drive. Nothing waits for real time.
+
+| Library | M0 |
+| --- | --- |
+| LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. `CdGetSector` starts at the start of the sector on each call, as the drive's buffer does when LIBCD asks it for the data again |
+| LIBETC | `VSync`, `ResetCallback`, `StopCallback` |
+| LIBAPI | events and root counter callbacks; card file calls fail (no card) |
+| LIBPAD | a digital pad with nothing pressed |
+| LIBGPU | VRAM transfers (`LoadImage`, `StoreImage`, `MoveImage`, `ClearImage`) on a 1024x512 buffer; drawing (`DrawOTag`, `DrawPrim`, `PutDrawEnv`, `PutDispEnv`) counted and dropped |
+| LIBSND, LIBSPU | silent stubs |
+| LIBPRESS (MDEC) | stubs |
+| LIBGTE, DMPSX | stubs (`/* STUB: replaced by m0/gte */`); the macros that store GTE results write zeros, so runs are repeatable |
+
+Each stub counts its calls (`PORT_STUB()`); the counts print at exit.
+
+## 64-bit
+
+- The decomp's own changes, spelled so retail compiles them as before (the
+  port overrides the headers): `kf/lib/abi.h` (effect_spawn's variadic
+  argument words, a pointer used as an integer address, pointers returned
+  as `int`, a value returned in v0 without `return`) and
+  `game/creature/creature_types_load.h` (the area file's creature type
+  records hold 32-bit script offsets; the port converts them to its own
+  `CreatureType`, `game/st_creature_types.c`).
+- Retail merged two COMMON globals (`game_exit_request`,
+  `overlay_area_hooks`); the port links with `--allow-multiple-definition`
+  and the `st_duplicates` test keeps any other duplicate out.
+
+Known gaps:
+
+- Ordering table links are 24-bit (`setaddr`, `addPrim`): drawing through an
+  OT cannot work on 64-bit pointers. M0 draws nothing; the M2 renderer does
+  not use the OT.
+- About 35 places cast a primitive or creature pointer to a 32-bit integer
+  (mostly OT linking, also `effect_random_offset`'s seed and
+  `player_kill`'s unused argument); they compile with a warning.
+- 89 structs the decomp asserts at their retail size differ on 64-bit
+  (pointer members). Only the ones filled from disc bytes matter; creature
+  types are converted, the others are not yet audited.
+- `texanim_start`, `world_run_frame` and `main` fall off their end in
+  retail; their values are unused.
+- No GTE, so geometry, collision and visibility give zeros. The game runs its
+  loop but what it computes is not yet meaningful.

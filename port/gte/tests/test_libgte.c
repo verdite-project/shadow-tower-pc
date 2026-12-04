@@ -73,7 +73,7 @@ static void test_trig(void)
 
 static void test_roots(void)
 {
-    int32_t b = -1, c = -1;
+    stgte_long b = -1, c = -1;
 
     CHECK_EQ("SquareRoot0(0)", SquareRoot0(0), 0);
     CHECK_EQ("SquareRoot0(1)", SquareRoot0(1), 1);

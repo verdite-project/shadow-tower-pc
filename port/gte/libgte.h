@@ -8,7 +8,7 @@
  * pointers; no code may rely on those structures' PS1 byte offsets.
  *
  * Signatures follow the Runtime Library 4.2 prototypes with `long` spelled
- * int32_t.
+ * stgte_long: a 32-bit word (below).
  */
 #ifndef ST_LIBGTE_H
 #define ST_LIBGTE_H
@@ -22,18 +22,27 @@
 extern "C" {
 #endif
 
+/* The SDK's `long`: a 32-bit word. Where the host's long is 32 bits (Windows) it is spelled `long`,
+ * so the decomp's `long *` arguments (player_examine(&v.vx, ...)) and LIBGTE's VECTOR/MATRIX fields have
+ * the same type; elsewhere it is int32_t (the port compiles the game with long as int on LP64 hosts). */
+#if defined(__SIZEOF_LONG__) && __SIZEOF_LONG__ == 4
+typedef long stgte_long;
+#else
+typedef int32_t stgte_long;
+#endif
+
 #ifndef ONE
 #define ONE 4096 /* 1.0 in GTE fixed point */
 #endif
 
 typedef struct {
     int16_t m[3][3]; /* 3x3 rotation matrix */
-    int32_t t[3];    /* translation         */
+    stgte_long t[3];    /* translation         */
 } MATRIX;
 
 typedef struct {
-    int32_t vx, vy;
-    int32_t vz, pad;
+    stgte_long vx, vy;
+    stgte_long vz, pad;
 } VECTOR;
 
 typedef struct {
@@ -99,17 +108,17 @@ int rcos(int a);
  * LIBGTE one is linked as stgte_catan. */
 #define catan stgte_catan
 int catan(int a);
-int32_t ratan2(int32_t y, int32_t x);
-int32_t SquareRoot0(int32_t a);
-void InvSquareRoot(int32_t a, int32_t *b, int32_t *c);
-int32_t VectorNormalS(VECTOR *v0, SVECTOR *v1);
-int32_t VectorNormalSS(SVECTOR *v0, SVECTOR *v1);
+stgte_long ratan2(stgte_long y, stgte_long x);
+stgte_long SquareRoot0(stgte_long a);
+void InvSquareRoot(stgte_long a, stgte_long *b, stgte_long *c);
+stgte_long VectorNormalS(VECTOR *v0, SVECTOR *v1);
+stgte_long VectorNormalSS(SVECTOR *v0, SVECTOR *v1);
 void MatrixNormal(MATRIX *m, MATRIX *n);
 
 /* ---- setup ------------------------------------------------------------- */
 void InitGeom(void);
 void SetTransMatrix(MATRIX *m);
-void gteMIMefunc(SVECTOR *otp, SVECTOR *dfp, int32_t n, int32_t p);
+void gteMIMefunc(SVECTOR *otp, SVECTOR *dfp, stgte_long n, stgte_long p);
 
 /* ---- matrices ---------------------------------------------------------- */
 MATRIX *MulMatrix(MATRIX *m0, MATRIX *m1);
@@ -123,9 +132,9 @@ MATRIX *TransposeMatrix(MATRIX *m0, MATRIX *m1);
 MATRIX *RotMatrix(SVECTOR *r, MATRIX *m);
 MATRIX *RotMatrixYXZ(SVECTOR *r, MATRIX *m);
 MATRIX *RotMatrixZYX(SVECTOR *r, MATRIX *m);
-MATRIX *RotMatrixX(int32_t r, MATRIX *m);
-MATRIX *RotMatrixY(int32_t r, MATRIX *m);
-MATRIX *RotMatrixZ(int32_t r, MATRIX *m);
+MATRIX *RotMatrixX(stgte_long r, MATRIX *m);
+MATRIX *RotMatrixY(stgte_long r, MATRIX *m);
+MATRIX *RotMatrixZ(stgte_long r, MATRIX *m);
 MATRIX *RotMatrixZYX_gte(SVECTOR *r, MATRIX *m);
 
 /* RCpoly* (recursive polygon subdivision) live in rcpoly.c and are

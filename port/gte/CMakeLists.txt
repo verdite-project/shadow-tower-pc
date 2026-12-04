@@ -6,8 +6,10 @@
 #   port/gte/sdk  INLINE_C.H, GTEMAC.H, LIBGTE.H case shims for the decomp
 #
 # Set ST_GTE_LIBGPU_INCLUDE_DIR to the directory holding the port's LIBGPU.H
-# to make RCpoly* and gte_stsxy3_* address primitives by member name
-# (STGTE_HAVE_LIBGPU). Without it they use the PS1 primitive layout.
+# to make RCpoly* address primitives by member name (rcpoly.c is compiled with
+# STGTE_HAVE_LIBGPU). Code that includes inline_c.h defines STGTE_HAVE_LIBGPU
+# itself to get the same for gte_stsxy3_*. Without it both use the PS1
+# primitive layout.
 cmake_minimum_required(VERSION 3.16)
 project(st_gte C)
 
@@ -25,8 +27,12 @@ target_include_directories(st_gte PUBLIC
 )
 set_target_properties(st_gte PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(ST_GTE_LIBGPU_INCLUDE_DIR)
-    target_include_directories(st_gte PUBLIC ${ST_GTE_LIBGPU_INCLUDE_DIR})
-    target_compile_definitions(st_gte PUBLIC STGTE_HAVE_LIBGPU)
+    # Only rcpoly.c sees LIBGPU.H's directory: it is an SDK include directory (MALLOC.H, sys/types.h,
+    # ...) that would shadow the host's headers in host code, case-insensitively on Windows. Code
+    # that includes inline_c.h with STGTE_HAVE_LIBGPU (the game) defines it and has LIBGPU.H on its
+    # own include path; the tests keep the PS1-layout primitives.
+    set_property(SOURCE rcpoly.c APPEND PROPERTY INCLUDE_DIRECTORIES ${ST_GTE_LIBGPU_INCLUDE_DIR})
+    set_property(SOURCE rcpoly.c APPEND PROPERTY COMPILE_DEFINITIONS STGTE_HAVE_LIBGPU)
 endif()
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(st_gte PRIVATE -Wall -Wextra -Wpedantic)
@@ -36,7 +42,9 @@ if(UNIX)
 endif()
 
 if(ST_GTE_BUILD_TESTS)
-    include(CTest)
+    if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+        include(CTest) # standalone; inside the port the top level has enabled testing
+    endif()
     foreach(t test_gte test_libgte test_libgte_retail)
         add_executable(st_gte_${t} tests/${t}.c)
         target_link_libraries(st_gte_${t} PRIVATE st_gte)

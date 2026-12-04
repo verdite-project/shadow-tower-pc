@@ -1,0 +1,339 @@
+# The PC port of Shadow Tower: the decomp's game code (ST.EXE and the 36 FDAT.T map overlays) compiled
+# natively for a 64-bit host, with the PS1 side (port/) under it. See docs/ARCHITECTURE.md and
+# docs/BUILDING.md.
+#
+# Layout:
+#   decomp/          git submodule of shadow-tower-decomp, pinned to one commit. Never edited here.
+#   patches/decomp/  PC edits to the decomp, as git diffs relative to the decomp root, applied in name order
+#                    to a copy of decomp/src and decomp/include at configure time (only while they wait to be
+#                    merged upstream).
+#   port/            the PS1 side: SDK replacements (port/sdk), the C GTE (port/gte), the host (port/platform)
+#                    and the headers that stand in for decomp ones (port/override).
+#   game/            PC-only game code compiled like the decomp's: the units the port replaces.
+cmake_minimum_required(VERSION 3.21)
+# Without a preset: clang where it is installed (CC/CXX or -DCMAKE_C_COMPILER still choose)
+if(NOT DEFINED CMAKE_C_COMPILER AND NOT DEFINED ENV{CC})
+    find_program(ST_DEFAULT_CC clang)
+    if(ST_DEFAULT_CC)
+        set(CMAKE_C_COMPILER ${ST_DEFAULT_CC})
+    endif()
+endif()
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "The build type (the presets': RelWithDebInfo)" FORCE)
+endif()
+project(shadow_tower_pc C)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_EXTENSIONS ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "The PC port is 64-bit only")
+endif()
+if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "The game code is GNU C: build it with clang or gcc (docs/BUILDING.md)")
+endif()
+
+# ---- How the game code is compiled ---------------------------------------------------------------
+# The PS1 compiler's behaviour where the game may depend on it: no type-based alias analysis, wrapping
+# signed overflow, no fused multiply-add, signed char, GCC's bit-field layout (also on Windows), no
+# optimising on reads past an array's end or on pointers tested after use. -fno-common keeps every
+# global in .data or .bss, where the image markers (below) find it.
+set(ST_GAME_FLAGS
+    -fno-strict-aliasing -fwrapv -ffp-contract=off -fno-fast-math -fsigned-char -fno-common
+    -fgnu89-inline -fno-delete-null-pointer-checks -fno-stack-protector)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    list(APPEND ST_GAME_FLAGS -fno-aggressive-loop-optimizations -fno-toplevel-reorder)
+endif()
+if(WIN32)
+    list(APPEND ST_GAME_FLAGS -mno-ms-bitfields)
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        # no .refptr indirections: the game is linked statically, and the overlays' symbols are renamed
+        # (cmake/overlay_rename.cmake) without them
+        list(APPEND ST_GAME_FLAGS -fno-auto-import)
+    endif()
+else()
+    # the image markers bracket .data and .bss: keep pointer data out of .data.rel*
+    list(APPEND ST_GAME_FLAGS -fno-pic -fno-pie)
+endif()
+# Nothing may squeeze a 64-bit pointer into 32 bits silently or call a function it has not declared.
+# The exceptions still in the game are listed in docs/ARCHITECTURE.md ("Known 64-bit gaps").
+set(ST_GAME_ERRORS
+    -Werror=int-to-pointer-cast -Werror=implicit-function-declaration -Werror=implicit-int
+    -Werror=int-conversion)
+set(ST_GAME_WARNINGS -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function
+    -Wno-missing-braces -Wno-unused-value -Wno-comment -Wno-pointer-sign)
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    list(APPEND ST_GAME_ERRORS -Werror=incompatible-function-pointer-types)
+    list(APPEND ST_GAME_WARNINGS -Wno-parentheses-equality -Wno-array-bounds -Wno-tautological-pointer-compare
+        -Wno-pointer-bool-conversion -Wno-format-security)
+endif()
+
+set(ST_SANITIZE "" CACHE STRING "Build with these sanitizers (-fsanitize=...), e.g. address,undefined")
+if(ST_SANITIZE)
+    add_compile_options(-fsanitize=${ST_SANITIZE} -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=${ST_SANITIZE})
+endif()
+
+# ---- The decomp: pinned, unedited; patches applied to a copy -------------------------------------
+set(ST_DECOMP ${CMAKE_SOURCE_DIR}/decomp)
+if(NOT EXISTS ${ST_DECOMP}/config/units.toml)
+    message(FATAL_ERROR "decomp/ is missing: run git submodule update --init")
+endif()
+file(GLOB ST_PATCHES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/patches/decomp/*.patch)
+list(SORT ST_PATCHES)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_PATCHES})
+if(ST_PATCHES)
+    include(cmake/decomp_stage.cmake)
+    st_stage_decomp(${ST_DECOMP} ${CMAKE_BINARY_DIR}/decomp_src "${ST_PATCHES}")
+    set(ST_SRC ${CMAKE_BINARY_DIR}/decomp_src)
+else()
+    set(ST_SRC ${ST_DECOMP})
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_SRC}/config/units.toml)
+
+include(cmake/units.cmake)
+st_read_units(${ST_SRC}/config/units.toml)
+
+# The game's include path: the port's stand-ins for decomp headers first, then the decomp's own, then the
+# SDK. Game code never sees the host's headers but the compiler's own (stddef.h, stdarg.h, ...).
+set(ST_GAME_INCLUDES ${CMAKE_SOURCE_DIR}/port/override ${ST_SRC}/include ${CMAKE_SOURCE_DIR}/port/sdk/include
+    ${CMAKE_SOURCE_DIR}/port/include)
+# NULL as a pointer, as the PS1's int 0 was pointer-sized there: it is passed through `...` (effect_spawn)
+set(ST_GAME_DEFINES "NULL=((void *)0)")
+# the C GTE's DMPSX packet stores (gte_stsxy3_*) write the port's LIBGPU.H POLY_* members by name
+list(APPEND ST_GAME_DEFINES STGTE_HAVE_LIBGPU)
+# The SDK's and the game's `long` is a 32-bit word (VECTOR, MATRIX.t, player_hit's `long *`), as it
+# is on Windows. On an LP64 host (Linux) the game side is compiled with long as int. Game-side code
+# (the game, port/sdk, port/gte) therefore never includes a host header but the compiler's own.
+if(NOT WIN32)
+    list(APPEND ST_GAME_DEFINES "long=int")
+endif()
+
+function(st_game_target target)
+    target_include_directories(${target} PRIVATE ${ST_GAME_INCLUDES})
+    target_compile_definitions(${target} PRIVATE ${ST_GAME_DEFINES})
+    target_compile_options(${target} PRIVATE ${ST_GAME_FLAGS} ${ST_GAME_ERRORS} ${ST_GAME_WARNINGS}
+        # retail's sources call memcpy and memset without a declaration in scope (the PS1 compiler's builtins)
+        -include ${CMAKE_SOURCE_DIR}/port/sdk/include/MEMORY.H)
+endfunction()
+
+# The port's own switches for a unit, after its units.toml `defines`:
+# - st.xa declares LIBC's memcpy itself with an int size (src/game/sound/xa.c): it gets the port's
+#   port_memcpy_int (port/sdk/libc.c), and MEMORY.H leaves its own memcpy out of that unit.
+set(ST_UNIT_PORT_DEFINES_st.xa PORT_UNIT_DECLARES_MEMCPY "memcpy=port_memcpy_int")
+
+# Each unit is compiled as one translation unit, like kf's build/gen/tu/: a wrapper that includes its
+# sources in link order. A unit's `defines` are its wrapper's.
+set(ST_TU_DIR ${CMAKE_BINARY_DIR}/gen/tu)
+function(st_unit_wrapper unit out)
+    string(MAKE_C_IDENTIFIER "${unit}" stem)
+    set(path ${ST_TU_DIR}/${stem}.c)
+    set(text "/* generated from decomp/config/units.toml, unit ${unit} */\n")
+    foreach(def IN LISTS ST_UNIT_${unit}_DEFINES ST_UNIT_PORT_DEFINES_${unit})
+        if(def MATCHES "^([^=]+)=(.*)$")
+            string(APPEND text "#define ${CMAKE_MATCH_1} ${CMAKE_MATCH_2}\n")
+        else()
+            string(APPEND text "#define ${def} 1\n")
+        endif()
+    endforeach()
+    foreach(src IN LISTS ST_UNIT_${unit}_SOURCES)
+        string(APPEND text "#include \"${ST_SRC}/${src}\"\n")
+    endforeach()
+    file(CONFIGURE OUTPUT ${path} CONTENT "${text}" @ONLY)
+    set(${out} ${path} PARENT_SCOPE)
+endfunction()
+
+# ---- ST.EXE -------------------------------------------------------------------------------------
+# Every ST.EXE unit but the ones the port replaces (game/units/): the link-time bounds of the overlay
+# area become host pointers into the main-RAM arena.
+set(ST_REPLACED_UNITS st.rdata_bss_bounds)
+set(ST_GAME_SOURCES)
+foreach(unit IN LISTS ST_IMAGE_UNITS_ST_EXE)
+    if(unit IN_LIST ST_REPLACED_UNITS)
+        continue()
+    endif()
+    st_unit_wrapper(${unit} wrapper)
+    list(APPEND ST_GAME_SOURCES ${wrapper})
+endforeach()
+list(APPEND ST_GAME_SOURCES game/units/st/rdata_bss_bounds.c)
+add_library(st_game OBJECT ${ST_GAME_SOURCES})
+st_game_target(st_game)
+# ST's main is called by the program state machine (port/platform/programs.c)
+set_source_files_properties(${ST_TU_DIR}/st_main.c PROPERTIES COMPILE_DEFINITIONS "main=st_main")
+
+# ---- The FDAT overlays --------------------------------------------------------------------------
+# Every overlay defines the same names (maps/common's 21 creature functions, map_restore_progress, ...).
+# Each overlay's objects get their defined symbols prefixed (fdat_012_...) after compiling, by
+# cmake/overlay_rename.cmake, so the 36 link into one program. See docs/ARCHITECTURE.md.
+get_filename_component(ST_COMPILER_DIR ${CMAKE_C_COMPILER} DIRECTORY)
+find_program(ST_OBJCOPY NAMES llvm-objcopy objcopy HINTS ${ST_COMPILER_DIR})
+find_program(ST_NM NAMES llvm-nm nm HINTS ${ST_COMPILER_DIR})
+if(NOT ST_OBJCOPY OR NOT ST_NM)
+    message(FATAL_ERROR "objcopy and nm (llvm's or binutils') are needed to link the overlays")
+endif()
+set(ST_OVERLAYS)
+set(ST_OVERLAY_OBJECTS)
+get_cmake_property(all_vars VARIABLES)
+foreach(var IN LISTS all_vars)
+    if(var MATCHES "^ST_IMAGE_UNITS_FDAT_([0-9][0-9][0-9])_BIN$")
+        list(APPEND ST_OVERLAYS ${CMAKE_MATCH_1})
+    endif()
+endforeach()
+list(SORT ST_OVERLAYS)
+list(LENGTH ST_OVERLAYS ST_OVERLAY_COUNT)
+if(NOT ST_OVERLAY_COUNT EQUAL 36)
+    message(FATAL_ERROR "units.toml names ${ST_OVERLAY_COUNT} FDAT overlays, not 36")
+endif()
+foreach(n IN LISTS ST_OVERLAYS)
+    set(sources)
+    foreach(unit IN LISTS ST_IMAGE_UNITS_FDAT_${n}_BIN)
+        st_unit_wrapper(${unit} wrapper)
+        list(APPEND sources ${wrapper})
+    endforeach()
+    add_library(fdat_${n} OBJECT ${sources})
+    st_game_target(fdat_${n})
+    # renamed copies of the objects, in the same order
+    set(renamed)
+    list(LENGTH sources count)
+    math(EXPR last "${count} - 1")
+    foreach(i RANGE ${last})
+        list(APPEND renamed ${CMAKE_BINARY_DIR}/overlays/fdat_${n}/u${i}${CMAKE_C_OUTPUT_EXTENSION})
+    endforeach()
+    add_custom_command(OUTPUT ${renamed}
+        COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DOBJCOPY=${ST_OBJCOPY} -DPREFIX=fdat_${n}_
+            "-DOBJECTS=$<TARGET_OBJECTS:fdat_${n}>" "-DOUTPUTS=${renamed}"
+            -DMAP=${CMAKE_BINARY_DIR}/overlays/fdat_${n}/symbols.map
+            -P ${CMAKE_SOURCE_DIR}/cmake/overlay_rename.cmake
+        DEPENDS fdat_${n} $<TARGET_OBJECTS:fdat_${n}> ${CMAKE_SOURCE_DIR}/cmake/overlay_rename.cmake
+        COMMENT "Prefixing FDAT_${n}.BIN's symbols with fdat_${n}_"
+        VERBATIM)
+    set_source_files_properties(${renamed} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    set(ST_OVERLAY_${n}_OBJECTS ${renamed})
+endforeach()
+
+# ---- Image markers -------------------------------------------------------------------------------
+# A program or overlay is reloaded from disc on the PS1, so its .data and .bss start over each time it
+# is run. Here each image's objects are linked between two marker objects (port/platform/image_marker.c)
+# whose variables bound its .data and .bss; port/platform/images.c keeps a pristine copy of .data and
+# puts it back (and clears .bss) when the image is "loaded". The linkers lay out sections in the
+# order of the objects on the command line (no -fdata-sections, no LTO for these).
+set(ST_IMAGES st)
+foreach(n IN LISTS ST_OVERLAYS)
+    list(APPEND ST_IMAGES fdat_${n})
+endforeach()
+set(ST_LINK_OBJECTS)
+foreach(image IN LISTS ST_IMAGES)
+    foreach(edge begin end)
+        add_library(marker_${image}_${edge} OBJECT port/platform/image_marker.c)
+        target_compile_definitions(marker_${image}_${edge} PRIVATE PORT_IMAGE=${image} PORT_IMAGE_EDGE_${edge})
+        target_compile_options(marker_${image}_${edge} PRIVATE -fno-common)
+    endforeach()
+    list(APPEND ST_LINK_OBJECTS $<TARGET_OBJECTS:marker_${image}_begin>)
+    if(image STREQUAL "st")
+        list(APPEND ST_LINK_OBJECTS $<TARGET_OBJECTS:st_game>)
+    else()
+        string(REPLACE "fdat_" "" n ${image})
+        list(APPEND ST_LINK_OBJECTS ${ST_OVERLAY_${n}_OBJECTS})
+    endif()
+    list(APPEND ST_LINK_OBJECTS $<TARGET_OBJECTS:marker_${image}_end>)
+endforeach()
+
+# the overlay table: one entry per overlay, from its renamed FdatHeader (game/st_overlay.c)
+set(text "/* generated by CMakeLists.txt: the FDAT overlays and their images */\n")
+string(APPEND text "#include <port/overlays.h>\n\n")
+foreach(n IN LISTS ST_OVERLAYS)
+    string(APPEND text "extern const unsigned char fdat_${n}_fdat_header[];\n")
+endforeach()
+string(APPEND text "\nconst PortOverlay port_overlays[] = {\n")
+foreach(n IN LISTS ST_OVERLAYS)
+    math(EXPR number "1${n} - 1000")
+    math(EXPR area "${number} / 10")
+    string(APPEND text "    { ${number}, ${area}, \"FDAT_${n}.BIN\", fdat_${n}_fdat_header, \"fdat_${n}\" },\n")
+endforeach()
+string(APPEND text "};\nconst int port_overlay_count = ${ST_OVERLAY_COUNT};\n")
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/gen/overlay_table.c CONTENT "${text}" @ONLY)
+
+set(text "/* generated by CMakeLists.txt: the images whose data is reset on load */\n")
+string(APPEND text "#include <port/images.h>\n\n")
+foreach(image IN LISTS ST_IMAGES)
+    foreach(what data_begin data_end bss_begin bss_end)
+        string(APPEND text "extern unsigned char port_image_${image}_${what}[];\n")
+    endforeach()
+endforeach()
+string(APPEND text "\nPortImage port_images[] = {\n")
+foreach(image IN LISTS ST_IMAGES)
+    string(APPEND text "    { \"${image}\", port_image_${image}_data_begin, port_image_${image}_data_end, "
+        "port_image_${image}_bss_begin, port_image_${image}_bss_end, 0 },\n")
+endforeach()
+list(LENGTH ST_IMAGES image_count)
+string(APPEND text "};\nconst int port_image_count = ${image_count};\n")
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/gen/image_table.c CONTENT "${text}" @ONLY)
+
+# ---- The PS1 side ----------------------------------------------------------------------------------
+# port/sdk is compiled like the game (it sees the game's headers and the SDK's, not the host's);
+# port/platform is host code and sees only the host's headers and port/include.
+enable_testing()
+
+# port/gte: the C GTE, LIBGTE and the DMPSX macros (st_gte, with its own unit tests). Its headers are
+# included by game code through port/sdk/include/{INLINE_C,GTEMAC,LIBGTE}.H; its .c files are host code
+# with fixed-width types. With the port's LIBGPU.H, RCpoly* and gte_stsxy3_* write the POLY_* records by
+# member name; primitives are linked into ordering tables through stgte_prim_addr, which port/sdk/gpu.c
+# points at the same 24-bit link setaddr() stores.
+set(ST_GTE_LIBGPU_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/port/sdk/include CACHE PATH
+    "Directory containing the port's LIBGPU.H (port/gte)" FORCE)
+add_subdirectory(port/gte)
+
+add_library(st_sdk STATIC
+    port/sdk/api.c
+    port/sdk/card.c
+    port/sdk/cd.c
+    port/sdk/etc.c
+    port/sdk/gpu.c
+    port/sdk/heap.c
+    port/sdk/libc.c
+    port/sdk/pad.c
+    port/sdk/press.c
+    port/sdk/snd.c
+    game/st_creature_types.c
+    game/st_overlay.c
+    game/st_programs.c
+    ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
+st_game_target(st_sdk)
+
+add_library(st_platform STATIC
+    port/platform/disc.c
+    port/platform/host.c
+    port/platform/images.c
+    port/platform/memory.c
+    port/platform/stubs.c
+    ${CMAKE_BINARY_DIR}/gen/image_table.c)
+target_include_directories(st_platform PUBLIC port/include)
+target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+add_executable(shadowtower port/platform/main.c ${ST_LINK_OBJECTS})
+target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_platform st_sdk)
+# Two ST.EXE objects each define a variable retail's linker merged as COMMON (cmake/check_duplicates.cmake):
+# the first definition takes every reference. The st_duplicates test allows only those.
+set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
+target_link_options(shadowtower PRIVATE -Wl,--allow-multiple-definition)
+if(NOT WIN32)
+    target_link_libraries(shadowtower PRIVATE m)
+    target_link_options(shadowtower PRIVATE -no-pie)
+endif()
+
+# ---- Tests ---------------------------------------------------------------------------------------
+# (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last
+# checks LIBGTE's generated tables against ST_RETAIL_EXE/ST_RETAIL_VS_EXE when they are set)
+# every overlay's and ST's .data/.bss symbols lie between their image's markers
+add_test(NAME image_layout
+    COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DEXE=$<TARGET_FILE:shadowtower> "-DIMAGES=${ST_IMAGES}"
+        -P ${CMAKE_SOURCE_DIR}/cmake/check_image_layout.cmake)
+add_test(NAME st_duplicates
+    COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} "-DOBJECTS=$<TARGET_OBJECTS:st_game>"
+        "-DALLOWED=${ST_ALLOWED_DUPLICATES}" -P ${CMAKE_SOURCE_DIR}/cmake/check_duplicates.cmake)
+# boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
+set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
+if(ST_TEST_DISC)
+    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --frames 300 --max-vblanks 20000)
+endif()

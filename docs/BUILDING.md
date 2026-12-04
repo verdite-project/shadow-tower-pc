@@ -1,0 +1,66 @@
+# Building
+
+The port compiles the decomp's C (the `decomp` submodule) as a native 64-bit
+program. It needs your own copy of the game disc to run; nothing from the
+disc is built in.
+
+## Requirements
+
+- CMake 3.21 or later and Ninja.
+- clang (Windows: an llvm-mingw toolchain, which brings `llvm-nm` and
+  `llvm-objcopy`; Linux: clang or gcc with `nm`/`objcopy` or their LLVM
+  versions).
+- git (the build applies `patches/decomp/*.patch` to a copy of the decomp).
+
+## Steps
+
+```sh
+git clone --recurse-submodules https://github.com/verdite-project/shadow-tower-pc
+cd shadow-tower-pc
+cmake --preset windows-clang        # or linux-clang, linux-gcc
+cmake --build out/windows-clang
+```
+
+The program is `out/<preset>/shadowtower(.exe)`.
+
+The decomp submodule must be clean: configure copies its `src/`, `include/`
+and `config/` to `out/<preset>/decomp_src`, applies the patches there and
+compiles that copy. The submodule itself is never modified.
+
+## Running
+
+```sh
+out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max-vblanks 20000
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--disc PATH` | the disc image: `.cue` (with its 2352-byte `.bin`), `.bin` or a 2048-byte `.iso`. Or set `ST_DISC` |
+| `--frames N` | exit 0 after N main-loop frames (the area's frame hook) |
+| `--max-vblanks N` | exit 2 if N simulated vertical blanks pass first |
+| `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
+
+M0 is headless and silent: no window and no audio. At exit the program
+prints the SDK stubs the run called, with counts. A crash prints the
+exception, the program offset and a backtrace; `tools/symbolize.sh <program>
+<offset>...` names the offsets.
+
+## Tests
+
+```sh
+cmake -B out/windows-clang -DST_TEST_DISC="path/to/Shadow Tower (USA).cue"
+ctest --test-dir out/windows-clang --output-on-failure
+```
+
+- `image_layout`: every overlay's renamed globals lie between its image
+  markers, so resetting an overlay covers all of its data.
+- `st_duplicates`: ST.EXE's objects define no global twice except the two
+  retail merged as COMMON symbols.
+- `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames.
+
+## Patches to the decomp
+
+`patches/decomp/` holds changes to the decomp source the port needs that
+belong in the decomp (they keep the retail build byte-identical). They are
+`git format-patch` output from a decomp branch; once the decomp takes them,
+the submodule moves forward and the patch goes.

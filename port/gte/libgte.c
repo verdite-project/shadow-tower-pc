@@ -246,7 +246,7 @@ int catan(int a)
 
 /* ratan2(y, x). The retail code executes `break 7` (divide by zero) for
  * (y, x) = (0, INT32_MIN) and (INT32_MIN, 0); this returns 0 there. */
-int32_t ratan2(int32_t y, int32_t x)
+stgte_long ratan2(stgte_long y, stgte_long x)
 {
     int neg_x = 0, neg_y = 0;
     int32_t q, v;
@@ -303,7 +303,7 @@ static int32_t root_index(int32_t a, uint32_t lz_even)
     return t4 - 64;
 }
 
-int32_t SquareRoot0(int32_t a)
+stgte_long SquareRoot0(stgte_long a)
 {
     uint32_t lz, t2;
     int32_t t1, t5;
@@ -319,7 +319,7 @@ int32_t SquareRoot0(int32_t a)
     return (int32_t)(((uint32_t)t5 << (t1 & 31)) >> 12);
 }
 
-void InvSquareRoot(int32_t a, int32_t *b, int32_t *c)
+void InvSquareRoot(stgte_long a, stgte_long *b, stgte_long *c)
 {
     uint32_t lz, t2;
     int32_t t1;
@@ -362,7 +362,7 @@ static int32_t vnorm(int32_t *x, int32_t *y, int32_t *z)
     return (int32_t)sum;
 }
 
-int32_t VectorNormalS(VECTOR *v0, SVECTOR *v1)
+stgte_long VectorNormalS(VECTOR *v0, SVECTOR *v1)
 {
     int32_t x = v0->vx, y = v0->vy, z = v0->vz, r;
     TABLES();
@@ -373,7 +373,7 @@ int32_t VectorNormalS(VECTOR *v0, SVECTOR *v1)
     return r;
 }
 
-int32_t VectorNormalSS(SVECTOR *v0, SVECTOR *v1)
+stgte_long VectorNormalSS(SVECTOR *v0, SVECTOR *v1)
 {
     int32_t x = v0->vx, y = v0->vy, z = v0->vz, r;
     TABLES();
@@ -464,7 +464,7 @@ void SetTransMatrix(MATRIX *m)
 
 /* otp[i] += dfp[i] * p >> 12 for i < n (n > 0; the retail loop runs until
  * the pointer reaches dfp + n, so n <= 0 would run away). */
-void gteMIMefunc(SVECTOR *otp, SVECTOR *dfp, int32_t n, int32_t p)
+void gteMIMefunc(SVECTOR *otp, SVECTOR *dfp, stgte_long n, stgte_long p)
 {
     int32_t i;
 
@@ -704,7 +704,7 @@ static void rot_rows(MATRIX *m, int p, int q, int32_t s, int32_t c)
         m->m[q][j] = (int16_t)((int32_t)(mulu(s, a[j]) + mulu(c, b[j])) >> 12);
 }
 
-MATRIX *RotMatrixX(int32_t r, MATRIX *m)
+MATRIX *RotMatrixX(stgte_long r, MATRIX *m)
 {
     int32_t s, c;
     TABLES();
@@ -713,7 +713,7 @@ MATRIX *RotMatrixX(int32_t r, MATRIX *m)
     return m;
 }
 
-MATRIX *RotMatrixY(int32_t r, MATRIX *m)
+MATRIX *RotMatrixY(stgte_long r, MATRIX *m)
 {
     int32_t s, c;
     TABLES();
@@ -722,7 +722,7 @@ MATRIX *RotMatrixY(int32_t r, MATRIX *m)
     return m;
 }
 
-MATRIX *RotMatrixZ(int32_t r, MATRIX *m)
+MATRIX *RotMatrixZ(stgte_long r, MATRIX *m)
 {
     int32_t s, c;
     TABLES();

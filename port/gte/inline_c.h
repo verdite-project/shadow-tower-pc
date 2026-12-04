@@ -186,6 +186,7 @@ static inline void stgte_set_matrix_regs(unsigned base, const void *m)
 #define gte_stsxy3(r0, r1, r2) do { stgte_swc2(12, (void *)(r0)); stgte_swc2(13, (void *)(r1)); stgte_swc2(14, (void *)(r2)); } while (0)
 
 #ifdef STGTE_HAVE_LIBGPU
+#include <LIBGPU.H>
 #define STGTE_STSXY3_PRIM(type, r0) do { type *q_ = (type *)(r0); \
     stgte_swc2(12, &q_->x0); stgte_swc2(13, &q_->x1); stgte_swc2(14, &q_->x2); } while (0)
 #define gte_stsxy3_f3(r0)  STGTE_STSXY3_PRIM(POLY_F3, r0)
