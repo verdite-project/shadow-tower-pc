@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Build with -p:VerditeST=<path to a verditeST checkout>: Gte.cs is compiled from there, not copied. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Optimize>true</Optimize>
+    <NoWarn>CS0162;CS8632;CS0414;CS0169;CS8618</NoWarn>
+    <GteCs>$(VerditeST)/tools/RecompOne/RecompOne.Runtime/Hardware/Gte.cs</GteCs>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(GteCs)" Link="Gte.cs" />
+    <Compile Include="../common/GteCsStubs.cs" />
+  </ItemGroup>
+  <Target Name="CheckVerditeST" BeforeTargets="BeforeBuild" Condition="!Exists('$(GteCs)')">
+    <Error Text="Gte.cs not found: pass -p:VerditeST=&lt;path to a verditeST checkout&gt; (tools/gte-verify/run.sh does)" />
+  </Target>
+</Project>
