@@ -10,6 +10,7 @@ The geometry coprocessor (COP2) and the GTE side of Sony's SDK as plain C11, for
 | `libgte.h`, `libgte.c` | LIBGTE types (PS1 layout, fixed-width) and the 27 library functions ST.EXE/VS.EXE link |
 | `rcpoly.c`, `rcpoly_prims.h` | `RCpolyFT3/FT4/GT3/GT4` recursive subdivision |
 | `sdk/` | `INLINE_C.H`, `GTEMAC.H`, `LIBGTE.H` case shims for the decomp's `#include <...H>` |
+| `gte_stdint.h` | the fixed-width types of the headers: the compiler's own for game code (`STGTE_NO_HOST_HEADERS`), `<stdint.h>` otherwise |
 | `tests/` | unit tests (no retail data needed) and the table check against a retail EXE |
 
 ## Use
@@ -19,11 +20,13 @@ add_subdirectory(port/gte)            # target st_gte, includes port/gte and por
 target_link_libraries(game PRIVATE st_gte)
 ```
 
-Set `ST_GTE_LIBGPU_INCLUDE_DIR` to the directory with the port's `LIBGPU.H`; this defines `STGTE_HAVE_LIBGPU`, and then `RCpoly*` and the `gte_stsxy3_*` packet stores address `POLY_*` members by name (so a wider `tag` works). Without it they use the PS1 primitive layout (4-byte tag).
+Set `ST_GTE_LIBGPU_INCLUDE_DIR` to the directory with the port's `LIBGPU.H`: `rcpoly.c` is then compiled with `STGTE_HAVE_LIBGPU` and writes `POLY_*` members by name (so a wider `tag` works). Code that includes `inline_c.h` defines `STGTE_HAVE_LIBGPU` itself to get the same for the `gte_stsxy3_*` packet stores (the port compiles all game code with it). Without it both use the PS1 primitive layout (4-byte tag). Only `rcpoly.c` sees that directory: an SDK include directory would shadow the host's headers in host code (`MALLOC.H` for `malloc.h` on Windows).
 
-RCpoly links primitives into the ordering table through `stgte_prim_addr` (default: pointer & 0xFFFFFF). The port's OT scheme sets it.
+The port compiles game code with `long` defined as `int` on Linux, so the headers game code includes (`gte.h`, `libgte.h`, `inline_c.h`) include no host header: with `STGTE_NO_HOST_HEADERS` (or `long` defined as a macro), `gte_stdint.h` takes the fixed-width types from the compiler. LIBGTE's `long` is `stgte_long`: `long` where the host's `long` is 32 bits (Windows), so the decomp's `long *` arguments match the `VECTOR`/`MATRIX` fields, `int32_t` elsewhere.
 
-Tests: `ctest` in the build directory. `st_gte_test_libgte_retail` checks the generated tables byte for byte against `ST_RETAIL_EXE` / `ST_RETAIL_VS_EXE` and skips if they are unset.
+RCpoly links primitives into the ordering table through `stgte_prim_addr` (default: pointer & 0xFFFFFF). The port's `ResetGraph` (`port/sdk/gpu.c`) sets it to the 24-bit link `setaddr` stores.
+
+Tests: `ctest` in the build directory (the top-level build registers them). Differential harnesses against verditeST's `Gte.cs` and the retail LIBGTE code: `tools/gte-verify/`. `st_gte_test_libgte_retail` checks the generated tables byte for byte against `ST_RETAIL_EXE` / `ST_RETAIL_VS_EXE` and skips if they are unset.
 
 ## Semantics and sources
 

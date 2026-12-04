@@ -57,6 +57,14 @@ ctest --test-dir out/windows-clang --output-on-failure
 - `st_duplicates`: ST.EXE's objects define no global twice except the two
   retail merged as COMMON symbols.
 - `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames.
+- `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
+  (`port/gte/tests`).
+- `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your
+  own `ST.EXE`/`VS.EXE`, when `ST_RETAIL_EXE`/`ST_RETAIL_VS_EXE` are set in the
+  environment; it passes without checking otherwise.
+
+The GTE's differential harnesses (against verditeST's `Gte.cs` and the retail
+LIBGTE code) are not part of the build: see `tools/gte-verify/README.md`.
 
 ## Patches to the decomp
 
