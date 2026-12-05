@@ -1,0 +1,15 @@
+5 load ${ST_STATES}/r_optxt_end.sstate
+1600 press SELECT 4
+1694 press UP 4
+1710 press UP 4
+1744 press CROSS 4
+1868 press CROSS 4
+2072 press CROSS 4
+2166 press DOWN 4
+2200 press CROSS 4
+2404 press CROSS 4
+2498 press CIRCLE 4
+2562 press CIRCLE 4
+2626 press CIRCLE 4
+2690 press UP 60
+2790 quit

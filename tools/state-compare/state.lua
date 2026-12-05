@@ -18,6 +18,8 @@
 --                interpreter can: the emulated machine and the trace are the same)
 local out = os.getenv('ST_OUT')
 PCSX.settings.spu.Speed = tonumber(os.getenv('ST_SPEED') or '1')
+-- with a card of the run's own (ST_CARD, run_redux.sh) slot 2 is empty, as in the port
+if (os.getenv('ST_CARD') or '') ~= '' then PCSX.settings.emulator.Mcd2Inserted = false end
 local W = dofile(os.getenv('ST_SC_DIR') .. '/watch_gen.lua')
 local log = io.open(out .. '/drive.log', 'w')
 local function L(s) log:write(s .. '\n'); log:flush() end
@@ -80,16 +82,21 @@ local function header()
 end
 
 local st0 -- the frame ST.EXE's main was entered at (the timing trace's clock)
+-- Each ST.EXE session (a new game, or the one after a game over) starts its own clock: its first
+-- main-loop frame is a sync point (`sync <frame>` in drive.log, one per session), the vblank column
+-- counts from it, and the `rel` and `tick` values are taken relative to it.
+local session_first = false
 local function capture()
-  if captures == 0 then
-    header()
+  if captures == 0 then header() end
+  if captures == 0 or session_first then
     vblank0 = frame
     tick0 = rd(0x80088204, 4) -- cd_state.vsync_count
     L(string.format('sync %d', frame))
-    L(string.format('frame 0: ST clock %d, vsync_count %d', frame - (st0 or frame), tick0))
+    L(string.format('frame %d: session frame 0, ST clock %d, vsync_count %d', captures, frame - (st0 or frame), tick0))
   end
   local keep = full and captures >= full_from and captures <= full_to
-  local first = captures == 0
+  local first = captures == 0 or session_first
+  session_first = false
   local hashes = {}
   local v = 0
   for _, g in ipairs(W.groups) do
@@ -119,6 +126,7 @@ local function capture()
             end
             if kind == 5 then
               local k = m8[ent + 5]
+              if k == 255 then x = 0 end
               kind = (k == 31 or k == 236) and 2 or 0
             elseif kind == 6 then
               local k = m8[ent + 5]
@@ -163,6 +171,18 @@ BP = PCSX.addBreakpoint(0x8005735c, 'Exec', 4, 'frame', function()
   if mem[0x103F0] == 3 then capture() end
   return true
 end)
+-- a frame of a loop of its own (a menu page, picking an item up): it calls frame_rate_update
+-- (0x800164b4) or world_render_frame (0x80026afc) itself, not game_loop (0x80014a30..0x80014cfc),
+-- and runs no main-loop frame: captured at that call, once a main-loop frame has been. The
+-- memory card screen draws with card_screen_draw (0x8002ca84) alone, captured the same way.
+local function loop_frame()
+  local ra = bit.band(tonumber(PCSX.getRegisters().GPR.n.ra), 0xffffffff) % 4294967296
+  if mem[0x103F0] == 3 and captures > 0 and (ra < 0x80014a30 or ra >= 0x80014cfc) then capture() end
+  return true
+end
+BP_LOOP1 = PCSX.addBreakpoint(0x800164b4, 'Exec', 4, 'loop_frame', loop_frame)
+BP_LOOP2 = PCSX.addBreakpoint(0x80026afc, 'Exec', 4, 'loop_frame', loop_frame)
+BP_LOOP3 = PCSX.addBreakpoint(0x8002ca84, 'Exec', 4, 'loop_frame', loop_frame)
 
 -- ---- The timing trace (timing.txt; README.md, "Timing replay") --------------------------------
 -- On the ST clock (vblanks since ST.EXE's main was entered), each time the game's main thread
@@ -196,6 +216,7 @@ end
 timing_bps[#timing_bps + 1] = PCSX.addBreakpoint(0x8001435c, 'Exec', 4, 'st_main', function()
   if st_running() then
     st0 = frame
+    session_first = true
     T('M', 0)
     timing:flush()
   end
@@ -207,6 +228,8 @@ end)
 -- matched to its return by its stack frame (sp at the return = sp at entry - 40).
 local vsync_calls = {}
 local stage_count = 0 -- main-loop stages entered since the main thread's last VSync (below)
+local last_stage -- the last of them (early_reads, below)
+local function stage_reset() last_stage = nil end
 tbp(0x80077104, 'vsync_in', function()
   local r = regs()
   local mode = bit.tobit(u32(r.a0))
@@ -220,7 +243,7 @@ tbp(0x80077274, 'vsync_out', function()
   if c then
     vsync_calls[sp] = nil
     T(c.irq and 'v' or 'V', c.mode, string.format('%08x', c.ra))
-    if not c.irq then stage_count = 0 end
+    if not c.irq then stage_count = 0; stage_reset() end
   end
 end)
 -- the main thread waits in VSync (an interrupt then does not land in the game's code)
@@ -252,6 +275,35 @@ for name, addr in pairs({ CdControl = 0x80068ce0, CdControlF = 0x80068e1c, CdCon
     if not return_bps[ra] then
       return_bps[ra] = true
       tbp(ra, 'cd_return', function()
+        local sp = u32(regs().sp)
+        local n = returns_pending[sp]
+        if n then
+          returns_pending[sp] = nil
+          T('E', n)
+        end
+      end)
+    end
+  end)
+end
+
+-- the memory card: the BIOS's card and file calls and the game's two event waits take vblanks on
+-- the PS1 (the card answers over the serial port); each call and its return on the main thread
+-- (C <function> 0, E <function>), the port's card.c and game hooks meet them (README.md, "Save
+-- and load")
+for name, addr in pairs({ _card_info = 0x80068664, _card_load = 0x80068674, _card_clear = 0x80068684,
+                          open = 0x80077eb4, lseek = 0x80077ec4, read = 0x80077ed4, write = 0x80077ee4,
+                          close = 0x80077ef4, format = 0x80077f04, nextfile = 0x80077f14,
+                          firstfile = 0x800780b4, card_wait_sw_event = 0x80060ed4,
+                          card_wait_hw_event = 0x80060f88 }) do
+  tbp(addr, name, function()
+    local r = regs()
+    if interrupt_stack() then return end
+    local ra = u32(r.ra)
+    T('C', name, 0)
+    returns_pending[u32(r.sp)] = name
+    if not return_bps[ra] then
+      return_bps[ra] = true
+      tbp(ra, 'card_return', function()
         local sp = u32(regs().sp)
         local n = returns_pending[sp]
         if n then
@@ -317,20 +369,41 @@ local idx = 1
 -- VSync (about once a frame: the frame's logic and drawing take more than a vblank) is recorded as
 -- I <clock> <stages>: how many of the main loop's stages (watch_spec.STAGES) the main thread had
 -- entered since its last VSync. The port delivers that vblank on entering the next stage.
+--
+-- Stage granularity is too coarse where a stage reads the vsync count before its first callee
+-- returns: world_draw_objects reads it (`now`, its sound sources' timers) at 0x8002476c, after two
+-- calls. An interrupt that came in such a stage before the read (a breakpoint on the read tells)
+-- is recorded as coming before the stage, so the port delivers it on entering it.
+local early_reads = { world_draw_objects = 0x8002476c }
+local read_done = false
+for _, addr in pairs(early_reads) do
+  tbp(addr, 'vsync_read', function() if not interrupt_stack() then read_done = true end end)
+end
 local handler_calls, handler_seen = 0, false
 tbp(0x800153b4, 'vsync_handler', function()
   handler_calls = handler_calls + 1
   handler_seen = true
-  if handler_calls == 1 and not main_waiting() then T('I', stage_count) end
+  if handler_calls == 1 and not main_waiting() then
+    local n = stage_count
+    if last_stage and early_reads[last_stage] and not read_done then n = n - 1 end
+    T('I', n)
+  end
 end)
 for _, st in ipairs(W.stages) do
   tbp(st[2], st[1], function()
-    if not interrupt_stack() then stage_count = stage_count + 1 end
+    if not interrupt_stack() then stage_count = stage_count + 1; last_stage = st[1]; read_done = false end
   end)
 end
+-- the controller interrupt (LIBPAD's vblank routine, 0x8007cec0) runs after the game's handler in
+-- the same interrupt, but it too can miss a vblank, and not always with it (s_combat: H 0 J 1 at
+-- ST clock 2612, H 0 J 0 at 2210): J <clock> <times>
+local pad_calls, pad_seen = 0, false
+tbp(0x8007cec0, 'pad_interrupt', function() pad_calls = pad_calls + 1; pad_seen = true end)
 local function vblank_handled()
-  if st0 and handler_seen and handler_calls ~= 1 then T('H', handler_calls) end
+  if st0 and handler_seen and handler_calls ~= 1 and st_running() then T('H', handler_calls) end
+  if st0 and pad_seen and pad_calls ~= 1 and st_running() then T('J', pad_calls) end
   handler_calls = 0
+  pad_calls = 0
 end
 
 Listener = PCSX.Events.createEventListener('GPU::Vsync', function()

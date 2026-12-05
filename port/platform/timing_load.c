@@ -21,7 +21,8 @@
  *   I <clock> <stage>          that vblank's interrupt landed in the game's code, after this
  *                              many main-loop stages since the last VSync
  *
- * Only the first ST.EXE session is kept.
+ * Every ST.EXE session (one M each: a new game, the game after a game over) is kept;
+ * port_timing_select picks the one the port is running (port/sdk/timing.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,11 +34,30 @@
 PortTimingEvent *port_timing_events;
 int port_timing_count;
 
+typedef struct {
+    PortTimingEvent *events;
+    int count;
+} Session;
+static Session *sessions;
+static int session_count;
+
+int port_timing_select(int session) {
+    if (session < 0 || session >= session_count) {
+        port_timing_events = NULL;
+        port_timing_count = 0;
+        return 0;
+    }
+    port_timing_events = sessions[session].events;
+    port_timing_count = sessions[session].count;
+    return 1;
+}
+
 int port_timing_load(const char *path) {
     FILE *f = fopen(path, "r");
     char line[256];
-    int sessions = 0;
     int main_events = 0;
+    int total = 0;
+    Session *cur = NULL;
 
     if (f == NULL) {
         port_log("[timing] cannot open %s\n", path);
@@ -57,9 +77,14 @@ int port_timing_load(const char *path) {
             continue;
         }
         if (kind == 'M') {
-            if (++sessions > 1) {
-                break;
-            }
+            sessions = realloc(sessions, sizeof *sessions * (size_t)(session_count + 1));
+            cur = &sessions[session_count++];
+            cur->events = NULL;
+            cur->count = 0;
+            main_events = 0;
+            continue;
+        }
+        if (cur == NULL) {
             continue;
         }
         e.kind = kind;
@@ -74,10 +99,12 @@ int port_timing_load(const char *path) {
         if (kind == 'V' || kind == 'C' || kind == 'E' || kind == 'K' || kind == 'P' || kind == 'Q') {
             main_events++;
         }
-        port_timing_events = realloc(port_timing_events, sizeof e * (size_t)(port_timing_count + 1));
-        port_timing_events[port_timing_count++] = e;
+        cur->events = realloc(cur->events, sizeof e * (size_t)(cur->count + 1));
+        cur->events[cur->count++] = e;
+        total++;
     }
     fclose(f);
-    port_log("[timing] %d events (%d on the main thread) from %s\n", port_timing_count, main_events, path);
+    port_log("[timing] %d events in %d ST.EXE session(s) from %s\n", total, session_count, path);
+    port_timing_select(0);
     return 0;
 }

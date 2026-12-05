@@ -499,7 +499,8 @@ creature	spawn_chance	u8	0x0	0x0	1	raw	16
 creature	drop_item0	u16	0x10	0x10	2	raw	4
 creature	script_index	u8	0x18	0x18	1	raw	4
 creature	status.word	u32	0x1c	0x1c	4	raw	1
-creature	unk20	u8	0x20	0x20	1	raw	4
+creature	unk20	u8	0x20	0x20	1	raw	2
+creature	unk23	u8	0x23	0x23	1	raw	1
 creature	unk24	s16	0x24	0x24	2	raw	10
 creature	unk38	u8	0x38	0x38	1	raw	2
 creature	sound_id	u16	0x3a	0x3a	2	raw	1
@@ -517,6 +518,7 @@ creature	unkC0[0]	u8	0xc0	0xd0	1	raw	20
 creature	anim_slot	skipped				union with a pointer	0
 creature	script	skipped				pointer	0
 creature	chain_script	skipped				pointer	0
+creature	voice	skipped				the SPU voice LIBSND gave its script sound (the M0 port is silent and has no voices); the game only hands it back to LIBSND and clears it when the voice's key status is off (world_draw_creatures)	0
 object_table	types[0].kind	u8	0x0	0x0	1	raw	4
 object_table	types[0].radius	u16	0x4	0x4	2	raw	6
 object_table	types[0].unk10[0]	u8	0x10	0x10	1	raw	2
@@ -4406,13 +4408,15 @@ effect	flags	u8	0x0	0x0	1	raw	10
 effect	model	s16	0xa	0xa	2	raw	6
 effect	unk16[0]	u8	0x16	0x16	1	raw	2
 effect	attack_height	u_long	0x18	0x18	4	raw	1
-effect	position.vx	stgte_long	0x20	0x28	4	raw	4
-effect	rotation.vx	int16_t	0x30	0x38	2	raw	12
+effect	position.vx	stgte_long	0x20	0x28	4	raw	3
+effect	rotation.vx	int16_t	0x30	0x38	2	raw	11
 effect	state.h	s16	0x50	0x60	2	raw	2
 effect	parent	skipped				pointer	0
 effect	anim_slot	skipped				union with a pointer	0
 effect	owner	skipped				union with a pointer	0
 effect	hit_target	skipped				pointer	0
+effect	position	skipped				uninitialised: effect_spawn copies the caller's VECTOR whole, and the callers' locals leave pad unset (s_combat frame 456)	0
+effect	velocity	skipped				uninitialised: the same, the caller's SVECTOR direction	0
 sound_listener	listener.vx	stgte_long	0x10	0x10	4	raw	3
 sound_listener	listener_rot.vx	int16_t	0x20	0x20	2	raw	3
 sound_listener	slots[*].block	skipped				pointer	0

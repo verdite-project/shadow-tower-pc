@@ -33,8 +33,15 @@ void port_pad_vblank(void) {
         return;
     }
     if (pad_buffers[0] != NULL) {
-        /* buttons, active low: none, or what --input replays */
-        unsigned int held = port_input_buttons(port_vblank_count);
+        /* buttons, active low: none, or what --input replays. The controller interrupt stores
+         * the exchange it started the last time it ran, then starts the next one: what it writes
+         * was read a run ago. After a vblank where it did not run (the timing trace's J 0,
+         * port_vblank skips it) the buttons are those read at the vblank after its last run,
+         * not the newer ones (s_combat frame 318). */
+        static unsigned int last_poll;
+        unsigned int held = port_input_buttons(last_poll != 0 ? last_poll + 1 : port_vblank_count);
+
+        last_poll = port_vblank_count;
 
         pad_buffers[0][0] = 0x00; /* status: read */
         pad_buffers[0][1] = 0x41; /* a digital pad, one halfword of buttons */

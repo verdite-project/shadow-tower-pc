@@ -13,8 +13,10 @@
  *
  *     script frame = F + (port vblank - port vblank at the first main-loop frame) + delay
  *
- * --input-delay shifts the mapping by whole vblanks (default 0). Presses
- * before the sync point (the title screens) are dropped.
+ * --input-delay shifts the mapping by whole vblanks (default 0). Script
+ * frames before the sync point (the title screens) are never reached; a press
+ * made before it and still held there counts. Each ST.EXE session (a game over
+ * starts another) has its own sync point: --input-sync F1,F2,...
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +35,9 @@ static Press *presses;
 static int press_count;
 static int synced;
 static unsigned int sync_vblank;
+static long sync_frame; /* this session's sync point (script frame) */
+static int session; /* sessions started (port_input_new_session) */
+static int session_synced; /* the session's sync point is taken */
 
 static const char *const button_names[16] = {
     "SELECT", "L3", "R3", "START", "UP", "RIGHT", "DOWN", "LEFT",
@@ -75,10 +80,68 @@ int port_input_load(const char *path) {
     return 0;
 }
 
+/* --input-sync is one script frame per ST.EXE session, comma-separated (a game over goes back
+ * through TITLE.EXE and OPTXT.EXE, which the port skips, so each session has its own sync point:
+ * state.lua logs one `sync` line each) */
+static long session_sync(int n) {
+    const char *p = port_options.input_sync_list;
+    long v = port_options.input_sync;
+    int i;
+
+    for (i = 0; p != NULL && *p != 0; i++) {
+        char *end;
+
+        v = strtol(p, &end, 10);
+        if (i == n) {
+            return v;
+        }
+        p = *end == ',' ? end + 1 : end;
+    }
+    return n == 0 ? port_options.input_sync : -1;
+}
+
+/* --input-st F1,F2,...: the script frame at which each session's ST.EXE main was entered. With
+ * it (and the timing replay, which keeps the port's ST clock on the PS1's), the session syncs at
+ * ST.EXE's start, so a press made while it loads reaches the game as it did on the PS1. */
+static long session_st(int n) {
+    const char *p = port_options.input_st_list;
+    int i;
+
+    for (i = 0; p != NULL && *p != 0; i++) {
+        char *end;
+        long v = strtol(p, &end, 10);
+
+        if (i == n) {
+            return v;
+        }
+        p = *end == ',' ? end + 1 : end;
+    }
+    return -1;
+}
+
+void port_input_new_session(void) {
+    long st = session_st(session);
+
+    session++;
+    session_synced = 0;
+    synced = 0; /* nothing pressed while the session loads, until its sync point */
+    if (st >= 0) {
+        session_synced = synced = 1;
+        sync_vblank = port_vblank_count;
+        sync_frame = st;
+        port_log("[input] session %d synced at ST.EXE's start, script frame %ld\n", session, sync_frame);
+    }
+}
+
 void port_input_sync(unsigned int vblank) {
-    if (!synced) {
+    if (!session_synced) {
+        session_synced = 1;
         synced = 1;
         sync_vblank = vblank;
+        sync_frame = session_sync(session > 0 ? session - 1 : 0);
+        if (session > 1) {
+            port_log("[input] session %d synced at script frame %ld\n", session, sync_frame);
+        }
     }
 }
 
@@ -87,13 +150,15 @@ unsigned int port_input_buttons(unsigned int vblank) {
     long frame;
     int i;
 
-    if (!synced || press_count == 0) {
+    if (!synced || press_count == 0 || sync_frame < 0) {
         return 0;
     }
-    frame = (long)port_options.input_sync + (long)(vblank - sync_vblank) + port_options.input_delay;
+    frame = sync_frame + (long)(vblank - sync_vblank) + port_options.input_delay;
     for (i = 0; i < press_count; i++) {
         /* drive.lua: pressed at the vblank that reaches `start`, released at the one that reaches `end` */
-        if (frame >= presses[i].start && frame < presses[i].end && presses[i].start >= port_options.input_sync) {
+        /* (a press made before the sync point and still held there counts: frames before it are
+         * never asked for) */
+        if (frame >= presses[i].start && frame < presses[i].end) {
             mask |= presses[i].mask;
         }
     }

@@ -44,11 +44,13 @@ enum { KIND_RAW, KIND_REL, KIND_TICK, KIND_RAND, KIND_PLAY_TIME, KIND_SOUND_TICK
 KF_LAYOUT(AreaObjectKindAt5, offsetof(AreaObject, kind) == 5);
 #define OBJECT_KIND_SOUND_RECT 31
 #define OBJECT_KIND_SOUND_SOURCE 236
+#define OBJECT_KIND_NONE 255 /* a freed slot keeps whatever its last kind left there (a tick or not) */
 
 static u32 values[WATCH_VALUE_COUNT];
 static u32 bases[WATCH_VALUE_COUNT];
 static u32 hashes[WATCH_HASH_COUNT];
 static int started;
+static int session_first; /* the next capture is an ST.EXE session's frame 0 */
 static u32 frame;
 static u32 vblank0;
 static u32 tick0;
@@ -75,9 +77,10 @@ static void begin(void) {
     }
     port_state_header(WATCH_GROUP_COUNT, names, counts, WATCH_VALUE_COUNT);
     started = 1;
-    vblank0 = port_vblank_count;
-    tick0 = cd_state.vsync_count;
-    port_log("[state] frame 0: vblank %u, vsync_count %d\n", vblank0, (int)tick0);
+}
+
+void port_state_new_session(void) {
+    session_first = 1;
 }
 
 void port_state_capture(void) {
@@ -85,12 +88,22 @@ void port_state_capture(void) {
     int v = 0;
     int h = 0;
 
+    int first = !started || session_first;
+
     port_input_sync(port_vblank_count);
     if (!port_state_enabled()) {
         return;
     }
     if (!started) {
         begin();
+    }
+    /* each ST.EXE session counts its vblanks and takes its rel/tick values from its own frame 0,
+     * as state.lua does */
+    if (first) {
+        session_first = 0;
+        vblank0 = port_vblank_count;
+        tick0 = cd_state.vsync_count;
+        port_log("[state] frame %u: session frame 0, vblank %u, vsync_count %d\n", frame, vblank0, (int)tick0);
     }
     for (g = 0; g < WATCH_GROUP_COUNT; g++) {
         const WatchGroup *grp = &watch_groups[g];
@@ -124,12 +137,16 @@ void port_state_capture(void) {
                         }
                         kind = KIND_RAW;
                     }
+                    if (kind == KIND_SOUND_TICK && ent[5] == OBJECT_KIND_NONE) {
+                        x = 0;
+                        kind = KIND_RAW;
+                    }
                     if (kind == KIND_SOUND_TICK) {
                         kind = ent[5] == OBJECT_KIND_SOUND_RECT || ent[5] == OBJECT_KIND_SOUND_SOURCE ? KIND_TICK
                                                                                                       : KIND_RAW;
                     }
                     if (kind == KIND_REL) {
-                        if (frame == 0) {
+                        if (first) {
                             bases[v] = x;
                         }
                         x -= bases[v];

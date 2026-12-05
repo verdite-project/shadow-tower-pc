@@ -10,7 +10,7 @@ disc is built in.
 - clang (Windows: an llvm-mingw toolchain, which brings `llvm-nm` and
   `llvm-objcopy`; Linux: clang or gcc with `nm`/`objcopy` or their LLVM
   versions).
-- git (the build applies `patches/decomp/*.patch` to a copy of the decomp).
+- git, for the submodule.
 
 ## Steps
 
@@ -23,9 +23,11 @@ cmake --build out/windows-clang
 
 The program is `out/<preset>/shadowtower(.exe)`.
 
-The decomp submodule must be clean: configure copies its `src/`, `include/`
-and `config/` to `out/<preset>/decomp_src`, applies the patches there and
-compiles that copy. The submodule itself is never modified.
+The build compiles the decomp submodule as it is, at its pinned commit; the
+port never edits it and carries no patches to it. A change the port needs in
+the decomp source (one that keeps the retail build byte-identical) is made in
+shadow-tower-decomp first, then the submodule is moved to it. After moving it,
+rerun `tools/state-compare/gen_watch.py` (`tools/state-compare/README.md`).
 
 ## Running
 
@@ -39,7 +41,7 @@ out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max
 | `--frames N` | exit 0 after N main-loop frames (the area's frame hook) |
 | `--max-vblanks N` | exit 2 if N simulated vertical blanks pass first |
 | `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
-| `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS starts at 0) |
+| `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS, the comparison's reference BIOS, starts at 0) |
 
 The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) is test-only. It
 is compiled only with `-DST_STATE_COMPARE=ON`, which the `windows-clang-compare` and
@@ -74,6 +76,7 @@ ctest --test-dir out/windows-clang --output-on-failure
 - `st_duplicates`: ST.EXE's objects define no global twice except the two
   retail merged as COMMON symbols.
 - `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames.
+  On Linux under WSL give it a copy of the disc on the Linux filesystem.
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your
@@ -82,10 +85,3 @@ ctest --test-dir out/windows-clang --output-on-failure
 
 The GTE's differential harnesses (against verditeST's `Gte.cs` and the retail
 LIBGTE code) are not part of the build: see `tools/gte-verify/README.md`.
-
-## Patches to the decomp
-
-`patches/decomp/` holds changes to the decomp source the port needs that
-belong in the decomp (they keep the retail build byte-identical). They are
-`git format-patch` output from a decomp branch; once the decomp takes them,
-the submodule moves forward and the patch goes.

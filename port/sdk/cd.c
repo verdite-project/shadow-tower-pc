@@ -184,22 +184,24 @@ CdlCB CdReadCallback(CdlCB func) {
 }
 
 /* With a timing trace (port/sdk/timing.c) a callback waits for its recorded vblank. */
-static void deliver_sync(void) {
+/* Returns 1 when it called the sync callback. */
+static int deliver_sync(void) {
     if (sync_pending) {
         if (sync_callback != NULL) {
             u_char result[8] = { 0x02 };
 
             if (!port_timing_callback_due('S')) {
-                return;
+                return 0;
             }
             sync_pending = 0;
             port_timing_callback_enter();
             sync_callback(CdlComplete, result);
             port_timing_callback_leave();
-        } else {
-            sync_pending = 0;
+            return 1;
         }
+        sync_pending = 0;
     }
+    return 0;
 }
 
 static void deliver_read(void) {
@@ -264,7 +266,11 @@ static int sector_due(void) {
 
 /* every callback that is due now (timing replay; port/sdk/timing.c) */
 void port_cd_deliver_due(void) {
-    deliver_sync();
+    /* a sync callback that issues the next command (CdControlF in the callback, the trace's c)
+     * gets that command's acknowledge in the same vblank when the trace has it there: the
+     * PS1's drive answers in milliseconds (s_combat, ST clock 2587: S, c CdControlF 6, S) */
+    while (deliver_sync()) {
+    }
     deliver_read();
     while (sector_due()) {
         deliver_sector();

@@ -46,10 +46,13 @@ void SsSetMVol(short left, short right) { (void)left, (void)right; PORT_STUB(); 
 void SsSetSerialAttr(char s_num, char attr, char mode) { (void)s_num, (void)attr, (void)mode; PORT_STUB(); }
 void SsSetSerialVol(char s_num, short voll, short volr) { (void)s_num, (void)voll, (void)volr; PORT_STUB(); }
 
+/* The silent SPU: every voice is off (SpuGetAllKeysStatus), so a key-on gets voice 0 and it is
+ * off again at once. The game found that voice free before calling, and on the PS1 LIBSND then
+ * always gives one: -1 would index sound_state.voices[-1] (sound_key_on). */
 short SsUtKeyOn(short vab, short prog, short tone, short note, short fine, short voll, short volr) {
     (void)vab, (void)prog, (void)tone, (void)note, (void)fine, (void)voll, (void)volr;
     PORT_STUB();
-    return -1;
+    return 0;
 }
 
 short SsUtKeyOff(short voice, short vab, short prog, short tone, short note) {

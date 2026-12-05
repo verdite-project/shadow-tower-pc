@@ -13,7 +13,7 @@
 /* one event of a timing trace (port/platform/timing_load.c) */
 typedef struct {
     char kind; /* V C c E K P Q R S D X H (timing_load.c) */
-    char name[15]; /* C/c/E/K: the SDK function */
+    char name[23]; /* C/c/E/K: the SDK function (card_wait_sw_event is the longest) */
     int clock; /* vblanks since ST.EXE's main was entered */
     int a; /* V: mode; C: command; P/Q: result; R/S/D/X: status; H: handler runs */
     int b; /* R/S/D/X: the main-loop stage the interrupt came at (-1: in a wait) */
@@ -51,6 +51,12 @@ extern int port_timing_count;
 
 /* the replay is running (it stops when the game leaves the trace or the trace ends) */
 int port_timing_active(void);
+/* points port_timing_events/count at the trace's n-th ST.EXE session (0 when it has none) */
+int port_timing_select(int session);
+/* an ST.EXE session starts: the next capture is its frame 0 (game/st_state_watch.c) and the
+ * next --input-sync point applies (port/platform/input.c) */
+void port_state_new_session(void);
+void port_input_new_session(void);
 /* ST.EXE's main is entered: the ST clock starts */
 void port_timing_st_start(void);
 /* ST.EXE returned: the trace (one session) is over */
@@ -60,6 +66,8 @@ void port_timing_st_end(void);
 const PortTimingEvent *port_timing_main(char kind, const char *name, int a);
 /* how many times the game's vblank handler runs in the vblank now starting (1 without a trace) */
 int port_timing_handler_runs(void);
+/* how many times the controller interrupt ran in this vblank (1 unless the trace says) */
+int port_timing_pad_runs(void);
 /* whether a callback of this kind may be delivered now (always without a trace) */
 int port_timing_callback_due(char kind);
 /* callbacks run inside these (main-thread events are not consumed there) */
@@ -77,6 +85,8 @@ static inline void port_input_sync(unsigned int vblank) {
 }
 static inline void port_state_capture(void) {
 }
+static inline void port_state_new_session(void) {
+}
 static inline int port_timing_active(void) {
     return 0;
 }
@@ -89,6 +99,9 @@ static inline const PortTimingEvent *port_timing_main(char kind, const char *nam
     return 0;
 }
 static inline int port_timing_handler_runs(void) {
+    return 1;
+}
+static inline int port_timing_pad_runs(void) {
     return 1;
 }
 static inline int port_timing_callback_due(char kind) {

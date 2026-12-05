@@ -102,12 +102,14 @@ void port_event_deliver(unsigned long desc, long spec) {
     }
 }
 
-void port_events_vblank(void) {
+int port_events_vblank(void) {
     int n = port_timing_handler_runs(); /* the PS1 sometimes misses one (port/sdk/timing.c) */
+    int i;
 
-    while (n-- > 0) {
+    for (i = 0; i < n; i++) {
         port_event_deliver(RCntCNT3, EvSpINT);
     }
+    return n;
 }
 
 long SetRCnt(unsigned long spec, unsigned short target, long mode) {

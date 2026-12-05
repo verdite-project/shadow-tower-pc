@@ -23,4 +23,6 @@ Versus mode (VS.EXE) comes after the main game.
 
 ## Status
 
-M0 in progress: ST.EXE and the 36 map overlays build as one native 64-bit program (Windows and Linux) that boots headless into the main loop. See [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+M0 is done, except a real save and load, which is deferred. ST.EXE and the 36 map overlays build from the unedited decomp submodule (no patches) as one native 64-bit program, on Windows (clang) and Linux (clang, gcc), and run headless and silent. Its game state matches the retail game frame by frame in PCSX-Redux on every recorded schedule: standing, walking, an area change, combat, item pickup and the menus, death and game over, the memory card's LOAD DATA screen, and a 15,000-vblank soak from power-on ([tools/state-compare/README.md](tools/state-compare/README.md)). The reference BIOS is OpenBIOS (PCSX-Redux's), not Sony's. No schedule reaches a save point yet, so writing a save and loading it back has not been compared with retail.
+
+See [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

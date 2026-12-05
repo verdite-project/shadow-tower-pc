@@ -13,8 +13,12 @@
 
 void port_vblank(void) {
     port_vblank_count++;
+    /* the game's handler, then the controller interrupt; each can miss a vblank on the PS1
+     * (the timing trace's H 0 and J 0), not always together (README.md, "Timing replay") */
     port_events_vblank();
-    port_pad_vblank();
+    if (port_timing_pad_runs() > 0) {
+        port_pad_vblank();
+    }
     port_cd_vblank();
     if (port_options.frames > 0 && port_frame_hook_calls >= (unsigned int)port_options.frames) {
         port_log("[port] reached %u main-loop frames\n", port_frame_hook_calls);
@@ -24,6 +28,13 @@ void port_vblank(void) {
         port_log("[port] %u main-loop frames ran before the vblank limit\n", port_frame_hook_calls);
         port_exit(2, "vblank limit reached before the frame limit");
     }
+}
+
+/* KF_BUSY_WAIT (port/override/kf/lib/abi.h): a pass of a loop that polls what the vblank
+ * handler or the controller interrupt sets (the card screens' "press a button"): the PS1's
+ * interrupts ran meanwhile, so one vertical blank passes (the timing trace's next vblank) */
+void port_busy_wait(void) {
+    port_vblank();
 }
 
 /* VSync(0) waits for the next vertical blank, VSync(n > 1) for the n-th since

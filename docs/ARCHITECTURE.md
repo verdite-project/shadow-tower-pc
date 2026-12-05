@@ -12,8 +12,7 @@ port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
 port/gte/        the C GTE, DMPSX INLINE_C.H/GTEMAC.H and LIBGTE (st_gte; port/gte/README.md)
 port/override/   decomp headers the port replaces (searched before the decomp's include/)
 game/            port-side game code: the program state machine, overlay install, ST bounds
-cmake/           units.toml reader, decomp staging, overlay renaming, layout tests
-patches/decomp/  decomp changes not yet in the submodule (retail build byte-identical)
+cmake/           units.toml reader, overlay renaming, layout tests
 ```
 
 ## What is compiled
@@ -21,8 +20,9 @@ patches/decomp/  decomp changes not yet in the submodule (retail build byte-iden
 The decomp's `config/units.toml` decides what each image is made of. Every
 unit becomes one generated translation unit
 (`out/<preset>/gen/tu/<unit>.c`): the unit's `defines`, then an `#include`
-of each of its sources, from the staged copy of the decomp in
-`out/<preset>/decomp_src` (the submodule plus `patches/decomp/`). ST.EXE's
+of each of its sources, straight from the `decomp` submodule, which the port
+compiles unedited (changes the port needs go into the decomp, keeping its
+retail build byte-identical, and the pin moves). ST.EXE's
 units except `st.rdata_bss_bounds` form the `st_game` object library; that
 one unit is replaced by `game/units/st/rdata_bss_bounds.c`, which places the
 overlay area in the host's main RAM buffer.
@@ -117,21 +117,31 @@ without a trace the hook returns at once.
 | --- | --- |
 | LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. As LIBCD does, the sync callback follows `CdlSeekL`, `CdlPause`/`CdlStop` and the acknowledge of a non-blocking `CdlReadN`/`CdlReadS`. `CdGetSector` starts at the start of the sector on each call, as the drive's buffer does when LIBCD asks it for the data again |
 | LIBETC | `VSync`, `ResetCallback`, `StopCallback` |
-| LIBAPI | events and root counter callbacks; card file calls fail (no card) |
-| LIBPAD | a digital pad with nothing pressed |
+| LIBAPI, LIBCARD | events and root counter callbacks; the BIOS's memory card and its file system on an image file (`--card`, `port/sdk/card.c`), else no card (every access times out) |
+| LIBPAD | a digital pad: nothing pressed, or the presses of a schedule in the comparison build (`--input`) |
 | LIBGPU | VRAM transfers (`LoadImage`, `StoreImage`, `MoveImage`, `ClearImage`) on a 1024x512 buffer; drawing (`DrawOTag`, `DrawPrim`, `PutDrawEnv`, `PutDispEnv`) counted and dropped |
-| LIBSND, LIBSPU | silent: no voice sounds (`SsUtKeyOn` returns -1). The banks keep LIBSND's bookkeeping, which the game observes: `SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` sends the body in `bufsize` parts and returns -2 until it is all sent |
+| LIBSND, LIBSPU | silent: no voice sounds (`SsUtKeyOn` gives voice 0: the game indexes its voice table with it). The banks keep LIBSND's bookkeeping, which the game observes: `SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` sends the body in `bufsize` parts and returns -2 until it is all sent |
 | LIBPRESS (MDEC) | stubs |
 | LIBGTE, DMPSX | the C GTE (`port/gte`): every COP2 command bit-exact, LIBGTE as literal translations of the retail routines. The game's DMPSX macros store into `POLY_*` members by name (`STGTE_HAVE_LIBGPU`), and `RCpoly*` link primitives into the OT with the same 24-bit link as `setaddr` (`stgte_prim_addr`, set by `ResetGraph`) |
 
 Each stub counts its calls (`PORT_STUB()`); the counts print at exit.
+
+Where the port stands in for the BIOS (`rand`, the memory card and its file
+system, the card's timing), the reference is OpenBIOS, the BIOS of the
+PCSX-Redux build the M0 comparison runs against, not a Sony BIOS: the
+comparison starts `rand` from OpenBIOS's seed (`--rand-seed 0`) and replays
+OpenBIOS's card timing. Where OpenBIOS strays from what psx-spx documents for
+Sony's BIOS in a way nothing in the game reads (`_card_clear`'s frame 63), the
+port follows Sony's.
 
 ## 64-bit
 
 - The decomp's own changes, spelled so retail compiles them as before (the
   port overrides the headers): `kf/lib/abi.h` (effect_spawn's variadic
   argument words, a pointer used as an integer address, pointers returned
-  as `int`, a value returned in v0 without `return`) and
+  as `int`, a value returned in v0 without `return`, `ui_draw_image`'s CLUT
+  read through NULL as `KF_NULL_READ`, the card screen's busy waits as
+  `KF_BUSY_WAIT`, one vblank per pass in the port) and
   `game/creature/creature_types_load.h` (the area file's creature type
   records hold 32-bit script offsets; the port converts them to its own
   `CreatureType`, `game/st_creature_types.c`).
@@ -147,9 +157,18 @@ Known gaps:
 - About 35 places cast a primitive or creature pointer to a 32-bit integer
   (mostly OT linking, also `effect_random_offset`'s seed and
   `player_kill`'s unused argument); they compile with a warning.
-- 89 structs the decomp asserts at their retail size differ on 64-bit
-  (pointer members). Only the ones filled from disc bytes matter; creature
-  types are converted, the others are not yet audited.
+- About 89 of the decomp's `KF_RETAIL_LAYOUT` asserts (on some 19 ST.EXE
+  types) do not hold on 64-bit (pointer members); the macro passes them
+  there. Of the types filled from disc or card bytes, only CreatureType has
+  pointers, and it is converted. The startup member (FDAT 480) also fills the
+  pointer-free leading arrays of three tables that hold pointers further on;
+  measured: `vis_table_b.types` 7,200 bytes (exactly records 0..299),
+  `effects.defs` 4,080 of 4,224, and `vis_table_c.types` 13,824 bytes into a
+  13,816-byte array: 8 bytes spill into `entries[0]` (its item and block, then
+  in retail the low word of its animation pointer, in the port padding), in
+  retail as well; `ground_items_clear` resets the entry before use. Save data
+  (StSaveData, CardHeader) has no pointers; a real save and load is not yet
+  compared with retail.
 - `texanim_start`, `world_run_frame` and `main` fall off their end in
   retail; their values are unused.
 - `player_update_walk` copies an unset local (`v.vy`) into the GTE's V0 each

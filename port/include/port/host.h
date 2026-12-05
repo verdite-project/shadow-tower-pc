@@ -24,6 +24,8 @@ typedef struct {
     /* tools/state-compare: input replay and state capture (port/include/port/replay.h) */
     const char *input; /* a PCSX-Redux drive script whose presses pad 1 replays */
     int input_sync; /* the script frame of the first main-loop frame */
+    const char *input_sync_list; /* one per ST.EXE session, comma-separated (port/platform/input.c) */
+    const char *input_st_list; /* the script frames of each session's ST.EXE start, or NULL */
     int input_delay; /* vblanks added to the mapping */
     const char *state_out; /* per-frame state hashes */
     int state_full_from, state_full_to; /* frames whose every value is written too (<state_out>.full) */
@@ -31,9 +33,19 @@ typedef struct {
     int timing_log; /* log every replayed event */
     int has_rand_seed;
     unsigned int rand_seed; /* the BIOS rand() seed at start */
+    /* --card: the raw 128 KiB image (PCSX-Redux's .mcd) of the memory card in slot 1, created
+     * formatted when missing and kept current as the game writes (port/sdk/card.c); NULL: no card */
+    const char *card_path;
 } PortOptions;
 
 extern PortOptions port_options;
+
+/* The --card image file (port/platform/main.c), for port/sdk/card.c. port_card_file_read reads
+ * all `size` bytes: 1 read, 0 there is no such file, -1 it cannot be read or has another size.
+ * port_card_file_write writes `size` bytes at `offset` (it creates the file when the write starts
+ * at 0): 0 written and flushed, -1 failed. */
+int port_card_file_read(unsigned char *image, unsigned int size);
+int port_card_file_write(unsigned int offset, const unsigned char *data, unsigned int size);
 
 /* one simulated vertical blank: called by VSync (port/sdk/etc.c) */
 extern unsigned int port_vblank_count;
