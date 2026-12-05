@@ -1,0 +1,7 @@
+# An input replay for the comparison build's save state test (CMakeLists.txt, state_menu): the
+# pause menu opened with SELECT, then moved down twice after the state was saved. The format is
+# the drive scripts' (port/platform/input.c), synced with --input-sync 1528.
+2000 press SELECT 4
+2300 press DOWN 3
+2500 press DOWN 3
+2700 press DOWN 3

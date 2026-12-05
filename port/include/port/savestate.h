@@ -86,6 +86,7 @@ void port_spu_state(PortStateIo *io);      /* port/spu: registers, sound RAM, vo
 void port_xa_state(PortStateIo *io);       /* port/movie/xa_out.c: the XA decoder */
 void port_audio_state(PortStateIo *io);    /* port/audio: the streams into the CD input, the clock */
 void port_input_state(PortStateIo *io);    /* port/platform/input.c (comparison build): the replay */
+void port_timing_state(PortStateIo *io);   /* port/sdk/timing.c (comparison build): the game's call depth */
 
 /* Why a state cannot be taken now (NULL: it can): a memory card file is open (port/sdk/card.c);
  * the timing replay runs (comparison build). The request waits for a later vblank. */

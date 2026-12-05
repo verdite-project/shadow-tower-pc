@@ -364,6 +364,7 @@ static void sync_all(StateBuffer *b) {
     PART(b, "audio", port_audio_state(io));
 #ifdef PORT_STATE_COMPARE
     PART(b, "input", port_input_state(io));
+    PART(b, "timing", port_timing_state(io));
 #endif
     PART(b, "end", (void)0);
 }
@@ -552,6 +553,7 @@ static int load(int slot, const char *file) {
     while (save_at_next < save_at_count && save_at[save_at_next].vblank <= port_vblank_count) {
         save_at_next++;
     }
+    port_quick_forget();
     port_state_notify("State loaded: %s", name);
     platform_present(); /* the state's picture at once */
     return 1;

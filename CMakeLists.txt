@@ -459,7 +459,12 @@ if(NOT WIN32)
     target_link_libraries(shadowtower PRIVATE m)
     target_link_options(shadowtower PRIVATE -no-pie)
 else()
-    target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase)
+    # Save states need the program at the same address every run: no ASLR (docs/SAVE_STATES.md).
+    # The base keeps pointer bits 32..47 where ASLR put them (0x7ff6/0x7ff7), not 0x0001 as the
+    # default 0x140000000 would: the decomp still reads a few StSoundBuf/model blocks' state as
+    # the s16 at retail's offset 4 (block[2], src/game/model/model_load.c), which on a 64-bit host
+    # is those pointer bits, and model_load writes 2 there when it reads 1.
+    target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase -Wl,--image-base=0x7ff600000000)
 endif()
 if(ST_SDL3 AND WIN32)
     # the MinGW package's SDL3.dll beside the program
@@ -471,6 +476,10 @@ endif()
 add_executable(st_state_tool tools/state_tool.c port/platform/state_file.c port/platform/lz4_block.c)
 target_include_directories(st_state_tool PRIVATE port/include)
 target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
+# the on-screen line the save states' messages use (port/platform/osd.c)
+add_executable(st_osd_test port/platform/tests/test_osd.c port/platform/osd.c)
+target_include_directories(st_osd_test PRIVATE port/include)
+add_test(NAME st_osd_test COMMAND st_osd_test)
 
 # ---- Tests ---------------------------------------------------------------------------------------
 # (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last
@@ -519,4 +528,59 @@ if(ST_TEST_DISC)
         set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
         set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
     endforeach()
+
+    # save state round trips (docs/SAVE_STATES.md, "Tests"): run, save at A and B; load A, save at B;
+    # the two B states hold the same game. NAME, then SAVE_AT, CHECK_AT, the runs' options, and
+    # optionally where the second run loads (a vblank of its own run, or start) and its own options.
+    set(state_dir ${CMAKE_BINARY_DIR}/test_states)
+    function(st_state_test name save_at check_at args)
+        set(extra "")
+        if(ARGC GREATER 4)
+            list(APPEND extra "-DLOAD_ARGS=${ARGV5}")
+            if(NOT ARGV4 STREQUAL "start")
+                list(APPEND extra -DLOAD_AT=${ARGV4})
+            endif()
+        endif()
+        add_test(NAME state_${name}
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DTOOL=$<TARGET_FILE:st_state_tool>
+                -DDIR=${state_dir} -DNAME=${name} -DDISC=${ST_TEST_DISC} "-DARGS=${args}"
+                -DSAVE_AT=${save_at} -DCHECK_AT=${check_at} ${extra}
+                -P ${CMAKE_SOURCE_DIR}/cmake/state_round_trip.cmake)
+    endfunction()
+    # area 0 standing still, loaded at the start and in a run of its own
+    st_state_test(area0 1000 2000 "--skip-frontend")
+    st_state_test(area0_mid 1000 2000 "--skip-frontend" 300 "--skip-frontend")
+    # during an area change (its CD reads in flight) and just after it (the teleport, then none)
+    st_state_test(area_loading 235 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
+    st_state_test(area_changed 300 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
+    # a creature attacking (area 20's arrival point is in reach of one: HP falls from vblank ~300)
+    st_state_test(combat 400 1000 "--skip-frontend;--teleport;20" start "--skip-frontend")
+    # across an overlay switch: saved in area 4, loaded while area 0's overlay is in
+    st_state_test(overlay_switch 280 900 "--skip-frontend;--teleport;4" 150 "--skip-frontend")
+    # the front end: the boot movies (MDEC, XA), the title music, the opening text's XA
+    st_state_test(movies 400 900 "--start;str")
+    st_state_test(title 300 800 "--start;title")
+    st_state_test(optxt 300 900 "--start;optxt")
+    # no click where a state loads in the title music (the output cross-fades from its last sample)
+    add_test(NAME state_audio_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
+        --max-vblanks 402 --save-state-at 400:${state_dir}/title400.ststate)
+    add_test(NAME state_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
+        --max-vblanks 1000 --load-state 650:${state_dir}/title400.ststate --dump-audio ${state_dir}/title_load.wav)
+    add_test(NAME state_audio COMMAND st_wav_check ${state_dir}/title_load.wav 9 12 1500 6000)
+    # (they end at the vblank limit, exit 2)
+    set_tests_properties(state_audio_save PROPERTIES FIXTURES_SETUP state_audio_1
+        PASS_REGULAR_EXPRESSION "State saved")
+    set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
+        PASS_REGULAR_EXPRESSION "State loaded")
+    set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)
+    # quick saves: the save image loaded (not the exact state beside it) puts back the area and place
+    add_test(NAME quick_image
+        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
+            -P ${CMAKE_SOURCE_DIR}/cmake/quick_round_trip.cmake)
+    if(ST_STATE_COMPARE)
+        # with the input replay (its state is in the comparison build's states): the menu open
+        # (SELECT), then moved in after the state was saved
+        st_state_test(menu 1000 1500
+            "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+    endif()
 endif()

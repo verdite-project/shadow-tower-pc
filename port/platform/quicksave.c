@@ -324,6 +324,9 @@ void port_quick_teleport_target(int *area, int *place) {
 void port_quick_done(const PortQuickInfo *now) {
     char name[1100];
 
+    if (active.kind == PORT_QUICK_NONE) {
+        return; /* a save state taken during the load or warp was loaded: no request of this run */
+    }
     describe(name, sizeof(name), &active);
     if (active.kind == PORT_QUICK_TELEPORT) {
         port_state_notify("Teleported: area %d at %d %d %d", now->area, now->position[0], now->position[1],
@@ -341,6 +344,11 @@ void port_quick_done(const PortQuickInfo *now) {
 }
 
 /* ---- Each vblank, and the command line ------------------------------------------------------- */
+void port_quick_forget(void) {
+    active.kind = PORT_QUICK_NONE;
+    asked_known = 0;
+}
+
 void port_quick_vblank(void) {
     if (active.kind != PORT_QUICK_NONE && !active.patient && host_seconds() - active.since > KEY_PATIENCE + 1.0) {
         /* (the game never reached its frame hook: a menu, the front end) */
