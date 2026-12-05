@@ -19,6 +19,7 @@
 --   tap_until <BUTTON> <n> <period> [limit]   tap the button every period vblanks until program n
 --   trace16 <addr> <a> <b>  log a halfword at each vblank and main-loop frame in vblanks a..b (ST_DEBUG=1)
 --   bp <addr> <name>       log calls to an address (slow; for debugging a plan)
+--   poke8 <addr> <value>     write a RAM byte now (kept in the schedule; a warp, README.md "Warps")
 --   shot <name>, dump <name>, save <name>, mark <text>, quit
 -- Environment: ST_OUT, ST_PLAN, ST_SPEED (default 16), ST_EVERY (log the player every n vblanks, 6)
 local out = os.getenv('ST_OUT')
@@ -257,6 +258,12 @@ local function do_step()
     local f = Support.File.open(out .. '/' .. w[2] .. '.shot', 'TRUNCATE'); f:writeMoveSlice(ss.data); f:close()
     L(string.format('f=%d shot %s %d %d %s | %s', frame, w[2], ss.width, ss.height, tostring(ss.bpp), status()))
     next_step()
+  elseif c == 'poke8' then
+    -- poke8 <address> <value>: a byte of RAM written now, and the line kept in the schedule
+    -- (a warp: viewer.save_point and save_warp_request, README.md "Warps")
+    mem[bit.band(tonumber(w[2]), 0x1fffff)] = tonumber(w[3])
+    sched:write(string.format('%d poke8 %s %s\n', frame, w[2], w[3]))
+    L(string.format('f=%d poke8 %s %s', frame, w[2], w[3])); next_step()
   elseif c == 'dump' then
     local f = io.open(out .. '/' .. w[2] .. '.ram', 'wb'); f:write(ffi.string(mem, 0x200000)); f:close()
     L(string.format('f=%d dump %s | %s', frame, w[2], status())); next_step()
