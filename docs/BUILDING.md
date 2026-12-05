@@ -32,6 +32,11 @@ cmake --build out/windows-clang
 
 The program is `out/<preset>/shadowtower(.exe)`.
 
+On Windows it is linked at a fixed base, `0x7ff600000000`, so that save states load at the same
+addresses (docs/SAVE_STATES.md). `-DST_IMAGE_BASE=<hex>` picks another base, and
+`-DST_IMAGE_BASE=ASLR` makes it relocatable. Use these for test builds: the game runs the same
+either way.
+
 The build compiles the decomp submodule as it is, at its pinned commit; the
 port never edits it and carries no patches to it. A change the port needs in
 the decomp source (one that keeps the retail build byte-identical) is made in
@@ -60,6 +65,7 @@ software at its own resolution, scaled 4:3 to the window
 | `--no-audio` | no audio device (also implied by `--headless` and `ST_NO_AUDIO=1`); tests use it |
 | `--dump-audio FILE` | write the sound as a 44,100 Hz stereo WAV, in step with the game's vblanks (docs/AUDIO.md) |
 | `--spu-trace FILE` | write the SPU event trace (docs/AUDIO.md) |
+| `--spu-oracle-clock` | render 735 SPU samples a vblank, PCSX-Redux's clock, instead of the PS1's 737.24 (tools/state-compare passes it; docs/AUDIO.md) |
 | `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS, the comparison's reference BIOS, starts at 0) |
 | `--headless` | no window and no real-time pacing; a hidden offscreen GL context when there is one (tests, dumps; the comparison options imply it) |
 | `--dump-frames DIR` | write each frame the game shows (each `PutDispEnv`) as `DIR/frame_NNNNNN.png`, the display area at 1x |
@@ -148,6 +154,9 @@ ctest --test-dir out/windows-clang --output-on-failure
   menu with the input replay in the comparison build); `state_audio`: no click where a state
   loads in the title music; `quick_image`: a quick save loaded from its save image
   ([SAVE_STATES.md](SAVE_STATES.md), "Tests"). `st_osd_test`: the on-screen line.
+- `shop_warp_back_{44,45,46}` (with `ST_TEST_DISC`): a teleport into a shop; its keeper sends the new
+  character away and the warp back must come back to area 0 (it hung after the XA line); in the
+  comparison build also `tablet_warp`, the tablet in area 5 to the shop and back by `s_tablet`'s presses.
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your

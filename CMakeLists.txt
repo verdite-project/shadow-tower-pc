@@ -474,11 +474,16 @@ if(NOT WIN32)
     target_link_options(shadowtower PRIVATE -no-pie -Wl,-z,now)
 else()
     # Save states need the program at the same address every run: no ASLR (docs/SAVE_STATES.md).
-    # The base keeps pointer bits 32..47 where ASLR put them (0x7ff6/0x7ff7), not 0x0001 as the
-    # default 0x140000000 would: the decomp still reads a few StSoundBuf/model blocks' state as
-    # the s16 at retail's offset 4 (block[2], src/game/model/model_load.c), which on a 64-bit host
-    # is those pointer bits, and model_load writes 2 there when it reads 1.
-    target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase -Wl,--image-base=0x7ff600000000)
+    # The game's correctness does not depend on the base (StVabSlot.buf once did, decomp
+    # PR #24); ST_IMAGE_BASE=<hex> or ASLR builds a test program elsewhere, whose states still
+    # work but only at that base.
+    set(ST_IMAGE_BASE "0x7ff600000000" CACHE STRING
+        "Windows image base of shadowtower.exe (hex), or ASLR for a relocatable test build")
+    if(ST_IMAGE_BASE STREQUAL "ASLR")
+        target_link_options(shadowtower PRIVATE -Wl,--dynamicbase -Wl,--high-entropy-va)
+    else()
+        target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase -Wl,--image-base=${ST_IMAGE_BASE})
+    endif()
 endif()
 if(ST_SDL3 AND WIN32)
     # the MinGW package's SDL3.dll beside the program
@@ -618,7 +623,25 @@ if(ST_TEST_DISC)
     add_test(NAME quick_image
         COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
             -P ${CMAKE_SOURCE_DIR}/cmake/quick_round_trip.cmake)
+    # a shop's warp back (player_warp_back): a new character has no Cunes, so the buy shop's keeper
+    # sends it away after her XA line, the potion shops after theirs. The XA leaves the drive in
+    # whole-sector mode (xa_stop_stream) and the area load back reads through the request ring:
+    # it hung there (a black screen) while the port's CdGetSector did not read the drive's FIFO.
+    foreach(area 44 45 46)
+        add_test(NAME shop_warp_back_${area} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --skip-frontend --teleport ${area} --frames 300 --max-vblanks 4000)
+        set_tests_properties(shop_warp_back_${area} PROPERTIES PASS_REGULAR_EXPRESSION
+            "Teleported: area ${area}.*FDAT_002\\.BIN \\(area 0\\).*reached 300 main-loop frames")
+    endforeach()
     if(ST_STATE_COMPARE)
+        # the reported way in: the tablet in area 5 (Hidden Region) to area 44 and back, by the
+        # schedule s_tablet (tools/state-compare; its pokes in the port's layout: poke_map.py)
+        add_test(NAME tablet_warp COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start st
+            --input ${CMAKE_SOURCE_DIR}/tools/state-compare/scripts/s_tablet.txt --input-sync 1528
+            --poke "1700:viewer:0:628:5,1700:viewer:0:629:67,1700:viewer:0:630:63,1700:viewer:0:631:62,1700:viewer:0:632:167,1700:viewer:0:633:6,1700:viewer:0:634:192,1700:viewer:0:635:9,1700:viewer:0:636:67,1700:viewer:0:637:0,1700:viewer:0:638:0,1700:viewer:0:639:12,1701:viewer:0:43:1"
+            --frames 400 --max-vblanks 8000)
+        set_tests_properties(tablet_warp PROPERTIES PASS_REGULAR_EXPRESSION
+            "FDAT_442\\.BIN \\(area 44\\).*FDAT_052\\.BIN \\(area 5\\).*reached 400 main-loop frames")
         # with the input replay (its state is in the comparison build's states): the menu open
         # (SELECT), then moved in after the state was saved
         st_state_test(menu 1000 1500

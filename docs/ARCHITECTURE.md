@@ -126,7 +126,7 @@ without a trace the hook returns at once.
 
 | Library | M0 |
 | --- | --- |
-| LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. As LIBCD does, the sync callback follows `CdlSeekL`, `CdlPause`/`CdlStop` and the acknowledge of a non-blocking `CdlReadN`/`CdlReadS`. `CdGetSector` starts at the start of the sector on each call, as the drive's buffer does when LIBCD asks it for the data again |
+| LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. As LIBCD does, the sync callback follows `CdlSeekL`, `CdlPause`/`CdlStop` and the acknowledge of a non-blocking `CdlReadN`/`CdlReadS`. `CdRead` leaves the drive in whole-sector mode (`CdlModeSize1`, as LIBCD's does to check the headers), and `CdGetSector` reads on through the drive's data FIFO from where the last call stopped (as LIBCD's DMA and PCSX-Redux do): the game's request ring takes each sector as header, data and EDC/ECC. With `--timing` a real-time read keeps the drive's rate and its data sectors go to the XA player's callback at the trace's `X` |
 | LIBETC | `VSync`, `ResetCallback`, `StopCallback` |
 | LIBAPI, LIBCARD | events and root counter callbacks; the BIOS's memory card and its file system on an image file (`--card`, `port/sdk/card.c`), else no card (every access times out) |
 | LIBPAD | a digital pad on port 1: the keyboard and the first gamepad (`port/platform`), nothing when headless, or the presses of a schedule in the comparison build (`--input`, which wins) |
