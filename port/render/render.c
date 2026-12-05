@@ -310,6 +310,8 @@ static struct {
     double rec_bytes, rec_max;
 } build_stats = { -1, 0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 
+static void stats_report(void);
+
 static double stats_now_ms(void) {
     struct timespec ts;
 
@@ -344,6 +346,9 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
         const char *e = getenv("ST_RENDER_STATS");
 
         build_stats.on = e != NULL && *e != '\0' && *e != '0';
+        if (build_stats.on) {
+            atexit(stats_report);
+        }
     }
     if (build_stats.on) {
         double t0 = stats_now_ms(), ms;
@@ -499,14 +504,19 @@ static void compare_report(void) {
         cmp.pictures, cmp.over, render_settings.compare_limit, cmp.skipped, cmp.worst, cmp.worst_frame);
 }
 
-void render_report(void) {
-    compare_report();
+static void stats_report(void) {
     if (build_stats.on > 0 && build_stats.pictures > 0) {
         port_log("[render] build: %ld pictures, %.4f ms mean, %.3f ms max, %.0f primitives mean; record %.1f KiB mean, %.1f KiB max\n",
             build_stats.pictures, build_stats.total_ms / (double)build_stats.pictures, build_stats.max_ms,
             build_stats.prims / (double)build_stats.pictures, build_stats.rec_bytes / (double)build_stats.pictures / 1024.0,
             build_stats.rec_max / 1024.0);
+        build_stats.pictures = 0;
     }
+}
+
+void render_report(void) {
+    compare_report();
+    stats_report();
 }
 
 void render_frame_shown(unsigned int n) {

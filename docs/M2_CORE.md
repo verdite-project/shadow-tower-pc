@@ -5,8 +5,9 @@ M2f (front end, movies), M2g (picture features) and M2h (high frame rate) on top
 design and its reasons are in [M2_RENDERER_PLAN.md](M2_RENDERER_PLAN.md); this file says what
 exists, where, and how to plug into it.
 
-**Status:** the core is in, and M2c's world on top of it ([M2_WORLD.md](M2_WORLD.md)):
-`--renderer native` shows the world plus the OSD (models, effects and 2D are M2d/M2e),
+**Status:** the core is in, with M2c's world ([M2_WORLD.md](M2_WORLD.md)) and M2d's models
+([M2_MODELS.md](M2_MODELS.md)) on top of it: `--renderer native` shows the world, the models
+(creatures, NPCs, objects, items, the hands) and the OSD (effects and 2D are M2e+),
 `--render-debug vram` shows the VRAM store live, and the oracle stays the default. The
 synthetic comparison (`st_render_test`) matches the oracle at 1x in the PS1 look on every case it
 draws (coverage exact on axis-aligned edges, colours within one 5-bit step).
@@ -27,6 +28,8 @@ draws (coverage exact on axis-aligned edges, colours within one 5-bit step).
 | `port/render/render_compare.c` | Picture comparison at 5-bit precision |
 | `port/render/render_png.c` | PNG writer (moved from `port/gpu/dump.c`) |
 | `port/render/render_world.c`, `port/include/port/render_world.h`, `game/render/st_render_world.c` | M2c: the world emitter, its payload, its hooks ([M2_WORLD.md](M2_WORLD.md)) |
+| `port/render/render_model.c`, `port/include/port/render_model.h`, `game/render/st_render_model.c` | M2d: the model emitter, its payload, its hooks ([M2_MODELS.md](M2_MODELS.md)) |
+| `port/render/render_mesh.{h,c}`, `game/render/st_render_mesh.h` | M2d: the 3D helpers the world and model emitters share (GTE colour arithmetic, RTPS, NCLIP, RCpoly, the emits), and the game-side copy helpers |
 | `port/render/tests/test_render.c` | `st_render_test`: core unit tests, then native vs oracle on synthetic records |
 
 ## 2. How a picture is made
@@ -229,7 +232,8 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
 
 ## 10. Known gaps (for M2c and later)
 
-- Native draws the world only (M2c); models, effects and 2D are black until M2d/M2e.
+- Native draws the world (M2c) and the models (M2d); effects (recorded, skipped:
+  `ST_RENDER_EFFECT_MODELS`), 2D, menus and the HUD are black until M2e+.
 - The world hook sets `render_rec_projection` and `render_rec_fog` each tick (before it, the record
   carries the default 300 at (160,120) and no fog). Records are only opened by `gfx_begin_frame`:
   the front-end programs (M2f) need their own begin/draw hooks or a LIBGPU-side record bracket.
@@ -252,7 +256,13 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
 - `--render-compare` compares the display area at the oracle's size; 24-bit displays (movies) are
   compared as drawn by native (nothing until M2f).
 
-## 11. Performance (M2b)
+## 11. Performance
+
+`ST_RENDER_STATS=1` (environment) times `render_build` (every emitter, the ordering, the vertices)
+per picture and prints at exit `[render] build: N pictures, X ms mean, Y ms max, P primitives mean;
+record R KiB mean, M KiB max`. M2c's and M2d's numbers are in their files' "Performance" sections.
+
+### M2b
 
 Headless, 2,000 main-loop frames from power-on (6,192 vblanks, about 2,060 pictures, RTX 5080):
 3.2 s with the oracle, 1.6 s with native (black, 640x480, VRAM dirty-tile uploads). The native

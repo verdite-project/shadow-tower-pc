@@ -1,0 +1,265 @@
+# M2d: the native models
+
+Everything the game draws as a model is drawn by the native renderer: creatures and their
+shadows, NPCs, area objects (doors, chests, levers, props), items on the ground and the
+first-person hands (weapon and shield). This file is the guide to what was built, how it matches
+retail, and what the next phase (M2e: 2D, menus, frame ops, draw distance) can take from it. The
+core is [M2_CORE.md](M2_CORE.md), the world [M2_WORLD.md](M2_WORLD.md), the design
+[M2_RENDERER_PLAN.md](M2_RENDERER_PLAN.md) section 2.2.
+
+**Status:** `--renderer native` shows the world, the models and the OSD; effects, 2D, menus and
+the HUD stay black until M2e. The PS1 look matches the oracle's model primitives on every schedule
+and in every area of the tour (section 6). The oracle is still the default. The plan's M2d row
+also lists effects and placements: they are recorded by these hooks but their drawing and
+verification moved to a later phase (section 4, section 9).
+
+## 1. Files
+
+| File | What |
+| --- | --- |
+| `decomp/src/game/model/model_draw.c`, `mesh.c`, `mesh_nccs.c`, `mesh_div.c` | Five `KF_PORT_HOOK` sites (decomp branch `acranon/port-hooks-models`) |
+| `port/include/port/render_model.h` | **Game-safe.** The `R_EMIT_MODEL` payload `RModelPart` (reuses `RWorldVec` and the four face records of `render_world.h`: the same format) |
+| `game/render/st_render_model.c` | The hooks (game side: the owner, then one chunk per part from the scratchpad and the GTE) |
+| `game/render/st_render_mesh.h` | Copy helpers both game-side hook files share (sizes of the normal and face blocks, GTE matrix reads) |
+| `port/render/render_mesh.{h,c}` | The 3D helpers the world and model emitters share (moved out of `render_world.c`): exact GTE NCCS/NCDS/DPCS and tints, RTPS with the UNR divide, NCLIP, the GPU's wrap and oversize drop, the RCpoly subdivision, and the modern camera-space emit |
+| `port/render/render_model.c` | The emitter: the PS1-look replay of the three part drawers and the modern path |
+| `port/render/render.c` | `ST_RENDER_STATS=1`: `render_build` time, primitives and record size per picture |
+
+## 2. Hook sites (decomp)
+
+All one line, retail-empty:
+
+- `model_draw.c` `player_draw_equipment_model`: `KF_PORT_HOOK(player_draw_equipment_model, slot)`
+  after its early return: the parts that follow are the hands (slot 0 weapon, 1 shield; model
+  `slot + 32`; layer `R_LAYER_HANDS`, the OT is `ot2`).
+- `model_draw.c` `model_draw`: `KF_PORT_HOOK(model_draw, model, pos, anim, view, part)`: the parts
+  that follow belong to this owner.
+- `mesh.c` `mesh_draw_part`, `mesh_nccs.c` `mesh_draw_part_nccs`, `mesh_div.c`
+  `mesh_div_draw_part`: `KF_PORT_HOOK(<drawer>, part, flags)` after the face loops: record the part.
+
+Retail images stay byte-identical: 43 images built, hashes identical to `acranon/port-hooks-world`
+(ST.EXE and FDAT_012 off as before), the format check and `kf check` (data-match 159/159) clean.
+
+**The owner** comes from the address of `model_draw`'s `pos` (the plan's identity scheme):
+`vis_table_a.entries` is a creature, `vis_table_b.entries` an area object, `vis_table_c.entries`
+an item, `effects.slots` an effect, `placement_objects.objects` a placement (both `R_PATH_EFFECT`).
+A position on the stack is a shadow: with an `anim` inside `vis_table_b` it is an object's shadow
+(slot `0x100 + object`), otherwise the shadow of the creature drawn just before (its slot).
+Identity `R_ID(kind, slot, model, part)`. Placements can draw the same model and part twice in one
+tick (two chunks with one identity): M2h must pair them by order, or the hook adds a sequence.
+
+## 3. The record
+
+One `R_EMIT_MODEL` chunk per part (per node of a skeletal model), in the order the drawers ran.
+See `render_model.h`. Each holds what the drawer was given:
+
+- the drawer (`R_MODEL_NCDS` / `_NCCS` / `_DIV`), its flags, `MESH_MODE` (tints, semi, no depth
+  cue), the NCDS input colour, the owner's layer and path;
+- the GTE state the drawer used: rotation and translation (model space to camera space), the light
+  and colour matrices, back and far colour, H and the offset; the depth-cue range;
+- `ot_base` (the scratchpad's `ot` minus the frame's OT: `ot_cur`, or `ot2_cur` for the hands),
+  `near_z`/`far_z` (the OT cut) and `clut_base`;
+- the model-space vertices (posed, for vertex-animated models), the transformed vertices as the
+  face loops read them (`MeshVertex`: sx, sy, z, p), the normals and the face records, copied every
+  tick (the game edits UVs and CLUTs in place).
+
+`camera` is set when `model_draw` had no view matrix (effects drawn in camera space).
+
+Sizes: a whole area 0 record (world and models) is about 31 KiB; with an NPC close up it peaked
+at 91 KiB. The ring holds 4 MiB a tick (section 8).
+
+## 4. The emitter
+
+`render_model_draw` (`port/render/render_model.c`) draws each part two ways. Effects and placements
+(`R_PATH_EFFECT`) are recorded but skipped (`ST_RENDER_EFFECT_MODELS` 0): M2e+ verifies and draws
+them.
+
+### PS1 look (`--ps1-look`, and `--render-compare`)
+
+A replay of the three part drawers in integer arithmetic on the vertices as the face loops read
+them, emitting screen-space primitives in the drawers' order with their OT keys:
+
+- NCLIP culls: FT3/GT3 `opz > 0`; FT4/GT4 `opz > 0 || opz2 < 0` in `mesh_div`, `opz > 0` alone in
+  the other two (retail's own difference, kept);
+- the OT key: triangles `((z0 + z1 + z2) >> 5) / 3 + depth_bias`, quads `(sum of 4) >> 7 +
+  depth_bias`; dropped unless `near_z < key < far_z`; then `ot_base + key`;
+- light: NCDS drawer (depth-cued with the far colour, then tinted): FT uses the mean `p`, GT3
+  `(2 p0 + p1 + p2) >> 2`, GT4 corners 0-2 that value and corner 3 `p0`. NCCS drawer: lit, no depth
+  cue, no tint. DIV drawer: GT3 `p` = mean of three, GT4 corner 3 the same mean; tinted and cued
+  unless `MESH_MODE & 0x10`;
+- `mesh_div`: RCpoly subdivision by `opz` (> 16384: 1 level, > 0x8000: 2, > 0x10000: 3, also for
+  FT4), `clut_base` added to split faces only, split FT faces flat (corner 0's colour);
+- the GPU's 11-bit wrap with the drawing offset and the oversize-triangle drop (`ps_emit`).
+
+### Modern (default)
+
+Each part's faces once, in camera space (`R_SPACE_VIEW`): `TR + RT * v / 4096` in double from the
+model-space vertices. The GPU projects them with perspective-correct texturing and the depth
+buffer (no wobble, no snapping, no subdivision, no near/far OT cut). Back faces are culled in 3D
+(`m_det`; a quad stays if either half faces the camera). The light is retail's integer NCCS per
+face (FT) or corner (GT); the depth cue and the tints are applied per pixel (`R_PRIM_FOG`) to every
+part, as for the world, so a creature fogs exactly like the floor it stands on and no longer steps
+between drawers with distance. Semi-transparent faces are sorted by an OT key from camera z.
+Faces retail would split get `clut_base` (the plan's decision 5: some models swap palettes on
+large faces). Shadows (`R_KIND_SHADOW`) lie on the floor: they are pulled toward the eye along the
+view ray by `4 + z/512` units, so the picture does not move and the depth test keeps them over the
+floor. The hands are their own layer: depth cleared, then drawn over the scene, as `ot2` at OT 0
+was.
+
+Camera-space parts (`camera` set: effects with no view matrix) always use the PS1-look replay; they
+only appear when effects are drawn.
+
+## 5. Draw distance
+
+Models stay at retail's distances: the game decides which creatures, objects and items it draws
+(`vis_table_*` and its own range checks) and the hook records what it drew. The modern fog follows
+`draw_distance` like the world (the far distance scales), so models fade with the floor. Drawing
+models past retail's range is M2e's draw-distance option (section 9).
+
+## 6. Comparison (PS1 look 1x, models only)
+
+`--render-compare DIR --draw-only model` in the comparison build, the native models against the
+oracle's model primitives (the census: hands, creatures, objects, items). Exact = identical pixels;
+within one step = also those one 5-bit step off; over 3% = pictures with more than 3% of pixels off
+away from edges.
+
+| Run | Pictures | Over 3% | Exact | Within one step | The pictures over |
+| --- | ---: | ---: | ---: | ---: | --- |
+| s_idle | 598 | 1 | 99.93% | 99.95% | the loading picture |
+| s_move_x | 281 | 1 | 99.85% | 99.90% | loading |
+| s_main | 436 | 1 | 99.91% | 99.93% | loading |
+| s_walk | 538 | 1 | 99.93% | 99.95% | loading |
+| s_area | 720 | 1 | 99.80% | 99.89% | loading |
+| s_area5 | 639 | 1 | 99.89% | 99.93% | loading |
+| s_combat | 761 | 1 | 99.79% | 99.88% | loading |
+| s_items | 1005 | 1 | 99.84% | 99.91% | loading |
+| s_equip_info | 301 | 1 | 99.92% | 99.95% | loading |
+| s_tablet | 1116 | 2 | 99.93% | 99.95% | loading; a warp's arrival |
+| s_menus | 8615 | 5 | 99.94% | 99.97% | the loading picture, once per area load (5) |
+| s_card | 310 | 1 | 99.61% | 99.82% | loading |
+| s_death | 614 | 144 | 89.48% | 92.40% | loading; the title after the game over (front end, M2f) |
+| s_soak | 2008 | 144 | 96.69% | 97.63% | loading; the title after the game over (front end, M2f) |
+| tour, 35 areas | 15679 | 38 | 99.83% | 99.89% | per area: loading; areas 44-46 the arrival picture (VRAM already changed) |
+| tour, area 47 | 448 | 275 | 69.39% | 69.73% | the arrival point is a shop: a saved picture (M2e) |
+
+Away from frame operations every picture is under 3% off. The remaining differences are one 5-bit
+step of colour (mode-0 blending and dithering) or primitive edges.
+
+The tour runs each area's first arrival point (`--teleport A:1`) with the tour's input (walk, turn,
+attack with both hands, look, idle) and `--draw-only model`: `out/m2d/tour_cmp.sh`. Most arrival
+points show only the hands and a door; the creatures, NPCs and items are covered by the schedules
+(s_combat: a slime close up and the bottle it drops; s_items: items on the ground) and the scenes
+below.
+
+State compares: every schedule (14), s_end and the front end MATCH with `--renderer native` and
+with the oracle, on Windows and Linux (the hooks change nothing in game state; s_card's card image
+keeps its known 2-byte OpenBIOS difference).
+
+Scripts used (not in git): `out/m2d/cmp.sh`, `out/m2d/tour_cmp.sh`, `out/m2d/state_all.sh`,
+`out/m2d/scene.sh` (a teleport or quick load dumped in modern, PS1 look and oracle).
+
+### Scenes
+
+Dumps are in `out/m2d` (not in git): each in `_modern` (640x480), `_ps1` (PS1 look) and `_oracle`:
+
+| Scene | Where | Frame |
+| --- | --- | --- |
+| a creature close up (red slime, then dying, semi-transparent, with the bottle it drops) | `dump_s_combat_*` | 680, 760 |
+| an item on the ground (bottle) | `dump_s_items_*` | 760 |
+| an NPC: the snake lady's shop (area 44) | `scenes/a44_npc_*` | 100 |
+| an NPC: the caged shopkeeper (area 45) | `scenes/a45_npc_*` | 100 |
+| a creature at mid distance (area 13's ghost) | `scenes/a13_creature_*` | 125 |
+| the hands, a weapon swing | `scenes/a00_hands_*` | 310 |
+
+Quick saves for these (`--quick-load FILE`, made by this build) are in `E:\code\st-builds\m2d-scenes`:
+`creature_area13`, `item_s_combat`, `npc_area5_tablet` (in front of the tablet that warps to the
+snake lady; a shop itself cannot be quick saved: the player is busy talking).
+
+### Why areas 04 and 13 were black in M2c's dumps
+
+Not a dump or teleport bug. Area 13: the ghost at the first arrival point kills the new character
+(HP 0 at about frame 150), and the game over goes to the title menu (from about 175), front end and
+black in native until M2f. Area 4: the fallback arrival point is over a drop; the player falls (the
+area banner over black at 100), dies, and the title shows from 125. Both are in
+[SAVE_STATES.md](SAVE_STATES.md).
+
+## 7. Tests
+
+- `render_compare_model` (comparison build): area 0 from `--skip-frontend`, 600 frames, models
+  only (the hands, the doors): 598 pictures, at most one over (loading).
+- `render_compare_model_walk`: area 0's first arrival point with the tour's walk/turn/attack input,
+  world and models together (the weapon swing, the stairwell): 448 pictures, at most one over.
+- `render_compare_model_npc`: area 44's arrival (the snake lady's shop), models only, 300 frames:
+  298 pictures, 99.73% exact; two over, both frame ops (loading, and the shop entry at 181, drawn
+  with the VRAM the shop has already loaded; from 182 on the pictures are exact).
+
+## 8. Performance
+
+Headless and silent, windows-clang release, RTX 5080, `ST_RENDER_STATS=1` (two runs each, the
+second shown; the first agreed within 4%):
+
+| Run | Renderer | Wall time | `render_build` mean / max | Primitives a picture | Record mean / max |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `--start st`, 2,000 frames (2,031 pictures, area 0: world, hands, doors) | oracle | 3.17 s | | | |
+| | native modern 640x480 | 1.66 s | 0.024 / 0.107 ms | 498 | 31.1 / 31.6 KiB |
+| | native modern 960x720 | 1.67 s | 0.024 / 0.074 ms | 498 | 31.1 / 31.6 KiB |
+| | native PS1 look | 1.70 s | 0.039 / 0.123 ms | 301 | 31.1 / 31.6 KiB |
+| `--teleport 45:1`, 600 frames (701 pictures, the caged shopkeeper, an NPC close up) | oracle | 1.63 s | | | |
+| | native modern | 0.94 s | 0.034 / 0.164 ms | 664 | 42.3 / 91.1 KiB |
+| | native PS1 look | 0.95 s | 0.059 / 0.212 ms | 491 | 42.3 / 91.1 KiB |
+
+M2c's world-only run was 1.65 s modern and 1.68 s in the PS1 look: the models add almost nothing.
+`render_build` stays far under the 1 ms budget (the PS1 look costs more: the integer replay with
+subdivision). The record stays under 100 KiB a tick (the ring holds 4 MiB). The two paths emit
+different primitives (modern keeps the faces retail's near cut dropped and splits nothing; the PS1
+look subdivides as retail did), so their counts differ.
+
+## 9. For M2e (2D, menus, frame ops, draw distance)
+
+What the model phase leaves for M2e, and where to start:
+
+- **2D order against the hands.** The hands are `ot2`, linked into the frame's OT at entry 0, and
+  native draws them as `R_LAYER_HANDS` (depth cleared, then drawn over the scene). The HUD, text,
+  windows and fades also go into OT 0 or are DrawPrim'd after the OT: give them `R_LAYER_2D` (after
+  the hands, no depth). Check what retail adds to OT 0 *before* `ot2` is linked: a primitive added
+  earlier to the same entry is drawn after it (the OT draws the last added first), so a 2D item
+  added before the link draws over the hands, one added after it under them. The pipeline sorts a
+  layer by `ot_key` then insertion, so put any 2D item that retail draws under the hands in
+  `R_LAYER_SCENE` with `ot_key` 0, or add a layer.
+- **Frame ops are what remain in every comparison.** In every model run the only pictures over 3%
+  are frame operations, not models: the "Now Loading" picture (34 frames after every teleport,
+  images moved into both display buffers, `--render-compare` skips most of it via
+  `gpu_prims_given`); the arrival picture of a warp (areas 44-46 and s_tablet: the record is drawn
+  with VRAM already holding the next area: hold the last picture or snapshot the texture pages);
+  the title after a game over (s_death, s_soak: front end, M2f); and area 47's arrival point, a
+  shop whose picture is a saved screen (`LoadImage` of 320x240 into the draw buffer every tick, no
+  3D drawn). The pause and equipment menus (s_items, s_equip_info) show a saved picture of the
+  world: M2c's world-only numbers there were 80% and 91% exact because of it (M2_WORLD.md section
+  6); M2e's saved-screen op fixes both. Once the loading picture is a native frame op, drop
+  `--render-compare`'s skip and expect 0 over on the idle schedules.
+- **Effects** (`R_PATH_EFFECT`: `effects.slots` and `placement_objects.objects`) are already
+  recorded by the model hooks and skipped by the emitter (`ST_RENDER_EFFECT_MODELS` in
+  `render_model.c`). Build with `-DST_RENDER_EFFECT_MODELS=1` to see them drawn as models,
+  unverified. To finish them (the effects phase): compare with `--draw-only effect`; parts with
+  `camera` set (`model_draw` with no view matrix: the face loops got camera-space x/y as screen
+  coordinates) always take the PS1-look replay and need a modern path; check the semi modes and
+  additive effects against `abr`; placements can record the same `(kind, slot, model, part)` twice
+  in a tick, so pair by order or add a sequence number to the identity before M2h.
+- **Draw distance.** The option is `RenderSettings.draw_distance` (settings key `draw_distance`,
+  1..16), which already scales the modern fog's far distance for the world and the models alike.
+  The world record carries the PVS before the wedge and range cut (M2_WORLD.md section 5): to draw
+  blocks past retail's range, record their meshes and translations in `st_render_world.c` (the hook
+  copies only the blocks drawn) and emit them in modern only. Models: keep retail's set. Which
+  creatures, objects and items are drawn is decided by game code (`vis_table_*`, the AI's range
+  checks); drawing more would mean changing game logic or recording poses the game never computed,
+  and a creature popping in at retail's range is hidden by the fog. If the owner wants models
+  farther, record the off-range objects' static poses from the hook without touching game state,
+  and check s_soak and the tour still MATCH.
+- **Helpers.** `port/render/render_mesh.{h,c}` has the exact GTE colour arithmetic, RTPS, NCLIP,
+  RCpoly and the screen- and camera-space emits (`ps_emit`, `m_emit`). 2D helpers that use `RotTransPers`
+  (3D-positioned 2D, e.g. damage numbers or the lock-on marker, if any) can use `ps_rtp` for the
+  PS1 look and an `R_SPACE_VIEW` primitive with `R_PRIM_NO_DEPTH` in modern.
+- **Census.** Add `"2d"` to `NATIVE` in `tools/draw-census/census.py` when the 2D sites are native;
+  the gate is zero oracle draws on the native census run.
+- **Measure** with `ST_RENDER_STATS=1` (section 8): `render_build` time, primitives and record size
+  per picture at exit.

@@ -194,6 +194,9 @@ hook copies 20-60 KiB a tick. M2b's black native run took 1.6 s, so the world co
 
 ## 9. For M2d (models) and later
 
+(M2d is done: [M2_MODELS.md](M2_MODELS.md). The helpers named below now live in
+`port/render/render_mesh.{h,c}` as `rg_nccs`, `rg_ncds`, `rg_dpcs`, `ps_rtp`, `ps_div3`/`ps_div4`.)
+
 - The world hook already sets the record's projection and fog; model hooks can rely on
   `cur->proj` and `cur->fog` (models use the same depth cue in the near band: `mesh_draw_*` call
   DPCS/NCDS with the same far colour).

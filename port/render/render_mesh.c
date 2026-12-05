@@ -211,7 +211,7 @@ static void put(const PsFace *f, int n, const int *idx, const int *x, const int 
 void ps_emit(const PsFace *f, int n, const int *x, const int *y, const uint8_t (*uv)[2], const uint8_t (*c)[3],
     int gouraud) {
     static const int tri0[3] = { 0, 1, 2 }, tri1[3] = { 1, 2, 3 }, quad[4] = { 0, 1, 2, 3 };
-    int wx[4], wy[4], k, big0, big1;
+    int wx[4] = { 0, 0, 0, 0 }, wy[4] = { 0, 0, 0, 0 }, k, big0, big1;
 
     /* the GPU's vertex: (the coordinate + the drawing offset) as an 11-bit signed number, so a corner the GTE
      * saturated far off screen can wrap to the other side in one of the two buffers (port/gpu/gp0.c) */
