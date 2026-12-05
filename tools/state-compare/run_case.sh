@@ -27,6 +27,10 @@
 #   ST_PORT_ARGS   more port options, after run_case.sh's own (--start end --until-program title, ...)
 #   ST_VRAM_EVERY  both sides write the whole VRAM every Nth captured frame (tools/frame-compare);
 #                  ST_VRAM_AT=vblank: at the vblank after the frame's capture
+#   ST_FE_VRAM_EVERY both sides write the whole VRAM every Nth front-end frame; frontend_compare.py
+#                  compares them (README.md, "Front-end programs")
+#   ST_VRAM_FRAMES both sides write the whole VRAM at these schedule frames (F1,F2,...: a menu page's
+#                  own loop, which no capture point reaches); frontend_compare.py compares them
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -52,6 +56,7 @@ if [ "$mode" != "--port-only" ]; then
         [ -n "${ST_CARD:-}" ] && wsl_card=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$ST_CARD")" | tr -d '\r')
         MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" ST_SPU_TRACE="${ST_SPU_TRACE:-}" ST_REDUX_AUDIO="${ST_REDUX_AUDIO:-}" \
             ST_CARD="$wsl_card" ST_VRAM_EVERY="${ST_VRAM_EVERY:-}" ST_VRAM_AT="${ST_VRAM_AT:-}" \
+            ST_FE_VRAM_EVERY="${ST_FE_VRAM_EVERY:-}" ST_VRAM_FRAMES="${ST_VRAM_FRAMES:-}" \
             bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
     else
         "$here/run_redux.sh" "$r" "$schedule" "$frames" "$full"
@@ -81,6 +86,9 @@ first_cmd=$(sed -En 's/^[[:space:]]*[0-9]+[[:space:]]+([a-z]+).*/\1/p' "$schedul
 fe=$(sed -En 's/^fe [0-9]+ [a-z]+ ([0-9]+)$/\1/p' "$r/drive.log" | paste -sd, -)
 [ -n "$fe" ] && args+=(--input-fe "$fe")
 [ -n "$full" ] && args+=(--state-full "$full")
+# the schedule's poke8 lines that write watched game state (a warp's destination), in the port's layout
+pokes=$("$py" "$here/poke_map.py" "$schedule")
+[ -n "$pokes" ] && args+=(--poke "$pokes")
 # the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing.
 # With it the port's ST clock is the PS1's, so each session's input syncs at ST.EXE's start (the
 # sync frame less the ST clock at the session's frame 0): presses made while it loads count too.
@@ -102,6 +110,16 @@ if [ -n "${ST_VRAM_EVERY:-}" ]; then
     mkdir -p "$p/vram"
     args+=(--vram-out "$p/vram" --vram-every "$ST_VRAM_EVERY")
     [ "${ST_VRAM_AT:-}" = vblank ] && args+=(--vram-at-vblank)
+fi
+# ST_FE_VRAM_EVERY: both sides write the whole VRAM every Nth front-end frame (frontend_compare.py)
+if [ -n "${ST_FE_VRAM_EVERY:-}" ]; then
+    mkdir -p "$p/vram"
+    args+=(--fe-vram-out "$p/vram" --fe-vram-every "$ST_FE_VRAM_EVERY")
+fi
+# ST_VRAM_FRAMES: and at these schedule frames
+if [ -n "${ST_VRAM_FRAMES:-}" ]; then
+    mkdir -p "$p/vram"
+    args+=(--vram-frames "$ST_VRAM_FRAMES" --vram-frames-out "$p/vram")
 fi
 # ST_PORT_ARGS: more port options (--timing-log, ...)
 # shellcheck disable=SC2086

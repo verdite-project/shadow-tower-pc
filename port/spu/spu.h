@@ -63,6 +63,8 @@ typedef uint32_t spu_u32;
 #define SPU_CDVOLR 0x1b2
 #define SPU_EXTVOLL 0x1b4
 #define SPU_EXTVOLR 0x1b6
+#define SPU_CURVOLL 0x1b8 /* the current main volume (read only) */
+#define SPU_CURVOLR 0x1ba
 #define SPU_REVERB 0x1c0 /* 32 reverb registers, dAPF1 .. vRIN */
 
 /* the power-on state: all registers and sound RAM zero */

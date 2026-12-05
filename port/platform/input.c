@@ -18,6 +18,12 @@
  * made before it and still held there counts. Each ST.EXE session (a game over
  * starts another) has its own sync point: --input-sync F1,F2,... The front-end
  * programs, when they run, sync at each run's first frame (--input-fe).
+ *
+ * --poke F:GROUP:ENTITY:OFFSET:VALUE,... writes a byte of a watched game global at script frame F
+ * of an ST.EXE session: the script's `poke8 <retail address> <value>` lines, which run_case.sh
+ * resolves to the port's layout (poke_map.py: the watched group, its entity and the port's offset
+ * of the byte). A RAM write is seen at once, a press a vblank later, so a poke maps without
+ * --input-delay. Pokes outside the watched groups (s_end's mailbox) are not passed.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +45,19 @@ static unsigned int sync_vblank;
 static long sync_frame; /* this session's sync point (script frame) */
 static int session; /* sessions started (port_input_new_session) */
 static int session_synced; /* the session's sync point is taken */
+
+typedef struct {
+    long frame; /* script frame of the write */
+    char group[32];
+    int entity;
+    unsigned int offset; /* the byte, from the entity's start in the port's layout */
+    unsigned int value;
+    int done;
+} Poke;
+
+static Poke *pokes;
+static int poke_count;
+static int st_synced; /* the sync point taken is an ST.EXE session's (not a front-end run's) */
 
 static const char *const button_names[16] = {
     "SELECT", "L3", "R3", "START", "UP", "RIGHT", "DOWN", "LEFT",
@@ -76,6 +95,27 @@ int port_input_load(const char *path) {
         press_count++;
     }
     fclose(f);
+    if (port_options.poke_list != NULL) {
+        const char *p = port_options.poke_list;
+
+        while (*p != 0) {
+            Poke k;
+            int used = 0;
+
+            memset(&k, 0, sizeof k);
+            if (sscanf(p, "%ld:%31[^:]:%d:%u:%u%n", &k.frame, k.group, &k.entity, &k.offset, &k.value, &used) != 5) {
+                port_log("[input] bad --poke entry: %s\n", p);
+                return -1;
+            }
+            pokes = realloc(pokes, sizeof *pokes * (size_t)(poke_count + 1));
+            pokes[poke_count++] = k;
+            p += used;
+            if (*p == ',') {
+                p++;
+            }
+        }
+        port_log("[input] %d pokes\n", poke_count);
+    }
     port_log("[input] %d presses from %s, sync at script frame %d (delay %d)\n", press_count, path,
         port_options.input_sync, port_options.input_delay);
     return 0;
@@ -127,7 +167,7 @@ void port_input_new_session(void) {
     session_synced = 0;
     synced = 0; /* nothing pressed while the session loads, until its sync point */
     if (st >= 0) {
-        session_synced = synced = 1;
+        session_synced = synced = st_synced = 1;
         sync_vblank = port_vblank_count;
         sync_frame = st;
         port_log("[input] session %d synced at ST.EXE's start, script frame %ld\n", session, sync_frame);
@@ -154,7 +194,7 @@ static long frontend_frame(int n) {
 }
 
 void port_input_frontend_start(void) {
-    synced = 0;
+    synced = st_synced = 0;
 }
 
 void port_input_frontend_sync(int run, unsigned int vblank) {
@@ -172,13 +212,20 @@ void port_input_frontend_sync(int run, unsigned int vblank) {
 void port_input_sync(unsigned int vblank) {
     if (!session_synced) {
         session_synced = 1;
-        synced = 1;
+        synced = st_synced = 1;
         sync_vblank = vblank;
         sync_frame = session_sync(session > 0 ? session - 1 : 0);
         if (session > 1) {
             port_log("[input] session %d synced at script frame %ld\n", session, sync_frame);
         }
     }
+}
+
+long port_input_script_frame(unsigned int vblank) {
+    if (!synced || sync_frame < 0) {
+        return -1;
+    }
+    return sync_frame + (long)(vblank - sync_vblank) + port_options.input_delay;
 }
 
 unsigned int port_input_buttons(unsigned int vblank) {
@@ -199,4 +246,26 @@ unsigned int port_input_buttons(unsigned int vblank) {
         }
     }
     return mask;
+}
+
+void port_input_vblank(unsigned int vblank) {
+    long frame;
+    int i;
+
+    if (!synced || !st_synced || poke_count == 0 || sync_frame < 0) {
+        return;
+    }
+    frame = sync_frame + (long)(vblank - sync_vblank);
+    for (i = 0; i < poke_count; i++) {
+        if (!pokes[i].done && frame >= pokes[i].frame) {
+            pokes[i].done = 1;
+            if (port_watch_poke(pokes[i].group, pokes[i].entity, pokes[i].offset, pokes[i].value) != 0) {
+                port_log("[input] poke %s[%d]+%u: no such watched byte\n", pokes[i].group, pokes[i].entity,
+                    pokes[i].offset);
+            } else if (port_options.verbose) {
+                port_log("[input] script frame %ld: poke %s[%d]+%u = %u\n", frame, pokes[i].group,
+                    pokes[i].entity, pokes[i].offset, pokes[i].value);
+            }
+        }
+    }
 }

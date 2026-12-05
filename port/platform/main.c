@@ -43,6 +43,7 @@ static void usage(void) {
         "  --input-sync F    the script frame of the first main-loop frame (one per ST.EXE session: F1,F2)\n"
         "  --input-st S      sync instead at ST.EXE's start, script frame S (one per session: S1,S2)\n"
         "  --input-delay D   shift the replay by D vblanks (default 0)\n"
+        "  --poke LIST       write watched bytes at script frames: F:GROUP:ENTITY:OFFSET:VALUE,...\n"
         "  --state-out FILE  write each main-loop frame's state hashes\n"
         "  --state-full A:B  also write every watched value of frames A..B to FILE.full\n"
         "  --timing FILE     replay the PS1's vblank timing from a PCSX-Redux trace\n"
@@ -53,6 +54,10 @@ static void usage(void) {
         "  --vram-out DIR    write the whole VRAM (raw, 1 MiB) at captured frames: DIR/vram_NNNNNN.bin\n"
         "  --vram-every N    every Nth captured frame (default 10; tools/frame-compare)\n"
         "  --vram-at-vblank  write it at the vblank after the frame's capture\n"
+        "  --fe-vram-out DIR write the whole VRAM at front-end frames: DIR/fe_<run>_<program>_NNNNNN.bin\n"
+        "  --fe-vram-every N every Nth front-end frame (default 10; frontend_compare.py)\n"
+        "  --vram-frames F   write the whole VRAM at script frames F1,F2,...\n"
+        "  --vram-frames-out DIR  into DIR/at_NNNNNN.bin (frontend_compare.py)\n"
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
     fputs(audio_usage(), stderr);
@@ -119,6 +124,8 @@ int main(int argc, char **argv) {
             port_options.input_sync = (int)strtol(port_options.input_sync_list, NULL, 10);
         } else if (strcmp(arg, "--input-st") == 0 && i + 1 < argc) {
             port_options.input_st_list = argv[++i];
+        } else if (strcmp(arg, "--poke") == 0 && i + 1 < argc) {
+            port_options.poke_list = argv[++i];
         } else if (strcmp(arg, "--input-delay") == 0 && i + 1 < argc) {
             port_options.input_delay = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(arg, "--state-out") == 0 && i + 1 < argc) {
@@ -144,6 +151,14 @@ int main(int argc, char **argv) {
             port_options.vram_every = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(arg, "--vram-at-vblank") == 0) {
             port_options.vram_at_vblank = 1;
+        } else if (strcmp(arg, "--fe-vram-out") == 0 && i + 1 < argc) {
+            port_options.fe_vram_out = argv[++i];
+        } else if (strcmp(arg, "--fe-vram-every") == 0 && i + 1 < argc) {
+            port_options.fe_vram_every = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(arg, "--vram-frames") == 0 && i + 1 < argc) {
+            port_options.vram_frames = argv[++i];
+        } else if (strcmp(arg, "--vram-frames-out") == 0 && i + 1 < argc) {
+            port_options.vram_frames_out = argv[++i];
 #endif
         } else if (strcmp(arg, "--start") == 0 && i + 1 < argc) {
             port_options.start_program = argv[++i];

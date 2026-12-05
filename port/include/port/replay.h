@@ -30,6 +30,13 @@ typedef struct {
 unsigned int port_input_buttons(unsigned int vblank);
 /* the first main-loop frame: --input-sync's script frame is this vblank */
 void port_input_sync(unsigned int vblank);
+/* a vblank starts: the --poke writes whose script frame it reaches */
+void port_input_vblank(unsigned int vblank);
+/* game side (game/st_state_watch.c): writes a byte of a watched group's entity, at the port's
+ * offset; nonzero when there is no such byte */
+int port_watch_poke(const char *group, int entity, unsigned int offset, unsigned int value);
+/* the script frame vblank `vblank` stands for, as the presses are mapped; -1 before a sync point */
+long port_input_script_frame(unsigned int vblank);
 
 /* --- state capture (game/st_state_watch.c, port/platform/state_out.c) --- */
 
@@ -90,6 +97,8 @@ void port_input_frontend_start(void);
 void port_input_frontend_sync(int run, unsigned int vblank);
 /* one DecDCTout transfer's pixels (--movie-dump) */
 void port_movie_slice(const unsigned int *words, int count);
+/* --fe-vram-out (port/platform/state_out.c): the whole VRAM at a front-end frame */
+void port_fe_vram_dump(int run, const char *program, unsigned int frame);
 
 #else /* a normal build: the hooks do nothing */
 
@@ -110,6 +119,9 @@ static inline unsigned int port_input_buttons(unsigned int vblank) {
     return 0;
 }
 static inline void port_input_sync(unsigned int vblank) {
+    (void)vblank;
+}
+static inline void port_input_vblank(unsigned int vblank) {
     (void)vblank;
 }
 static inline void port_state_capture(void) {

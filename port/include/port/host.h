@@ -27,6 +27,7 @@ typedef struct {
     const char *input_sync_list; /* one per ST.EXE session, comma-separated (port/platform/input.c) */
     const char *input_st_list; /* the script frames of each session's ST.EXE start, or NULL */
     int input_delay; /* vblanks added to the mapping */
+    const char *poke_list; /* --poke: byte writes at script frames (port/platform/input.c), or NULL */
     const char *state_out; /* per-frame state hashes */
     int state_full_from, state_full_to; /* frames whose every value is written too (<state_out>.full) */
     const char *timing; /* a timing trace to replay (port/sdk/timing.c) */
@@ -58,6 +59,14 @@ typedef struct {
     const char *vram_out;
     int vram_every;
     int vram_at_vblank; /* at the vblank after the frame's capture */
+    /* tools/state-compare (comparison build): the whole VRAM at every fe_vram_every'th front-end
+     * frame (default 10), into this directory */
+    const char *fe_vram_out;
+    int fe_vram_every;
+    /* the whole VRAM at these script frames (comma-separated), at the vblank's start, into
+     * DIR/at_NNNNNN.bin: screens no capture point reaches (a menu page's own loop) */
+    const char *vram_frames;
+    const char *vram_frames_out;
 } PortOptions;
 
 extern PortOptions port_options;

@@ -121,8 +121,9 @@ that cannot get room, or whose sectors stop coming, is lost, as on the PS1.
 
 Playback speed: the players are paced by the stream, not by a clock of their
 own. A real-time read (`CdlModeRT`: movies, XA music and voices) delivers 150
-sectors a second at double speed (75 at single), counted per vblank at the
-NTSC rate (60000/1001 Hz) without drift; other reads keep M0's 8 sectors a
+sectors a second at double speed (75 at single), counted in the SPU's clock
+(a sector every 294 samples, 2.5076 a 59.826 Hz vblank) without drift, so XA
+arrives exactly as fast as it plays (docs/AUDIO.md, "Clocks"); other reads keep M0's 8 sectors a
 vblank, so loads stay fast. Time passes only in VSync here, so a `StGetNext`
 that finds no frame while the drive is still streaming lets one vblank pass
 (as `KF_BUSY_WAIT` does); after 600 such vblanks without a frame it stops
@@ -183,3 +184,9 @@ every retail image byte-identical:
   `STAFF_ROLL_WORD`.
 - 43f79912: `KF_PAST_END_ROW` in `include/kf/lib/abi.h`, the row END.EXE's
   staff roll reads past `staff_page_frames`.
+
+Pinned from decomp PR #21 (30bf8b03, every retail image byte-identical; merge it
+before this port change): `menu_use_item_draw` reads the USE ITEM rows' icon
+positions from `page_list.icons` instead of the `MenuState.icons[1..5]` alias,
+which with 8-byte pointers read `page_list.messages`' high half and the wrong
+slots (the icons were drawn from the wrong VRAM).

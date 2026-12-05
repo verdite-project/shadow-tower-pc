@@ -111,7 +111,7 @@ mailbox are host buffers (`port/platform/memory.c`). The SDK heap
 Time is simulated: each `VSync` is one vertical blank (`port_vblank`), at
 which the work of the PS1's interrupt handlers runs: root counter events,
 the controllers and the CD drive. Then the platform layer pumps events, shows
-the picture and, with a window, waits until that vblank's real time (59.94 Hz);
+the picture and, with a window, waits until that vblank's real time (59.826 Hz, the PS1's NTSC vblank);
 headless, nothing waits. The game cannot see the difference.
 
 With `--timing` (the M0 comparison, `tools/state-compare/README.md`) the port
@@ -149,7 +149,9 @@ port follows Sony's.
   port overrides the headers): `kf/lib/abi.h` (effect_spawn's variadic
   argument words, a pointer used as an integer address, pointers returned
   as `int`, a value returned in v0 without `return`, `ui_draw_image`'s CLUT
-  read through NULL as `KF_NULL_READ`, the card screen's busy waits as
+  and the FDAT overlays' `creature_choose_action` wake range (a creature
+  spawned dormant has no script on its first pass: areas 5, 9 and 14) read
+  through NULL as `KF_NULL_READ`, the card screen's busy waits as
   `KF_BUSY_WAIT`, one vblank per pass in the port) and
   `game/creature/creature_types_load.h` (the area file's creature type
   records hold 32-bit script offsets; the port converts them to its own

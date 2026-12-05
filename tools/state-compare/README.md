@@ -74,6 +74,7 @@ variable.
 | `s_items` | `r_optxt_end` | the same, then the pause menu, uses the potion, the equip page (loops of their own) |
 | `s_soak` | power-on | title, new game, lift, fight, pickup, menus, lift back, death, game over, a second new game (15,000 vblanks) |
 | `s_card` | `r_optxt_end` | the menu's LOAD DATA with `ST_CARD` (a blank card in slot 1, slot 2 empty) |
+| `s_area5` | `r_optxt_end` | a warp to area 5 (Hidden Region, "Warps" below), where a creature spawns dormant, then a walk with L1 and R1 |
 | `s_equip_info` | `r_optxt_end` | the pause menu's EQUIP INFO page: CROSS on a weapon slot (the reported crash: its list), then out |
 | `s_menus` | `r_optxt_end` | each menu screen from a freshly opened menu: use item, area info, equip (two item lists, equipping), arrange items (list, then icons with R1), creature book, EQUIP INFO's list for every slot kind (equipping a weapon, the ring magic grid), options (8,600 frames) |
 | `s_menu`, `s_new_x2` | power-on, `r_title` | make the save states |
@@ -102,6 +103,20 @@ loop's own. PCSX-Redux's OpenBIOS writes frame 63 in `_card_clear` from a buffer
 stray bytes (0x02 at 0x60, 0xff at 0x68); the port writes it zero-filled, as psx-spx documents for Sony's BIOS, so the
 images differ in those 2 bytes, which nothing reads. A save point (where the game saves) has not
 been reached by a schedule yet: s_card covers LOAD DATA with a blank card and an empty slot 2.
+
+## Warps
+
+A schedule reaches an area without walking there by the game's own warp to the save point
+(`player_warp_to_save_point`, what the item that returns there uses): `poke8` lines write
+`viewer.save_point` (retail 0x80199154: area, cell x, y, z, then the s16 offsets dx, dy, dz and the
+yaw) and then set `viewer.save_warp_request` (0x80198f53); `player_update` warps at its next frame.
+s_area5 lands at cell (64, 63, 64) with dy 0x9c0 (the eye 1,600 units above a floor at y 64).
+The port takes a schedule's `poke8` lines that write a watched value: run_case.sh resolves each
+retail address to the watched group, entity and the port's offset of the byte (`poke_map.py`, from
+`watch_gen.lua` and `fields.tsv`) and passes them as `--poke`; the port writes them at the vblank
+that reaches their frame, without `ST_INPUT_DELAY` (a RAM write is seen at once, a press a vblank
+later). Other pokes (s_end's mailbox) are left out. `planner.lua` has the same `poke8` step, so a
+plan can warp and then plan from there (`dump`, `ramview.py`, `mapview.py`).
 
 ## Alignment
 
@@ -146,6 +161,17 @@ game over (s_death, s_soak) through TITLE and OPTXT, on both sides. A schedule t
   the players' `strCallback` (the DECENV's `imgbuf[imgid]`, `slice.w * slice.h / 2` words), the
   port in `DecDCTout` (`--movie-dump`), into `movie.txt`; the first 600 transfers (30 frames;
   `ST_MOVIE_SLICES`) are kept whole in `movie.bin`.
+- **VRAM**: `ST_FE_VRAM_EVERY=N` has both sides write the whole VRAM every Nth front-end frame
+  (`vram/fe_<run>_<program>_NNNNNN.bin`; state.lua at the program's `VSync(0)`, the port with
+  `--fe-vram-out`), and `ST_VRAM_FRAMES=F1,F2,...` at those schedule frames (`vram/at_NNNNNN.bin`;
+  state.lua in its vblank event, the port with `--vram-frames`): screens no capture point reaches,
+  such as a menu page's own loop. frontend_compare.py compares them: TITLE's, OPTXT's and the
+  `at_` dumps must match outside the draw buffers exactly, and inside them hold at most 64 pixels
+  a dump more than 3 steps off (a texture drawn from the wrong VRAM is hundreds). Regression
+  cases: `ST_FE_VRAM_EVERY=10 run_case.sh s_death 425` (the title after a game over: PUSH START's
+  transparent margin showed ST.EXE's textures while `ClearImage` cleared nothing) and
+  `ST_VRAM_FRAMES=4190,4200 run_case.sh s_items 1007` (the USE ITEM page: its row icons were read
+  through a 64-bit-unsafe alias in the menu scratch, fixed in the decomp).
 - `frontend_compare.py <retail run> <port run>` (run_case.sh calls it after compare.py; it does not
   change the exit code) prints per run the frames that match and the first difference by group and
   word, and for the movies how many transfers match and how the kept pixels differ.

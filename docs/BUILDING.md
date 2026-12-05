@@ -95,6 +95,8 @@ input replay, the state capture and the timing replay. A normal build has none o
 | `--timing FILE` | replay the PS1's timing from a PCSX-Redux trace (`timing.txt`) |
 | `--timing-log` | log each replayed timing event (twice: also each main-loop stage) |
 | `--vram-out DIR`, `--vram-every N` | write the whole VRAM every Nth captured frame (default 10), for `tools/frame-compare` |
+| `--fe-vram-out DIR`, `--fe-vram-every N` | write the whole VRAM every Nth front-end frame (default 10), for `frontend_compare.py` |
+| `--vram-frames F1,F2,...`, `--vram-frames-out DIR` | write the whole VRAM at those schedule frames, for `frontend_compare.py` |
 
 There is no audio yet. At exit the program prints the SDK stubs the run
 called, with counts (and with `-v` the reference renderer's primitive census). A crash prints the
@@ -115,6 +117,13 @@ ctest --test-dir out/windows-clang --output-on-failure
 - `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames
   with `--headless`.
   On Linux under WSL give it a copy of the disc on the Linux filesystem.
+- `st_gpu_test`, `st_libgpu_test`: the reference renderer's unit tests, and LIBGPU's
+  `ClearImage`/`ClearImage2` on it (a whole-VRAM clear clears 1023x511, as Psy-Q's `_clr`).
+- `st_audio_test`: the sound's clocks (XA through the CD input without a gap,
+  the device fed without drops or underruns; never opens a device), and with
+  `ST_TEST_DISC` `frontend_{str,title,optxt}_audio`: the boot movies, the
+  title music and the opening text dumped and checked by `st_wav_check` (sound
+  at the expected level, no click) (docs/AUDIO.md, "Clocks").
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your

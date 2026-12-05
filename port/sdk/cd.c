@@ -31,16 +31,13 @@
 #include <port/overlays.h>
 #include <port/replay.h>
 #include <port/stubs.h>
+#include <audio.h>
+#include <spu.h>
 #include "sdk.h"
 
 /* 8 sectors per vblank: faster than the drive's 2.5 (double speed at 60 Hz); loads do not
  * keep the original timing */
 #define SECTORS_PER_VBLANK 8
-/* real-time reads: sectors per second at double speed, and the vblank rate (NTSC: 60000/1001 Hz),
- * as integers: each vblank earns 150 * 1001 credit, a sector costs 60000 */
-#define RT_SECTORS_PER_SECOND 150
-#define RT_CREDIT_PER_VBLANK 1001
-#define RT_CREDIT_PER_SECTOR 60000
 #define RAW_BYTES 2340 /* a sector after its sync pattern: header, subheader, data, EDC/ECC */
 
 static CdlCB sync_callback;
@@ -55,7 +52,9 @@ static int sync_pending; /* a CdlComplete owed to the sync callback */
 static int read_pending; /* a CdlComplete owed to the read callback */
 static int streaming; /* CdRead2(CdlModeStream): data sectors go to the stream ring */
 static CdlFILTER filter; /* CdlSetfilter: the XA file and channel CdlModeSF plays */
-static unsigned int rt_credit; /* real-time reads: the sectors earned so far, in 1/60000 */
+/* real-time reads: the time earned towards the next sector (audio_cd_vblank_sectors: in the SPU's
+ * clock, which on the PS1 the drive shares) */
+static audio_u64 rt_credit;
 
 static u_char sector[RAW_BYTES];
 
@@ -82,6 +81,23 @@ static void lba_to_loc(unsigned int lba, CdlLOC *loc) {
     loc->track = 0;
 }
 
+/* LIBCD's CD_initvol, which CdInit runs (retail STR.EXE 0x80014f08): it makes the CD audio audible
+ * through the SPU. If the SPU's current main volume (0x1b8/0x1ba) reads 0 the main volume becomes
+ * 0x3fff; the CD input volume becomes 0x3fff and SPUCNT 0xc001 (SPU on, unmuted, CD audio on); the
+ * drive's own audio matrix is set straight through (left->left and right->right 0x80), which the
+ * port's drive always is. STR.EXE never initialises the sound otherwise: without this the boot
+ * movies are silent. PCSX-Redux with Sony's BIOS and with OpenBIOS both have these SPU values while
+ * STR.EXE runs. */
+static void cd_initvol(void) {
+    if (spu_read(SPU_CURVOLL) == 0 && spu_read(SPU_CURVOLR) == 0) {
+        spu_write(SPU_MVOLL, 0x3fff);
+        spu_write(SPU_MVOLR, 0x3fff);
+    }
+    spu_write(SPU_CDVOLL, 0x3fff);
+    spu_write(SPU_CDVOLR, 0x3fff);
+    spu_write(SPU_CNT, 0xc001);
+}
+
 /* a main-thread LIBCD call returns: with a timing trace, at its recorded vblank */
 static int returned(const char *name, int result) {
     port_timing_main('E', name, 0);
@@ -94,6 +110,7 @@ int CdInit(void) {
     reading = sync_pending = read_pending = streaming = 0;
     drive_mode = 0;
     rt_credit = 0;
+    cd_initvol();
     return returned("CdInit", 1);
 }
 
@@ -318,11 +335,10 @@ void port_cd_vblank(void) {
     deliver_sync();
     deliver_read();
     if (reading && (drive_mode & CdlModeRT)) {
-        /* real time: the drive's own rate */
-        rt_credit += (drive_mode & CdlModeSpeed ? RT_SECTORS_PER_SECOND : RT_SECTORS_PER_SECOND / 2) *
-                     RT_CREDIT_PER_VBLANK;
-        while (rt_credit >= RT_CREDIT_PER_SECTOR && reading) {
-            rt_credit -= RT_CREDIT_PER_SECTOR;
+        /* real time: the drive's own rate (150 sectors a second at double speed) */
+        unsigned int n = audio_cd_vblank_sectors(&rt_credit, drive_mode & CdlModeSpeed);
+
+        while (n-- > 0 && reading) {
             deliver_sector();
             deliver_sync();
         }

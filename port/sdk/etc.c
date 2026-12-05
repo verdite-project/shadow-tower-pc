@@ -17,6 +17,7 @@
 void port_vblank(void) {
     port_state_vblank(); /* tools/frame-compare (comparison build) */
     port_vblank_count++;
+    port_input_vblank(port_vblank_count); /* the comparison's --poke writes */
     /* the sound of the vblank that ended, then LIBSND's tick (its VSyncCallback) */
     audio_vblank();
     port_snd_vblank();

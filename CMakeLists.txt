@@ -374,6 +374,16 @@ target_include_directories(st_gpu PUBLIC port/include)
 target_compile_options(st_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_executable(st_gpu_test port/gpu/tests/test_raster.c $<TARGET_OBJECTS:st_gpu>)
 target_include_directories(st_gpu_test PRIVATE port/include)
+# LIBGPU's VRAM clears (port/sdk/gpu.c, compiled like the game) on the reference renderer
+add_library(st_libgpu_test_sdk OBJECT port/sdk/gpu.c)
+st_game_target(st_libgpu_test_sdk)
+add_executable(st_libgpu_test port/sdk/tests/test_libgpu.c $<TARGET_OBJECTS:st_libgpu_test_sdk>
+    $<TARGET_OBJECTS:st_gpu>)
+target_include_directories(st_libgpu_test PRIVATE port/include)
+target_link_libraries(st_libgpu_test PRIVATE st_gte)
+if(NOT WIN32)
+    target_link_options(st_libgpu_test PRIVATE -no-pie) # gpu.c is compiled like the game: -fno-pie
+endif()
 
 # port/platform: SDL3 (cmake/sdl3.cmake), the window and GL context, input, the frame shown. Without SDL3
 # (-DST_SDL3=OFF) the program is headless only.
@@ -386,6 +396,20 @@ endif()
 add_subdirectory(port/spu)
 add_subdirectory(port/audio)
 target_include_directories(st_sdk PRIVATE port/spu port/audio)
+# the clocks of the sound: XA through the CD input without gaps, the device fed without drops or
+# underruns (port/audio/tests/test_audio.c; never opens a device)
+add_executable(st_audio_test port/audio/tests/test_audio.c)
+target_link_libraries(st_audio_test PRIVATE st_audio st_spu)
+target_compile_options(st_audio_test PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+    target_link_libraries(st_audio_test PRIVATE m)
+endif()
+add_test(NAME st_audio_test COMMAND st_audio_test)
+add_executable(st_wav_check port/audio/tests/wav_check.c)
+target_compile_options(st_wav_check PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+    target_link_libraries(st_wav_check PRIVATE m)
+endif()
 
 add_library(st_platform STATIC
     port/platform/disc.c
@@ -431,6 +455,8 @@ endif()
 # checks LIBGTE's generated tables against ST_RETAIL_EXE/ST_RETAIL_VS_EXE when they are set)
 # the reference renderer's rasteriser and command processor (port/gpu/tests)
 add_test(NAME st_gpu_test COMMAND st_gpu_test)
+# LIBGPU's ClearImage/ClearImage2 as Psy-Q's _clr (port/sdk/tests): a whole-VRAM clear clears it
+add_test(NAME st_libgpu_test COMMAND st_libgpu_test)
 # every overlay's and ST's .data/.bss symbols lie between their image's markers
 add_test(NAME image_layout
     COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DEXE=$<TARGET_FILE:shadowtower> "-DIMAGES=${ST_IMAGES}"
@@ -452,4 +478,23 @@ if(ST_TEST_DISC)
         --max-vblanks 4000)
     add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
         --max-vblanks 12000)
+    # their sound (docs/AUDIO.md, "Clocks"): the boot movies are heard (CdInit's CD_initvol; PCSX-Redux
+    # plays them with either BIOS), at the CD volume CD_initvol sets, and the movies, the title music
+    # and the opening text's XA have no click (a gap or drop in the XA stream). Each run writes a WAV
+    # that st_wav_check reads; the times are in the dump's own (simulated) seconds.
+    set(audio_dir ${CMAKE_BINARY_DIR}/test_audio)
+    file(MAKE_DIRECTORY ${audio_dir})
+    add_test(NAME frontend_str_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --until-program title --max-vblanks 12000 --dump-audio ${audio_dir}/str.wav)
+    add_test(NAME frontend_str_audio COMMAND st_wav_check ${audio_dir}/str.wav 12 80 2000 6000)
+    add_test(NAME frontend_title_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start title --until-program str --max-vblanks 3000 --dump-audio ${audio_dir}/title.wav)
+    add_test(NAME frontend_title_audio COMMAND st_wav_check ${audio_dir}/title.wav 0.1 12 1500 6000)
+    add_test(NAME frontend_optxt_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start optxt --until-program st --max-vblanks 4000 --dump-audio ${audio_dir}/optxt.wav)
+    add_test(NAME frontend_optxt_audio COMMAND st_wav_check ${audio_dir}/optxt.wav 0.1 40 1500 6000)
+    foreach(t str title optxt)
+        set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
+        set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
+    endforeach()
 endif()

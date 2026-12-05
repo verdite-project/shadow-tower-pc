@@ -1,0 +1,179 @@
+/*
+ * LIBGPU's VRAM clears (port/sdk/gpu.c: ClearImage, ClearImage2) on the reference
+ * renderer (port/gpu, TEMPORARY; this test goes with it), against Psy-Q 4.2's _clr
+ * as the retail programs carry it (TITLE.EXE 0x8002267c): the rectangle is clipped
+ * to 1023x511, a fill (GP0(02h)) when x and w are multiples of 64, otherwise a TILE
+ * with the drawing area opened and the offset off, then put back.
+ *
+ * The case that matters: TITLE.EXE and STR.EXE clear all of VRAM with a 1024x512
+ * ClearImage when they start. Passed to GP0(02h) as it is, that size is 0x0 (10 and
+ * 9 bits), so nothing was cleared and a title reached after ST.EXE (a game over)
+ * drew the textures ST left in VRAM as "PUSH START"'s transparent margin.
+ *
+ * Host code: LIBGPU's RECT and the two calls are declared here as the port's
+ * LIBGPU.H has them (four shorts; u_char colours).
+ */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <port/host.h>
+#include <port/memory.h>
+
+#include "../../gpu/gpu.h"
+
+typedef struct {
+    short x, y, w, h;
+} RECT;
+int ClearImage(RECT *rect, unsigned char r, unsigned char g, unsigned char b);
+int ClearImage2(RECT *rect, unsigned char r, unsigned char g, unsigned char b);
+
+/* what the renderer takes from the rest of the port */
+PortOptions port_options;
+unsigned char *port_main_ram;
+void port_log(const char *format, ...) {
+    va_list args;
+
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+}
+
+static int failures;
+
+#define CHECK(cond, ...)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                                   \
+            fprintf(stderr, __VA_ARGS__);                                                          \
+            fprintf(stderr, "\n");                                                                 \
+            failures++;                                                                            \
+        }                                                                                          \
+    } while (0)
+
+#define PX(x, y) gpu_vram[(y) * GPU_VRAM_W + (x)]
+#define NOISE(x, y) ((uint16_t)(((x) * 7919u + (y) * 104729u) | 1u))
+
+/* VRAM full of non-zero "noise" (what ST.EXE leaves), and a game's double-buffer drawing state:
+ * the area (0,240)..(319,479), the offset (0,240), the mask bit set */
+static void reset(void) {
+    unsigned int env[] = {
+        0xe3000000 | 0 | 240 << 10,
+        0xe4000000 | 319 | 479 << 10,
+        0xe5000000 | 0 | 240 << 11,
+        0xe1000200, /* dither */
+        0xe2000000,
+        0xe6000001, /* set the mask bit */
+    };
+
+    gpu_reset();
+    for (int y = 0; y < GPU_VRAM_H; y++) {
+        for (int x = 0; x < GPU_VRAM_W; x++) {
+            PX(x, y) = NOISE(x, y);
+        }
+    }
+    gpu_gp0(env, 6);
+}
+
+static int count_value(int x0, int y0, int x1, int y1, uint16_t v) {
+    int n = 0;
+
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            n += PX(x, y) == v;
+        }
+    }
+    return n;
+}
+
+static int count_untouched(int x0, int y0, int x1, int y1) {
+    int n = 0;
+
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            n += PX(x, y) == NOISE(x, y);
+        }
+    }
+    return n;
+}
+
+static void check_state_restored(const char *what) {
+    CHECK(gpu_info(3) == (0u | 240u << 10), "%s: drawing area top-left %05x", what, gpu_info(3));
+    CHECK(gpu_info(4) == (319u | 479u << 10), "%s: drawing area bottom-right %05x", what, gpu_info(4));
+    CHECK(gpu_info(5) == (0u | 240u << 11), "%s: offset %06x", what, gpu_info(5));
+    CHECK((gpu_status_mode() & 0x7ff) == 0x200, "%s: draw mode %03x", what, gpu_status_mode());
+}
+
+/* TITLE.EXE's and STR.EXE's clear_vram: { 0, 0, 1024, 512 } clears 1023x511 (a TILE: 1023 is not a
+ * multiple of 64); the last column and row keep what they held */
+static void test_clear_all(void) {
+    RECT all = { 0, 0, 1024, 512 };
+
+    reset();
+    ClearImage(&all, 0, 0, 0);
+    CHECK(count_value(0, 0, 1023, 511, 0) == 1023 * 511, "1024x512 clear: %d of 1023x511 pixels cleared",
+        count_value(0, 0, 1023, 511, 0));
+    CHECK(count_untouched(1023, 0, 1024, 512) == 512, "the last column is left as it was");
+    CHECK(count_untouched(0, 511, 1024, 512) == 1024, "the last row is left as it was");
+    CHECK(all.w == 1024 && all.h == 512, "the caller's RECT is not changed");
+    check_state_restored("ClearImage");
+    /* the PUSH START quad's page (640, 0), 117x22 texels: all transparent now */
+    CHECK(count_value(640, 0, 640 + 117, 22, 0) == 117 * 22, "TITLE's PUSH START page is cleared");
+
+    reset();
+    ClearImage2(&all, 0, 0, 0);
+    CHECK(count_value(0, 0, 1023, 511, 0) == 1023 * 511, "ClearImage2: %d of 1023x511 pixels cleared",
+        count_value(0, 0, 1023, 511, 0));
+}
+
+/* x and w multiples of 64: a fill (02h), exact, outside the drawing area and with no offset */
+static void test_clear_aligned(void) {
+    RECT r = { 64, 10, 128, 20 };
+
+    reset();
+    ClearImage(&r, 255, 0, 0);
+    CHECK(count_value(64, 10, 192, 30, 0x001f) == 128 * 20, "aligned clear: %d of 128x20",
+        count_value(64, 10, 192, 30, 0x001f));
+    CHECK(count_untouched(0, 0, 1024, 512) == 1024 * 512 - 128 * 20, "aligned clear: nothing else drawn");
+    check_state_restored("aligned ClearImage");
+}
+
+/* otherwise a TILE of the exact size (a fill would round x and w to 16), not moved by the offset nor
+ * clipped by the drawing area, the mask bit not set */
+static void test_clear_unaligned(void) {
+    RECT r = { 5, 3, 10, 4 };
+
+    reset();
+    ClearImage(&r, 0, 0, 255);
+    CHECK(count_value(5, 3, 15, 7, 0x7c00) == 40, "unaligned clear: %d of 10x4", count_value(5, 3, 15, 7, 0x7c00));
+    CHECK(count_untouched(0, 0, 1024, 512) == 1024 * 512 - 40, "unaligned clear: nothing else drawn");
+    check_state_restored("unaligned ClearImage");
+}
+
+/* ClearImage2 (colour bit 31) also allows drawing to the display area (E1h bit 10) */
+static void test_clear2_dfe(void) {
+    RECT r = { 0, 0, 64, 8 };
+
+    reset();
+    ClearImage2(&r, 0, 0, 0);
+    CHECK((gpu_status_mode() & 0x400) != 0, "ClearImage2 sets E1h's drawing-to-display bit");
+    reset();
+    ClearImage(&r, 0, 0, 0);
+    CHECK((gpu_status_mode() & 0x400) == 0, "ClearImage leaves it");
+}
+
+int main(void) {
+    port_main_ram = calloc(1, PORT_MAIN_RAM_BYTES);
+    test_clear_all();
+    test_clear_aligned();
+    test_clear_unaligned();
+    test_clear2_dfe();
+    if (failures) {
+        fprintf(stderr, "%d failure(s)\n", failures);
+        return 1;
+    }
+    printf("st_libgpu_test: all passed\n");
+    return 0;
+}
