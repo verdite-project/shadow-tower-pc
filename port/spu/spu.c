@@ -6,6 +6,7 @@
  * volume and the capture buffers.
  */
 #include "spu.h"
+#include <port/savestate.h>
 
 #include <string.h>
 
@@ -73,6 +74,11 @@ static int clamp16(int x) {
 
 unsigned char *spu_ram(void) {
     return spu.ram;
+}
+
+/* save states (port/include/port/savestate.h): all of the SPU, its sound RAM included */
+void port_spu_state(PortStateIo *io) {
+    PORT_STATE(io, spu);
 }
 
 void spu_set_cd_source(SpuCdSource source) {

@@ -17,6 +17,7 @@
 #include "xa_adpcm.h"
 #include <port/host.h>
 #include <port/movie.h>
+#include <port/savestate.h>
 
 static XaDecoder decoder;
 static int last_file = -1, last_channel = -1;
@@ -24,6 +25,18 @@ static int stream = -1, stream_rate, stream_channels;
 static unsigned int played;
 static FILE *dump;
 static int dump_checked;
+
+/* save states (port/include/port/savestate.h): the decoder and its stream (port/audio keeps what
+ * the stream holds); not the ST_DUMP_XA file */
+void port_xa_state(PortStateIo *io) {
+    PORT_STATE(io, decoder);
+    PORT_STATE(io, last_file);
+    PORT_STATE(io, last_channel);
+    PORT_STATE(io, stream);
+    PORT_STATE(io, stream_rate);
+    PORT_STATE(io, stream_channels);
+    PORT_STATE(io, played);
+}
 
 void port_xa_reset(void) {
     xa_reset(&decoder);

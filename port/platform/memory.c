@@ -5,10 +5,19 @@
 #ifdef _WIN32
 #include <malloc.h>
 #include <windows.h>
+#else
+#include <sys/mman.h>
 #endif
 
 #include <port/host.h>
 #include <port/memory.h>
+#include <port/savestate.h>
+
+/* Where the arena's 16 MiB block goes when it can: a fixed address, so that the pointers into main
+ * RAM the game keeps in its globals mean the same in the next run of the same program, which save
+ * states need (port/platform/savestate.c). Far from where the system puts anything by itself. */
+#define ARENA_FIXED ((uintptr_t)0x100000000000ull)
+static int arena_fixed;
 
 unsigned char *port_main_ram;
 _Alignas(64) unsigned char port_scratchpad[PORT_SCRATCHPAD_BYTES];
@@ -51,14 +60,29 @@ void port_memory_init(void) {
 
     image_lo = (uintptr_t)self;
     image_hi = image_lo + nt->OptionalHeader.SizeOfImage;
-    block = _aligned_malloc(WINDOW, PORT_MAIN_RAM_BYTES);
+    block = VirtualAlloc((void *)ARENA_FIXED, WINDOW, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    arena_fixed = block != NULL;
+    if (block == NULL) {
+        block = _aligned_malloc(WINDOW, PORT_MAIN_RAM_BYTES);
+    }
 #else
     image_lo = (uintptr_t)__executable_start;
     image_hi = (uintptr_t)_end;
-    if (posix_memalign((void **)&block, PORT_MAIN_RAM_BYTES, WINDOW) != 0) {
+    block = mmap((void *)ARENA_FIXED, WINDOW, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (block == MAP_FAILED) {
+        block = NULL;
+    } else if ((uintptr_t)block != ARENA_FIXED) {
+        munmap(block, WINDOW);
+        block = NULL;
+    }
+    arena_fixed = block != NULL;
+    if (block == NULL && posix_memalign((void **)&block, PORT_MAIN_RAM_BYTES, WINDOW) != 0) {
         block = NULL;
     }
 #endif
+    if (!arena_fixed) {
+        port_log("[port] main RAM is not at its fixed address: no save states\n");
+    }
     if (block == NULL) {
         port_exit(1, "no memory for the main-RAM arena");
     }
@@ -72,4 +96,15 @@ void port_memory_init(void) {
         }
     }
     memset(port_main_ram, 0, PORT_MAIN_RAM_BYTES);
+}
+
+int port_memory_fixed(void) {
+    return arena_fixed;
+}
+
+/* save states (port/include/port/savestate.h) */
+void port_memory_state(PortStateIo *io) {
+    port_state_bytes(io, port_main_ram, PORT_MAIN_RAM_BYTES);
+    PORT_STATE(io, port_scratchpad);
+    PORT_STATE(io, port_mailbox);
 }

@@ -24,6 +24,7 @@
 #include <port/host.h>
 #include <port/overlays.h>
 #include <port/stubs.h>
+#include <port/savestate.h>
 #include <spu.h>
 
 typedef unsigned char u8;
@@ -1009,4 +1010,13 @@ void SsVabClose(short vabid) {
     }
     spu_free(snd.vab_start[vabid]);
     snd.vab_used[vabid] = 0;
+}
+
+/* save states (port/include/port/savestate.h): libsnd's and LIBSPU's state (the VAB pointers point
+ * into main RAM) and the SPU allocator; the SPU itself is port/spu's part */
+void port_snd_state(PortStateIo *io) {
+    PORT_STATE(io, cur);
+    PORT_STATE(io, snd);
+    PORT_STATE(io, blocks);
+    PORT_STATE(io, block_count);
 }

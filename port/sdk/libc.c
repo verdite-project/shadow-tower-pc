@@ -8,6 +8,7 @@
 #include <psyq/libc.h>
 #include <port/host.h>
 #include <port/replay.h>
+#include <port/savestate.h>
 
 int printf(const char *format, ...) {
     va_list args;
@@ -77,4 +78,9 @@ void srand(unsigned int seed) {
  * ST_UNIT_PORT_DEFINES_st.xa) */
 void *port_memcpy_int(void *dst, void *src, int size) {
     return memcpy(dst, src, (__typeof__(sizeof(0)))size);
+}
+
+/* save states (port/include/port/savestate.h): the BIOS's rand seed */
+void port_libc_state(PortStateIo *io) {
+    PORT_STATE(io, rand_next);
 }

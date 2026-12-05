@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <port/host.h>
+#include <port/savestate.h>
 #include <spu.h>
 
 #include "rate.h"
@@ -28,6 +29,8 @@
  * a producer delivers on vblanks (the CD a sector at a time), so the queue just before a delivery
  * may be a vblank short of what the arrival times promise */
 #define STREAM_START_DELAY 1475
+/* the cross-fade after a save state's load: 10 ms */
+#define FADE_SAMPLES 441
 
 typedef struct {
     int active;
@@ -51,6 +54,14 @@ static struct {
     FILE *trace;
     unsigned long long frac;
     Stream streams[STREAMS];
+    /* a save state's load (port_audio_state): the output fades from the last sample played before
+     * it into the state's sound over FADE_SAMPLES, so the jump is not a click */
+    audio_s16 last[2];
+    int fade;
+    audio_s16 fade_from[2];
+    /* the vblank's samples, for audio_device_vblank */
+    audio_s16 pending[2 * 800];
+    unsigned int pending_frames;
 #ifdef ST_AUDIO_SDL
     SDL_AudioStream *device;
     AudioRate rate;
@@ -340,10 +351,37 @@ void audio_vblank(void) {
     n = (unsigned int)(au.frac / VBLANK_DEN);
     au.frac %= VBLANK_DEN;
     spu_render(buf, (int)n);
+    if (n > 0) {
+        unsigned int i;
+
+        for (i = 0; i < n && au.fade > 0; i++, au.fade--) {
+            int t = FADE_SAMPLES - au.fade; /* 0 .. FADE_SAMPLES - 1 of the new sound */
+            int c;
+
+            for (c = 0; c < 2; c++) {
+                buf[i * 2 + c] = (audio_s16)((au.fade_from[c] * (FADE_SAMPLES - t) + buf[i * 2 + c] * t) / FADE_SAMPLES);
+            }
+        }
+        au.last[0] = buf[(n - 1) * 2];
+        au.last[1] = buf[(n - 1) * 2 + 1];
+    }
     if (au.dump != NULL) {
         fwrite(buf, 4, n, au.dump);
         au.dump_frames += n;
     }
+    memcpy(au.pending, buf, (size_t)n * 4);
+    au.pending_frames = n;
+}
+
+/* The vblank's samples to the device, on the host's stack (port/platform/savestate.c runs it after
+ * the vblank): the audio library's calls leave nothing on the game's stack. */
+void audio_device_vblank(void) {
+    unsigned int n = au.pending_frames;
+    const audio_s16 *buf = au.pending;
+
+    au.pending_frames = 0;
+    (void)buf;
+    (void)n;
 #ifdef ST_AUDIO_SDL
     if (au.device != NULL) {
         /* the device plays by its own clock: its stream's playback ratio keeps the queue at the
@@ -371,6 +409,54 @@ void audio_vblank(void) {
         }
     }
 #endif
+}
+
+/* ---- save states (port/include/port/savestate.h) -------------------------------------------
+ * The game's side of the sound output: the sample clock and the streams into the CD input with
+ * what they hold (the XA a sector brought and the SPU has not played yet). The device, the WAV
+ * file and the trace are the host's and stay as they are. */
+void port_audio_state(PortStateIo *io) {
+    int i;
+
+    PORT_STATE(io, au.frac);
+    for (i = 0; i < STREAMS; i++) {
+        Stream *s = &au.streams[i];
+        unsigned int f;
+
+        PORT_STATE(io, s->active);
+        PORT_STATE(io, s->rate);
+        PORT_STATE(io, s->channels);
+        PORT_STATE(io, s->count);
+        PORT_STATE(io, s->phase);
+        PORT_STATE(io, s->step);
+        PORT_STATE(io, s->playing);
+        PORT_STATE(io, s->delay);
+        PORT_STATE(io, s->warned);
+        if (io->loading) {
+            s->head = 0;
+            if (s->count > STREAM_CAPACITY) {
+                s->count = 0; /* (cannot be: a state of this build) */
+            }
+            if (s->ring == NULL && (s->active || s->count > 0)) {
+                s->ring = malloc(sizeof(audio_s16) * 2 * STREAM_CAPACITY);
+                if (s->ring == NULL) {
+                    abort();
+                }
+            }
+        }
+        /* the queued frames, oldest first (a load puts them at the ring's start) */
+        for (f = 0; f < s->count; f++) {
+            port_state_bytes(io, &s->ring[((s->head + f) % STREAM_CAPACITY) * 2], sizeof(audio_s16) * 2);
+        }
+        if (io->loading && s->active) {
+            spu_set_cd_source(cd_source);
+        }
+    }
+    if (io->loading) {
+        au.fade = FADE_SAMPLES;
+        au.fade_from[0] = au.last[0];
+        au.fade_from[1] = au.last[1];
+    }
 }
 
 static int trace_paused;

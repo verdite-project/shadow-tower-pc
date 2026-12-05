@@ -23,18 +23,31 @@
 #include <port/images.h>
 #include <port/overlays.h>
 #include <port/replay.h>
+#include <port/savestate.h>
 
 unsigned int port_frame_hook_calls;
+unsigned int port_frame_hook_vblank;
 static AreaHook frame_hook;
 static AreaHooks overlay_hooks;
+int port_overlay_area = -1; /* the area whose overlay is installed (-1: none yet) */
+int port_program_current = -1; /* PSX.EXE's index of the program running (game/st_programs.c) */
 
 /* the current overlay's frame handler, counted: one call per main-loop frame. The comparison
  * build counts (and captures) at area_run_frame_hook's entry instead (port/sdk/timing.c), as
  * PCSX-Redux does: while an area loads, area_state.hooks can be another table (area_hook_none). */
+int st_quick_frame(void); /* game/st_quicksave.c */
+
 static void counted_frame_hook(void) {
 #ifndef PORT_STATE_COMPARE
     port_frame_hook_calls++;
 #endif
+    port_frame_hook_vblank = port_vblank_count;
+    /* a quick save, quick load or teleport asked for (game/st_quicksave.c): the frame's point in
+     * play where the game's own doors and loads run; after an area change the hook of the area
+     * left is not called */
+    if (st_quick_frame()) {
+        return;
+    }
     frame_hook();
 }
 
@@ -60,9 +73,21 @@ void port_overlay_copied(void *dest, unsigned int bytes) {
     }
     port_log("[overlay] %s (area %d) loaded at vblank %u\n", overlay->file, overlay->area, port_vblank_count);
     port_image_reset(overlay->image);
+    port_overlay_area = overlay->area;
     header = (const FdatHeader *)overlay->header;
     overlay_hooks = header->hooks;
     frame_hook = overlay_hooks.frame;
     overlay_hooks.frame = counted_frame_hook;
     overlay_area_hooks = (u8 *)&overlay_hooks;
+}
+
+/* save states (port/include/port/savestate.h): the overlay installed and its counted frame hook,
+ * the program running */
+void port_overlay_state(PortStateIo *io) {
+    PORT_STATE(io, port_frame_hook_calls);
+    PORT_STATE(io, port_frame_hook_vblank);
+    PORT_STATE(io, frame_hook);
+    PORT_STATE(io, overlay_hooks);
+    PORT_STATE(io, port_overlay_area);
+    PORT_STATE(io, port_program_current);
 }

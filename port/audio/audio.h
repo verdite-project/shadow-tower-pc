@@ -89,6 +89,9 @@ const char *audio_usage(void);
 void audio_no_device(void);
 /* one simulated vertical blank: renders the samples of the vblank that ends now (port_vblank) */
 void audio_vblank(void);
+/* (host) sends what audio_vblank rendered to the device: port/platform/savestate.c runs it on the
+ * host's stack at the end of each vblank */
+void audio_device_vblank(void);
 /* the SPU event trace (--spu-trace): whether it is on, and one line of it (port/sdk/snd.c) */
 int audio_trace_enabled(void);
 /* the front-end programs' LIBSND calls stay out of the trace (game/st_programs.c): PCSX-Redux's

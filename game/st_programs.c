@@ -48,6 +48,7 @@ static const u8 program_skip_to[PROGRAM_COUNT] = {
     PROGRAM_TITLE, PROGRAM_OPTXT, PROGRAM_ST, PROGRAM_ST, PROGRAM_TITLE, PROGRAM_TITLE,
 };
 
+extern int port_program_current; /* game/st_overlay.c, for save states */
 int st_main(void);
 int prg_str_main(void);
 int prg_title_main(void);
@@ -121,6 +122,7 @@ _Noreturn void port_programs_run(void) {
         }
     }
     for (;;) {
+        port_program_current = program;
         if (program == until) {
             port_log("[programs] %s starts: the run ends here (--until-program)\n", program_names[program]);
             port_exit(0, "program reached");

@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <port/savestate.h>
+
 unsigned short gpu_vram[GPU_VRAM_W * GPU_VRAM_H];
 GpuDrawState gpu_ds;
 GpuStats gpu_stats;
@@ -17,16 +19,30 @@ uint8_t gpu_pixel_op[GPU_VRAM_W * GPU_VRAM_H];
 
 static GpuDisplay display;
 
-static inline int sext11(int v) {
-    return (int)((unsigned int)v << 21) >> 21;
-}
-
-void gpu_reset(void) {
+/* save states (port/include/port/savestate.h): VRAM, the drawing state, the display. Not the
+ * statistics or the frame-compare per-pixel command record. */
+static void quirks_init(void) {
     if (gpu_redux_quirks < 0) {
         const char *q = getenv("ST_GPU_REDUX");
 
         gpu_redux_quirks = q != NULL && q[0] == '1';
     }
+}
+
+void port_gpu_state(PortStateIo *io) {
+    quirks_init(); /* (a state loaded before the game's first ResetGraph) */
+    PORT_STATE(io, gpu_vram);
+    PORT_STATE(io, gpu_ds);
+    PORT_STATE(io, display);
+    PORT_STATE(io, gpu_current_op);
+}
+
+static inline int sext11(int v) {
+    return (int)((unsigned int)v << 21) >> 21;
+}
+
+void gpu_reset(void) {
+    quirks_init();
     memset(&gpu_ds, 0, sizeof gpu_ds);
     memset(&display, 0, sizeof display);
 }

@@ -32,6 +32,7 @@
 #include <kf/lib/null.h>
 #include <port/host.h>
 #include <port/replay.h>
+#include <port/savestate.h>
 #include "sdk.h"
 
 static int active;
@@ -372,4 +373,12 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *fn, v
     } else if (fn == (void *)card_wait_hw_event) {
         port_timing_main('E', "card_wait_hw_event", 0);
     }
+}
+
+/* save states (port/include/port/savestate.h): the game's call depth, which a state's game stack
+ * goes with (the frame counting above reads it); the replay's own place is not kept, as states
+ * are off while it runs */
+__attribute__((no_instrument_function)) void port_timing_state(PortStateIo *io) {
+    PORT_STATE(io, call_depth);
+    PORT_STATE(io, game_loop_depth);
 }
