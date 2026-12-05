@@ -143,19 +143,31 @@ static void quick_load_image(void) {
  * here; the world stands still meanwhile. In play the frame hook takes it. */
 void st_quick_vblank(void) {
     const char *why = NULL;
+    int kind = port_quick_wanted();
 
-    if (port_quick_wanted() != PORT_QUICK_SAVE || port_program_current != 3 ||
-        port_vblank_count - port_frame_hook_vblank <= 8) {
+    if (kind == PORT_QUICK_NONE || port_program_current != 3 || port_vblank_count - port_frame_hook_vblank <= 8) {
         return;
     }
+    /* A teleport or a quick load waits for the frame hook; only its reason is told here (a request
+     * from the command line waits as long as it takes: the log says why, once). */
     if (area_state.loading != 0) {
         why = "an area is loading";
     } else if (viewer.state == VIEWER_STATE_SCRIPTED) {
         why = "not during a scene";
+    } else if (kind != PORT_QUICK_SAVE) {
+        why = area_state.hooks == NULL                ? "the game is starting"
+              : viewer.state == VIEWER_STATE_DYING    ? "the player is dead (the game over screen)"
+              : viewer.state == VIEWER_STATE_SHOP || viewer.state == VIEWER_STATE_FROZEN
+                  ? "in a shop (its talk or its menu)"
+              : port_vblank_count - port_frame_hook_vblank > 60 ? "not in play (a menu)"
+                                                                : NULL; /* (a long frame) */
     }
     if (why != NULL) {
         port_quick_refuse(why);
         return;
+    }
+    if (kind != PORT_QUICK_SAVE) {
+        return; /* taken by the frame hook */
     }
     port_quick_vblank_end = 1;
     quick_save();

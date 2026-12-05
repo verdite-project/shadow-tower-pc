@@ -143,7 +143,7 @@ int spu_envelope_tick(int level, uint32_t *counter, int rate, int exponential, i
     uint32_t inc = 0x8000u >> (shift > 11 ? shift - 11 : 0);
 
     if (shift < 11) {
-        step <<= 11 - shift;
+        step *= 1 << (11 - shift); /* (a decrease's step is negative: no left shift of it) */
     }
     if (exponential && !decrease && level > 0x6000) {
         inc >>= 2;

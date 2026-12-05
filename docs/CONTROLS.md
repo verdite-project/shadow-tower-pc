@@ -201,7 +201,5 @@ The controls' host state (what is held, the movement waiting) is not in a save s
 
 - Recording a session to an `--input` script (presses and looks) would make playtest bugs replayable. Everything
   needed is in place: the pad bits per vblank and the hook's take per tick.
-- The decomp hook was verified byte-identical on both bases: on `acranon/port-hooks-models` (35e9bce2) and on decomp
-  main (4c456c5a). The port's submodule is pinned to `acranon/port-hooks-kbm-pin` (the hook on 35e9bce2) until
-  the port moves to decomp main (PR #20). It then moves to `acranon/port-hooks-kbm`, which has the same diff on
-  decomp main.
+- The decomp hook (`acranon/port-hooks-kbm`, on decomp main 4c456c5a, decomp PR #32) is byte-identical to retail: the
+  43 hashes match decomp main's. The port's submodule points at that branch.
