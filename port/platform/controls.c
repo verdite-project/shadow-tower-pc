@@ -74,6 +74,7 @@ enum {
 
 #define WHEEL_VBLANKS 6      /* a wheel notch is a press this long (two ticks: the game's read sees it) */
 #define PLAY_VBLANKS 9       /* in play while player_update_look ran in the last 9 vblanks (3 ticks) */
+#define PAGES_VBLANKS 6      /* on a two-page screen while its loop passed menu_page_flip in the last 6 vblanks */
 #define MAX_PENDING 1000.0   /* movement waiting for the game, at most (units; a quarter turn is 1024) */
 /* 1.0: 0.15 degrees a count (KF4 holyland's RADIANS_PER_PIXEL), in the game's 4096ths of a turn */
 #define UNITS_PER_COUNT (4096.0 / 360.0 * 0.15)
@@ -142,6 +143,8 @@ static int camera_yaw, camera_pitch;      /* that count when the last camera was
 static int view_pitch;                    /* the view's signed pitch after the last hook */
 static unsigned int last_look_vblank;
 static int look_seen;
+static unsigned int last_pages_vblank; /* KF_PORT_HOOK(menu_page_flip) */
+static int pages_seen;
 static int was_in_play = -1;
 static int cast_stage[2]; /* the magic keys: 0 not held, 1 CIRCLE given, 2 the hand too */
 
@@ -609,6 +612,9 @@ static unsigned int cast(int which, int down) {
     return cast_stage[which] == 2 ? magic | hand : magic;
 }
 
+static unsigned int last_logged_bits;
+static int last_logged_play = -1;
+
 unsigned int port_controls_pad_buttons(void) {
     unsigned int bits = 0;
     int play = in_play(), c;
@@ -637,12 +643,27 @@ unsigned int port_controls_pad_buttons(void) {
             bits |= code_bits(c, play, 0);
         }
     }
+    if (!play && pages_seen && port_vblank_count - last_pages_vblank <= PAGES_VBLANKS) {
+        /* a screen whose only sideways input is its two pages, L1 and R1 (the area list, a creature's entry):
+         * the left and right keys (A, D, Q, E, the arrows) flip them, as the arrow it draws suggests */
+        bits = (bits & ~(PAD_LEFT | PAD_RIGHT)) | ((bits & PAD_LEFT) ? PAD_L1 : 0) | ((bits & PAD_RIGHT) ? PAD_R1 : 0);
+    }
     bits |= cast(0, play && action_held(PORT_ACT_CAST_RIGHT));
     bits |= cast(1, play && action_held(PORT_ACT_CAST_LEFT));
+    if (port_controls_log && ((bits & 0xffff) != last_logged_bits || play != last_logged_play)) {
+        last_logged_bits = bits & 0xffff;
+        last_logged_play = play;
+        port_log("[kbm] vblank %u pad %04x %s\n", port_vblank_count, last_logged_bits, play ? "play" : "menu");
+    }
     return bits & 0xffff;
 }
 
 /* ---- mouse look ------------------------------------------------------------------------------------ */
+
+void port_hook_menu_page_flip(void) {
+    last_pages_vblank = port_vblank_count;
+    pages_seen = 1;
+}
 
 void port_controls_take_look(int *yaw, int *pitch) {
     *yaw = *pitch = 0;
@@ -704,6 +725,7 @@ void port_controls_state_loaded(void) {
     release_all();
     swallow_all();
     look_seen = 0;
+    pages_seen = 0;
     /* --kbm-events: the events before the state's vblank belong to the run that saved it */
     while (synth_next < synth_count && synth[synth_next].vblank <= port_vblank_count) {
         synth_next++;
