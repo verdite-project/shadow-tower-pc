@@ -57,6 +57,7 @@
 #include "../gte/libgte.h"
 #include "data_dir.h"
 #include "fiber.h"
+#include "../render/render.h"
 #include "keys.h"
 #include "quicksave.h"
 #include "state_file.h"
@@ -581,6 +582,7 @@ static int load(int slot, const char *file) {
     }
     port_quick_forget();
     port_state_notify("State loaded: %s", name);
+    render_records_reset(); /* the native renderer's records are not in a state: the next picture snaps */
     platform_present(); /* the state's picture at once */
     return 1;
 }

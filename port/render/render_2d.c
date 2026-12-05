@@ -1,0 +1,511 @@
+/*
+ * The native 2D (M2e; docs/M2_2D.md): the HUD, text, windows, menus, shops, fades and tints, and the
+ * loading screen's darken. Host code.
+ *
+ * Recording. The game's 2D helpers (src/game/ui, src/game/gfx/fade.c, src/game/menu) build GPU
+ * packets and link them into the frame's ordering table; nothing in menu/ or save/ builds packets of
+ * its own. So the record is taken where every one of them meets: DrawOTag (LIBGPU, port/sdk/gpu.c)
+ * calls render_rec_ot before the table is drawn, and the walk copies every primitive the 3D drawers
+ * did not write (their packet ranges come from the world and model hooks: render_rec_3d_begin/_end)
+ * into one R_EMIT_2D chunk, in the order the GPU draws them, with the E1h draw mode in force before
+ * each (the tpage of a sprite and the blend mode of an untextured semi-transparent primitive come
+ * from it) and its OT entry. No decomp hook: the walk sees exactly what retail draws, in retail's
+ * order, including the stack-held primitives of the loading screen.
+ *
+ * Order against the 3D. gfx_draw_ot links ot2 (the hands) into OT entry 0 last, so the hands come
+ * first in entry 0 and everything else the 2D helpers put there is drawn over them. The walk
+ * classifies each 2D primitive by where it falls: after the last 3D primitive: R_LAYER_2D (over
+ * everything, no depth); after the scene's last but before the hands: R_LAYER_UNDER_HANDS; among
+ * the scene's: R_LAYER_SCENE without depth, at its OT entry.
+ *
+ * Drawing (render_2d_draw): each command becomes an RPrim in logical screen space: polygons (flat,
+ * Gouraud, textured, semi-transparent), sprites and tiles (their texture page and blend mode from
+ * the draw mode), with the 2D filter (nearest by default: RenderSettings.filter_2d). The PS1 look
+ * dithers only what the GPU dithered (E1h bit 9; never rectangles).
+ *
+ * The walk runs on the game's stack (inside DrawOTag) and does the same work whatever renderer is
+ * selected: plain reads and copies into host memory.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "render.h"
+#include "../gpu/gpu_internal.h"
+
+/* the longest command packet copied (a GT4 is 12 words) */
+#define R2D_WORDS R2D_ITEM_WORDS
+#define R2D_MAX 16384
+
+typedef struct {
+    r_u8 nwords;           /* the packet's words after its tag */
+    r_u8 layer;            /* R_LAYER_* */
+    r_u8 front_end;        /* M2f: a front-end program's DrawPrim (R_PATH_FRONTEND) */
+    r_u8 anchor;           /* M2g: R_ANCHOR_* in a widescreen picture (the HUD's records: an edge) */
+    r_u32 mode;            /* the E1h draw mode in force before it */
+    int ot_key;            /* its OT entry (0 for ot2 and tables of one entry) */
+} R2DItem;                 /* followed by nwords words */
+
+typedef struct {
+    r_u32 count;
+    r_u32 words;           /* the payload's size in words after this header */
+} R2DHeader;
+
+/* ---- recording ---------------------------------------------------------------------------------- */
+
+static struct {
+    R2DItem item;
+    int pos;
+    r_u32 w[R2D_WORDS];
+} walk[R2D_MAX];
+
+/* words in a GP0 command starting with `code` (0: not a drawing command this walk knows) */
+static int command_words(unsigned code) {
+    if (code >= 0x20 && code < 0x40) {
+        int gouraud = (code & 0x10) != 0, quad = (code & 0x08) != 0, tex = (code & 0x04) != 0;
+        int nv = quad ? 4 : 3;
+
+        return 1 + nv + (tex ? nv : 0) + (gouraud ? nv - 1 : 0);
+    }
+    if (code >= 0x60 && code < 0x80) {
+        return 2 + ((code & 0x04) ? 1 : 0) + (((code >> 3) & 3) == 0 ? 1 : 0);
+    }
+    if (code == 0x02) {
+        return 3;
+    }
+    if (code >= 0xe1 && code <= 0xe6) {
+        return 1;
+    }
+    return 0;
+}
+
+/* the draw mode after the packet's commands: E1h sets it; a textured polygon's tpage sets its bits
+ * 0-8 and 11 */
+static r_u32 mode_after(const r_u32 *w, int n, r_u32 mode) {
+    int i = 0;
+
+    while (i < n) {
+        unsigned code = w[i] >> 24;
+        int len = command_words(code);
+
+        if (len == 0 || i + len > n) {
+            break;
+        }
+        if (code == 0xe1) {
+            mode = w[i];
+        } else if (code >= 0x20 && code < 0x40 && (code & 0x04)) {
+            int gouraud = (code & 0x10) != 0;
+            r_u32 tpage = w[i + (gouraud ? 5 : 4)] >> 16;
+
+            mode = (mode & ~0x9ffu) | (tpage & 0x9ffu);
+        }
+        i += len;
+    }
+    return mode;
+}
+
+/* M2g: the HUD in widescreen (docs/M2_RENDERER_PLAN.md 2.7). The HUD's records (hud_sprites, 46 of them;
+ * src/game/core/main.c) are drawn by hud_draw_records as a sprite, a scaled sprite (FT4) or a rectangle
+ * (F4) whose position, texture and CLUT are the record's, copied verbatim. The world hook passes the
+ * records as the tick drew them (render_rec_hud); a primitive that matches one exactly takes the record's
+ * anchor from this table, by index: the gauges, the HP and MP numbers and labels, the status icons and the
+ * timer columns sit at the left or right edge of a 16:9 picture; the quick item row (26-30) stays centred
+ * under the 3D with its selection frame. */
+static const r_u8 hud_anchor[46] = {
+    /* 0-12: the weapon (left) and magic (right) gauges and their backs, the status icons (right) */
+    R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    /* 13-17: HP's label and digits; 18-22: MP's; 23, 24: the gauges' frames; 25: the run's end */
+    R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_AUTO,
+    /* 26-30: the quick item row (centred); 31: end */
+    R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO,
+    /* 32-35: the damage numbers' digits (left, a row per number: y 144 + 16 * slot); 36: end */
+    R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_AUTO,
+    /* 37-40: the timers' column on the left; 41-44 on the right; 45: end */
+    R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    R_ANCHOR_RIGHT, R_ANCHOR_AUTO,
+};
+
+static int hud_s16(const unsigned char *r, int at) {
+    return (short)(r[at] | r[at + 1] << 8);
+}
+
+/* the anchor of the packet `w` (n words after its tag) when it is one of the HUD's records, else AUTO */
+static int hud_match(const r_u32 *w, int n, const unsigned char *recs, int count) {
+    unsigned code = n > 0 ? w[0] >> 24 : 0;
+    int i, kind; /* 1 sprite, 2 scaled sprite (FT4), 3 rectangle (F4) */
+    int x, y, x1 = 0, y2 = 0, u = 0, v = 0, clut = 0, sw = 0, sh = 0;
+
+    if (code >= 0x64 && code <= 0x67 && n >= 4) {
+        kind = 1;
+        x = (short)(w[1] & 0xffff), y = (short)(w[1] >> 16);
+        u = (int)(w[2] & 0xff), v = (int)((w[2] >> 8) & 0xff), clut = (int)(w[2] >> 16);
+        sw = (int)(w[3] & 0xffff), sh = (int)(w[3] >> 16);
+    } else if (code >= 0x2c && code <= 0x2f && n >= 9) {
+        kind = 2;
+        x = (short)(w[1] & 0xffff), y = (short)(w[1] >> 16);
+        u = (int)(w[2] & 0xff), v = (int)((w[2] >> 8) & 0xff), clut = (int)(w[2] >> 16);
+        x1 = (short)(w[3] & 0xffff), y2 = (short)(w[5] >> 16);
+    } else if (code >= 0x28 && code <= 0x2b && n >= 5) {
+        kind = 3;
+        x = (short)(w[1] & 0xffff), y = (short)(w[1] >> 16);
+        x1 = (short)(w[2] & 0xffff), y2 = (short)(w[3] >> 16);
+    } else {
+        return R_ANCHOR_AUTO;
+    }
+    for (i = 0; i < count && i < (int)sizeof hud_anchor; i++) {
+        const unsigned char *r = recs + i * 20;
+        int rx = hud_s16(r, 6), ry = hud_s16(r, 8), rw = hud_s16(r, 10), rh = hud_s16(r, 12);
+        int rclut = r[14] | r[15] << 8;
+        /* the damage numbers' records move down a row per number drawn: the copy has the last row */
+        int y_ok = y == ry || (i >= 32 && i <= 35 && y >= 144 && y <= 208 && (y - 144) % 16 == 0);
+
+        if (hud_anchor[i] == R_ANCHOR_AUTO || r[0] == 0xff || x != rx || !y_ok) {
+            continue;
+        }
+        if (kind == 1 && (r[0] & 1) && (rw & 0xffff) == 0xff && u == r[2] && v == r[3] && sw == r[4] && sh == r[5] &&
+                clut == rclut) {
+            return hud_anchor[i];
+        }
+        if (kind == 2 && (r[0] & 1) && (rw & 0xffff) != 0xff && u == r[2] && v == r[3] && clut == rclut &&
+                x1 == rx + rw && y2 - y == rh) {
+            return hud_anchor[i];
+        }
+        if (kind == 3 && (r[0] & 2) && x1 == rx + rw && y2 - y == rh) {
+            return hud_anchor[i];
+        }
+    }
+    return R_ANCHOR_AUTO;
+}
+
+void render_rec_ot(const void *start, const void *stack_here) {
+    const uint32_t *p = (const uint32_t *)start;
+    const unsigned char *ot0, *ot2_lo, *ot2_hi;
+    const unsigned char *top = (const unsigned char *)start;
+    r_u32 mode = render_draw_mode(), total = 0;
+    int n = 0, pos = 0, last_scene = -1, last_hands = -1, key = 0, frame_ot, own, i;
+    unsigned int guard = 0;
+    unsigned char *base;
+    const unsigned char *hud;
+    int hud_count;
+
+    if (!render_walk_open(&own)) {
+        return;
+    }
+    hud = render_walk_hud(&hud_count);
+    render_ot_links((const void **)&ot0, (const void **)&ot2_lo, (const void **)&ot2_hi);
+    /* gfx_draw_ot's table: entries ot0 .. start (ClearOTagR: the walk starts at the top) */
+    frame_ot = ot0 != NULL && ot0 <= top && top - ot0 < (4 << 16);
+    gpu_link_begin(stack_here);
+    while (p != NULL) {
+        uint32_t tag = p[0];
+        uint32_t link = tag & 0xffffff;
+        int len = (int)(tag >> 24);
+
+        if (len == 0) {
+            const unsigned char *q = (const unsigned char *)p;
+
+            if (frame_ot && q >= ot0 && q <= top) {
+                key = (int)((q - ot0) / 4);
+            } else if (ot2_lo != NULL && q >= ot2_lo && q <= ot2_hi) {
+                key = 0;
+            }
+        } else {
+            int owner = render_3d_owner(p);
+
+            if (owner != 0) {
+                /* the world's and the models' faces (recorded by their hooks): only their tpage matters
+                 * here, for the draw mode the 2D after them starts from */
+                mode = mode_after(p + 1, len, mode);
+                if (owner == 2) {
+                    last_hands = pos;
+                } else {
+                    last_scene = pos;
+                }
+            } else if (n < R2D_MAX) {
+                int k, nw = len < R2D_WORDS ? len : R2D_WORDS;
+
+                walk[n].item.nwords = (r_u8)nw;
+                walk[n].item.layer = R_LAYER_2D;
+                walk[n].item.front_end = 0;
+                walk[n].item.anchor = R_ANCHOR_AUTO;
+                walk[n].item.mode = mode;
+                walk[n].item.ot_key = key;
+                walk[n].pos = pos;
+                for (k = 0; k < nw; k++) {
+                    walk[n].w[k] = p[1 + k];
+                }
+                if (hud_count > 0) {
+                    walk[n].item.anchor = (r_u8)hud_match(walk[n].w, nw, hud, hud_count);
+                }
+                mode = mode_after(walk[n].w, nw, mode);
+                total += (r_u32)nw;
+                n++;
+            }
+            pos++;
+        }
+        if (link == 0xffffff || ++guard > (1u << 22)) {
+            break;
+        }
+        p = gpu_link_resolve(link, p);
+    }
+    if (n > 0) {
+        base = render_rec_alloc(R_EMIT_2D, R_ID(R_KIND_UI, 0, 0, 0),
+            (r_u32)sizeof(R2DHeader) + (r_u32)n * (r_u32)sizeof(R2DItem) + total * 4u);
+        if (base != NULL) {
+            R2DHeader *h = (R2DHeader *)(void *)base;
+            unsigned char *at = base + sizeof *h;
+            int last3d = last_scene > last_hands ? last_scene : last_hands;
+
+            h->count = (r_u32)n;
+            h->words = (r_u32)n * (r_u32)(sizeof(R2DItem) / 4) + total;
+            for (i = 0; i < n; i++) {
+                R2DItem *it = (R2DItem *)(void *)at;
+
+                *it = walk[i].item;
+                it->layer = (r_u8)(walk[i].pos > last3d       ? R_LAYER_2D
+                                   : walk[i].pos > last_scene ? R_LAYER_UNDER_HANDS
+                                                              : R_LAYER_SCENE);
+                memcpy(it + 1, walk[i].w, (size_t)it->nwords * 4u);
+                at += sizeof *it + (size_t)it->nwords * 4u;
+            }
+        }
+    }
+    render_walk_close(own);
+}
+
+r_u32 render_2d_rec_prim(const r_u32 *w, int nw, r_u32 mode) {
+    unsigned char *base = render_rec_alloc(R_EMIT_2D, R_ID(R_KIND_UI, 1, 0, 0),
+        (r_u32)sizeof(R2DHeader) + (r_u32)sizeof(R2DItem) + (r_u32)nw * 4u);
+
+    if (base != NULL) {
+        R2DHeader *h = (R2DHeader *)(void *)base;
+        R2DItem *it = (R2DItem *)(void *)(h + 1);
+
+        h->count = 1;
+        h->words = (r_u32)(sizeof(R2DItem) / 4) + (r_u32)nw;
+        it->nwords = (r_u8)nw;
+        it->layer = R_LAYER_2D;
+        it->front_end = 1;
+        it->anchor = R_ANCHOR_AUTO;
+        it->mode = mode;
+        it->ot_key = 0;
+        memcpy(it + 1, w, (size_t)nw * 4u);
+    }
+    return mode_after(w, nw, mode);
+}
+
+/* ---- drawing ------------------------------------------------------------------------------------ */
+
+static float sext11(r_u32 v) {
+    int x = (int)(v & 0x7ff);
+
+    return (float)(x >= 0x400 ? x - 0x800 : x);
+}
+
+static void set_xy(RVertex *v, r_u32 xy) {
+    v->x = sext11(xy);
+    v->y = sext11(xy >> 16);
+    v->z = 0.0f;
+}
+
+static void set_rgb(RVertex *v, r_u32 c) {
+    v->r = (r_u8)c;
+    v->g = (r_u8)(c >> 8);
+    v->b = (r_u8)(c >> 16);
+    v->a = 0;
+}
+
+static void set_uv(RVertex *v, r_u32 uv) {
+    v->u = (float)(uv & 0xff);
+    v->v = (float)((uv >> 8) & 0xff);
+}
+
+/* a primitive of the item's layer: over everything and under the hands in the walk's order
+ * (immediate), among the scene's at its OT entry without depth */
+static RPrim *add_prim(RDrawList *out, const R2DItem *it, r_u16 flags) {
+    RPrim *p = render_list_add(out, it->front_end ? R_PATH_FRONTEND : R_PATH_2D);
+
+    if (p != NULL) {
+        p->layer = it->layer;
+        p->space = R_SPACE_SCREEN;
+        if (it->layer == R_LAYER_SCENE) {
+            p->ot_key = it->ot_key;
+            flags |= R_PRIM_NO_DEPTH;
+        } else {
+            p->ot_key = 0;
+            flags |= R_PRIM_IMMEDIATE;
+        }
+        p->flags = (r_u16)(flags | R_PRIM_2D);
+        p->anchor = it->anchor;
+    }
+    return p;
+}
+
+/* the PS1 samples a textured polygon at whole pixels: along an axis where the texture coordinate
+ * falls (a mirrored tile: the windows' frames), the row at the top takes texel v0 and the last
+ * texel taken is v1 + 1, never v1. Sampled at pixel centres at any scale (modern), the same span
+ * would give v0 - 1 .. v1: one texel off, and the bottom row from the neighbouring image in the
+ * page. So in modern a falling coordinate is moved up by one texel (the PS1 look samples as the
+ * PS1 does and needs no shift). */
+static void mirror_fix(RPrim *p, int nv) {
+    float x1 = p->v[1].x - p->v[0].x, y1 = p->v[1].y - p->v[0].y;
+    float x2 = p->v[2].x - p->v[0].x, y2 = p->v[2].y - p->v[0].y;
+    float u1 = p->v[1].u - p->v[0].u, v1 = p->v[1].v - p->v[0].v;
+    float u2 = p->v[2].u - p->v[0].u, v2 = p->v[2].v - p->v[0].v;
+    float det = x1 * y2 - x2 * y1, dudx, dvdy;
+    int k;
+
+    if (det == 0.0f) {
+        return;
+    }
+    dudx = (u1 * y2 - u2 * y1) / det;
+    dvdy = (v2 * x1 - v1 * x2) / det;
+    for (k = 0; k < nv; k++) {
+        if (dudx < 0.0f) {
+            p->v[k].u += 1.0f;
+        }
+        if (dvdy < 0.0f) {
+            p->v[k].v += 1.0f;
+        }
+    }
+}
+
+static void emit_item(const R2DItem *it, const r_u32 *w, RDrawList *out, int ps1_look) {
+    r_u32 mode = it->mode;
+    int i = 0, n = it->nwords;
+
+    while (i < n) {
+        unsigned code = w[i] >> 24;
+        int len = command_words(code);
+        RPrim *p;
+
+        if (len == 0 || i + len > n) {
+            break;
+        }
+        if (code == 0xe1) {
+            mode = w[i];
+        } else if (code >= 0x20 && code < 0x40) {
+            int gouraud = (code & 0x10) != 0, quad = (code & 0x08) != 0, tex = (code & 0x04) != 0;
+            int nv = quad ? 4 : 3, k, at = i;
+            r_u32 tpage = tex ? w[i + (gouraud ? 5 : 4)] >> 16 : 0;
+
+            p = add_prim(out, it,
+                (r_u16)((quad ? R_PRIM_QUAD : 0) | (gouraud ? R_PRIM_GOURAUD : 0) | (tex ? R_PRIM_TEXTURED : 0) |
+                        (tex && (code & 1) ? R_PRIM_RAW : 0) | ((code & 2) ? R_PRIM_SEMI : 0) |
+                        ((mode & 0x200) ? 0 : R_PRIM_NO_DITHER)));
+            if (p != NULL) {
+                p->abr = (r_u8)(((tex ? tpage : mode) >> 5) & 3);
+                p->tpage = (r_u16)tpage;
+                for (k = 0; k < nv; k++) {
+                    RVertex *v = &p->v[k];
+
+                    if (k == 0 || gouraud) {
+                        set_rgb(v, w[at++]);
+                    } else {
+                        *v = p->v[0];
+                    }
+                    set_xy(v, w[at++]);
+                    if (tex) {
+                        if (k == 0) {
+                            p->clut = (r_u16)(w[at] >> 16);
+                        }
+                        set_uv(v, w[at++]);
+                    }
+                }
+                if (!gouraud) {
+                    for (k = 1; k < nv; k++) {
+                        p->v[k].r = p->v[0].r;
+                        p->v[k].g = p->v[0].g;
+                        p->v[k].b = p->v[0].b;
+                    }
+                }
+                if (tex && !ps1_look) {
+                    mirror_fix(p, nv);
+                }
+            }
+            if (tex) {
+                mode = (mode & ~0x9ffu) | (tpage & 0x9ffu);
+            }
+        } else if (code >= 0x60 && code < 0x80) {
+            int tex = (code & 0x04) != 0, size = (code >> 3) & 3, k, wd, ht;
+            r_u32 xy = w[i + 1], uv = tex ? w[i + 2] : 0, wh = size == 0 ? w[i + (tex ? 3 : 2)] : 0;
+            float x, y, u, v;
+
+            wd = size == 0 ? (int)(wh & 0x3ff) : size == 1 ? 1 : size == 2 ? 8 : 16;
+            ht = size == 0 ? (int)((wh >> 16) & 0x1ff) : wd;
+            p = wd > 0 && ht > 0
+                    ? add_prim(out, it,
+                          (r_u16)(R_PRIM_QUAD | R_PRIM_NO_DITHER | (tex ? R_PRIM_TEXTURED : 0) |
+                                  (tex && (code & 1) ? R_PRIM_RAW : 0) | ((code & 2) ? R_PRIM_SEMI : 0)))
+                    : NULL;
+            if (p != NULL) {
+                p->abr = (r_u8)((mode >> 5) & 3);
+                p->tpage = (r_u16)(tex ? (mode & 0x1ff) : 0);
+                p->clut = (r_u16)(uv >> 16);
+                x = sext11(xy);
+                y = sext11(xy >> 16);
+                u = (float)(uv & 0xff);
+                v = (float)((uv >> 8) & 0xff);
+                for (k = 0; k < 4; k++) {
+                    RVertex *q = &p->v[k];
+
+                    set_rgb(q, w[i]);
+                    q->x = x + ((k & 1) ? (float)wd : 0.0f);
+                    q->y = y + ((k & 2) ? (float)ht : 0.0f);
+                    q->z = 0.0f;
+                    q->u = u + ((k & 1) ? (float)wd : 0.0f);
+                    q->v = v + ((k & 2) ? (float)ht : 0.0f);
+                }
+            }
+        }
+        i += len;
+    }
+}
+
+void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out) {
+    const unsigned char *base = render_chunk_payload(chunk), *at, *end = base + chunk->size;
+    const R2DHeader *h = (const R2DHeader *)(const void *)base;
+    static const unsigned char **items;
+    static r_u32 cap;
+    r_u32 i, n = 0;
+
+    (void)prev; /* 2D does not move between ticks (M2h: nothing to interpolate) */
+    if (chunk->size < sizeof *h) {
+        return;
+    }
+    if (h->count > cap) {
+        const unsigned char **p = realloc(items, h->count * sizeof *p);
+
+        if (p == NULL) {
+            return;
+        }
+        items = p;
+        cap = h->count;
+    }
+    for (at = base + sizeof *h; n < h->count && at + sizeof(R2DItem) <= end; n++) {
+        const R2DItem *it = (const R2DItem *)(const void *)at;
+
+        items[n] = at;
+        at += sizeof *it + (size_t)it->nwords * 4u;
+        if (at > end) {
+            break;
+        }
+    }
+    /* the layers drawn in the walk's order are added in it; the scene's, ordered by the pipeline as an
+     * OT (the last added first within an entry), in reverse */
+    for (i = 0; i < n; i++) {
+        const R2DItem *it = (const R2DItem *)(const void *)items[i];
+
+        if (it->layer != R_LAYER_SCENE) {
+            emit_item(it, (const r_u32 *)(const void *)(it + 1), out, ctx->settings->ps1_look);
+        }
+    }
+    for (i = n; i-- > 0;) {
+        const R2DItem *it = (const R2DItem *)(const void *)items[i];
+
+        if (it->layer == R_LAYER_SCENE) {
+            emit_item(it, (const r_u32 *)(const void *)(it + 1), out, ctx->settings->ps1_look);
+        }
+    }
+}

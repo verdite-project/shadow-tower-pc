@@ -72,6 +72,9 @@ from VRAM's byte stream for the window and `--dump-frames` alike. Checked
 against PCSX-Redux: the port's dumped frames of AGETEC.STR match the MDEC
 output captured in PCSX-Redux to within 1 in over 99% of colour bytes, and
 never by more than 5 (the IDCT rounding below).
+The native renderer (`--renderer native`) draws the same displays from VRAM
+(both depths, bilinear when scaled) and records the programs' `DrawPrim`s:
+docs/M2_FRONTEND.md.
 
 LIBPAD now reports port 1's digital pad as PCSX-Redux does: disconnected until
 the first exchange after `PadStartCom`, then `PadStateFindCTP1` (a pad that

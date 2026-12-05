@@ -111,13 +111,16 @@ that loaded a state.
 A load copies every part back and switches to the game's restored stack. The audio output
 cross-fades from its last sample over 441 samples (10 ms), so a load does not click.
 
-Why `0x7ff600000000` and not the default `0x140000000`: a few decomp functions still read a
-block's state as the 16-bit word at retail's offset 4 (`block[2]`, `src/game/model/model_load.c`,
-`src/game/sound/sound.c`, `src/game/area/area_load.c`), which on a 64-bit host is bits 32..47 of the
-block's data pointer, and `model_load` writes 2 there when it reads 1. With the default base those
-bits are 1 for the program's buffers, and the write broke a sound buffer's pointer (s_area,
-s_combat, s_items and s_soak crashed). With ASLR they were never 1. The decomp should read the
-field by name; until then the base keeps them away from 1, 2 and 3.
+The base only has to be the same every run; the game itself runs the same at any base or with
+ASLR. Build a test program elsewhere with `-DST_IMAGE_BASE=0x140000000` (any hex base) or
+`-DST_IMAGE_BASE=ASLR`; its states work only in that build, like any other build's.
+
+History: the base `0x7ff600000000` was first chosen to dodge a decomp bug. A sound bank slot's
+buffer pointer was typed `s16 *` and its state read as `block[2]` (retail's offset 4), which on a
+64-bit host is bits 32..47 of the buffer's data pointer; `model_load` wrote 2 there when it read 1.
+At the default base `0x140000000` those bits are 1, and s_area, s_combat, s_items and s_soak
+crashed. The decomp now names the field (`StVabSlot.buf`, a `StSoundBuf *`, decomp PR #24), and
+all 13 schedules match with the program at `0x140000000`, at `0x300000000` and with ASLR.
 
 ### Builds: a state loads only in its own build
 

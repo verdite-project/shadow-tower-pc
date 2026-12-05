@@ -17,12 +17,14 @@
 #include <port/replay.h>
 #include "keys.h"
 #include <port/savestate.h>
+#include "../render/render.h"
 #include <audio.h>
 
 int port_quick_parse_option(int argc, char **argv, int *i); /* port/platform/quicksave.c */
 const char *port_quick_usage(void);
 
 #ifdef PORT_STATE_COMPARE
+#include <port/draw_census.h>
 int port_input_load(const char *path);
 int port_timing_load(const char *path);
 #endif
@@ -70,6 +72,7 @@ static void usage(void) {
     fputs(port_state_usage(), stderr);
     fputs(port_quick_usage(), stderr);
     fputs(port_keys_usage(), stderr);
+    fputs(render_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -194,6 +197,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (render_parse_option(argc, argv, &i)) {
+            /* port/render: --renderer, --render-compare, --draw-only, ... */
         } else if (port_keys_parse_option(argc, argv, &i)) {
             /* port/platform/keys.c: --press */
         } else if (port_quick_parse_option(argc, argv, &i)) {
@@ -225,6 +230,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 #ifdef PORT_STATE_COMPARE
+    port_census_init(); /* ST_DRAW_CENSUS (tools/draw-census) */
     if (port_options.input != NULL && port_input_load(port_options.input) != 0) {
         return 1;
     }
@@ -238,6 +244,9 @@ int main(int argc, char **argv) {
     /* a comparison run is a test: never a window */
     if (port_options.input != NULL || port_options.timing != NULL || port_options.state_out != NULL) {
         port_options.headless = 1;
+    }
+    if (render_options_done() != 0) {
+        return 1;
     }
     if (platform_init(port_options.headless ? PLATFORM_HEADLESS : 0) != 0) {
         return 1;

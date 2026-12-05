@@ -12,11 +12,11 @@ was checked against the retail game, and what is left.
 | File | What |
 | --- | --- |
 | `gpu.h` | the interface LIBGPU (`port/sdk/gpu.c`) and the platform layer use; safe for game-side code |
-| `gp0.c` | VRAM, the GP0 command stream, the drawing state, the ordering-table walk, the display area |
+| `gp0.c` | the GP0 command stream (VRAM itself is `port/render/vram_store.c`'s, `gpu_vram` its alias), the drawing state, the ordering-table walk, the display area |
 | `raster.c` | triangles, quads, rectangles and lines into VRAM (fill rule, interpolation, textures, dithering, semi-transparency, mask) |
 | `gpu_link.c` | a 24-bit OT link back to the host address it came from |
-| `dump.c` | `--dump-frames` PNGs and raw VRAM dumps for `tools/frame-compare` |
+| `dump.c` | `--dump-frames` PNGs (`port/render/render_png.c`) and raw VRAM dumps for `tools/frame-compare` |
 
 Deleting it: remove this directory, `st_gpu` in `CMakeLists.txt`, the calls in
-`port/sdk/gpu.c` (LIBGPU then keeps VRAM for the game's uploads and read-backs, as in
-M0) and `present_gl.c`'s use of `gpu_display_rgba`, and the frame-compare tool.
+`port/sdk/gpu.c` (LIBGPU keeps the VRAM store, `port/render/vram_store.c`, for the game's
+uploads and read-backs), the oracle comparison in `port/render/render.c` and `present_gl.c`'s use of `gpu_display_rgba`, and the frame-compare tool.

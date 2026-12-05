@@ -190,7 +190,13 @@ typedef struct {
 #define getlen(p) (u_char)(((P_TAG *)(p))->len)
 #define getcode(p) (u_char)(((P_TAG *)(p))->code)
 #define getaddr(p) (u_long)(*(u_long *)(p) & 0xffffffu)
+#ifdef PORT_DRAW_CENSUS
+/* the comparison build's draw census (port/include/port/draw_census.h): who linked each primitive */
+void port_census_link(const void *prim);
+#define addPrim(ot, p) port_census_link(p), setaddr(p, getaddr(ot)), setaddr(ot, p)
+#else
 #define addPrim(ot, p) setaddr(p, getaddr(ot)), setaddr(ot, p)
+#endif
 #define addPrims(ot, p0, p1) setaddr(p1, getaddr(ot)), setaddr(ot, p0)
 #define catPrim(p0, p1) setaddr(p0, p1)
 #define termPrim(p) setaddr(p, 0xffffffff)

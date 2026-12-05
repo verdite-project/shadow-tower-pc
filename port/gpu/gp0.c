@@ -11,7 +11,7 @@
 
 #include <port/savestate.h>
 
-unsigned short gpu_vram[GPU_VRAM_W * GPU_VRAM_H];
+/* VRAM itself is port/render/vram_store.c's (gpu_vram names it, gpu.h) */
 GpuDrawState gpu_ds;
 GpuStats gpu_stats;
 uint8_t gpu_current_op;
@@ -32,6 +32,7 @@ static void quirks_init(void) {
 void port_gpu_state(PortStateIo *io) {
     quirks_init(); /* (a state loaded before the game's first ResetGraph) */
     PORT_STATE(io, gpu_vram);
+    vram_store_touch_all(); /* (a load replaced it: the native renderer uploads it all again) */
     PORT_STATE(io, gpu_ds);
     PORT_STATE(io, display);
     PORT_STATE(io, gpu_current_op);
@@ -50,73 +51,19 @@ void gpu_reset(void) {
 /* ---- VRAM transfers --------------------------------------------------------------------------- */
 
 void gpu_load_image(int x, int y, int w, int h, const unsigned short *src) {
-    int row, col;
-
-    for (row = 0; row < h; row++) {
-        for (col = 0; col < w; col++) {
-            uint16_t *d = &VRAM(x + col, y + row);
-
-            if (!(gpu_ds.check_mask && (*d & 0x8000))) {
-                *d = (uint16_t)(src[row * w + col] | gpu_ds.set_mask);
-                gpu_pixel_op[d - gpu_vram] = 0xa0;
-            }
-        }
-    }
+    vram_store_load(x, y, w, h, src, gpu_ds.set_mask, gpu_ds.check_mask, gpu_pixel_op, 0xa0);
 }
 
 void gpu_store_image(int x, int y, int w, int h, unsigned short *dst) {
-    int row, col;
-
-    for (row = 0; row < h; row++) {
-        for (col = 0; col < w; col++) {
-            dst[row * w + col] = VRAM(x + col, y + row);
-        }
-    }
+    vram_store_read(x, y, w, h, dst);
 }
 
-/* one row at a time through a buffer, bottom up when the destination lies below the source:
- * an overlapping copy moves the rectangle whole (LIBGPU's MoveImage, as M0 had it) */
 void gpu_move_image(int x, int y, int w, int h, int to_x, int to_y) {
-    uint16_t line[GPU_VRAM_W];
-    int i, col;
-
-    if (w <= 0 || h <= 0) {
-        return;
-    }
-    if (w > GPU_VRAM_W) {
-        w = GPU_VRAM_W;
-    }
-    for (i = 0; i < h; i++) {
-        int row = to_y > y ? h - 1 - i : i;
-
-        for (col = 0; col < w; col++) {
-            line[col] = VRAM(x + col, y + row);
-        }
-        for (col = 0; col < w; col++) {
-            uint16_t *d = &VRAM(to_x + col, to_y + row);
-
-            if (!(gpu_ds.check_mask && (*d & 0x8000))) {
-                *d = (uint16_t)(line[col] | gpu_ds.set_mask);
-                gpu_pixel_op[d - gpu_vram] = 0x80;
-            }
-        }
-    }
+    vram_store_move(x, y, w, h, to_x, to_y, gpu_ds.set_mask, gpu_ds.check_mask, gpu_pixel_op, 0x80);
 }
 
 void gpu_fill(int x, int y, int w, int h, unsigned int rgb24) {
-    uint16_t c = (uint16_t)(((rgb24 >> 3) & 31) | ((rgb24 >> 11) & 31) << 5 | ((rgb24 >> 19) & 31) << 10);
-    int row, col;
-
-    x &= 0x3f0;
-    y &= 0x1ff;
-    w = ((w & 0x3ff) + 15) & ~15;
-    h &= 0x1ff;
-    for (row = 0; row < h; row++) {
-        for (col = 0; col < w; col++) {
-            VRAM(x + col, y + row) = c;
-            gpu_pixel_op[((y + row) & (GPU_VRAM_H - 1)) * GPU_VRAM_W + ((x + col) & (GPU_VRAM_W - 1))] = 0x02;
-        }
-    }
+    vram_store_fill(x, y, w, h, rgb24, gpu_pixel_op, 0x02);
 }
 
 unsigned int gpu_info(int index) {
@@ -389,6 +336,11 @@ void gpu_gp0(const unsigned int *words, int count) {
         } else if (op == 0x00 || op == 0x01 || (op >= 0x03 && op < 0x20) || (op >= 0xc0 && op < 0xe1) || op >= 0xe7) {
             /* no drawing: a NOP, the texture cache, VRAM->CPU (read with StoreImage) */
         }
+        if (op >= 0x20 && op < 0x80) {
+            /* drawn into the area: the native renderer's VRAM mirror sees it (vram_store.h) */
+            vram_store_touch(gpu_ds.area_x1, gpu_ds.area_y1, gpu_ds.area_x2 - gpu_ds.area_x1 + 1,
+                gpu_ds.area_y2 - gpu_ds.area_y1 + 1);
+        }
         if ((op >= 0x20 && op < 0x80) || op == 0x02) {
             gpu_stats.prims++;
             gpu_stats.census[op]++;
@@ -397,10 +349,44 @@ void gpu_gp0(const unsigned int *words, int count) {
     }
 }
 
+/* the draw census (comparison build, port/platform/draw_census.c): NULL unless it is on */
+void (*gpu_census_prim_hook)(const void *prim, int from_drawprim);
+void (*gpu_census_walk_hook)(void);
+/* port/render's comparison harness (--render-compare --draw-only): NULL draws everything */
+int (*gpu_prim_filter)(const void *prim, int from_drawprim);
+/* primitives the game gave the GPU (DrawPrim and OT walks, before the filter): a picture made with
+ * none is VRAM content shown as is (the loading screen), which the harness does not compare */
+unsigned long gpu_prims_given;
+
 void gpu_draw_prim(const void *prim) {
     const uint32_t *p = (const uint32_t *)prim;
 
+    if (gpu_census_prim_hook && (p[0] >> 24)) {
+        gpu_census_prim_hook(prim, 1);
+    }
+    gpu_prims_given += (p[0] >> 24) != 0;
+    if (gpu_prim_filter && (p[0] >> 24) && !gpu_prim_filter(prim, 1)) {
+        return;
+    }
+
     gpu_gp0(p + 1, (int)(p[0] >> 24));
+}
+
+/* a DrawPrim for the draw census alone: nothing is drawn (--renderer native) */
+void gpu_census_prim(const void *prim) {
+    const uint32_t *p = (const uint32_t *)prim;
+
+    if (gpu_census_prim_hook && (p[0] >> 24)) {
+        gpu_census_prim_hook(prim, 1);
+    }
+}
+
+static int census_only;
+
+void gpu_census_otag(const void *start) {
+    census_only = 1;
+    gpu_draw_otag(start);
+    census_only = 0;
 }
 
 void gpu_draw_otag(const void *start) {
@@ -410,12 +396,21 @@ void gpu_draw_otag(const void *start) {
 
     gpu_link_begin((const void *)&marker);
     gpu_stats.otags++;
+    if (gpu_census_walk_hook) {
+        gpu_census_walk_hook();
+    }
     while (p != NULL) {
         uint32_t tag = p[0];
         uint32_t link = tag & 0xffffff;
 
         if (tag >> 24) {
-            gpu_gp0(p + 1, (int)(tag >> 24));
+            if (gpu_census_prim_hook) {
+                gpu_census_prim_hook(p, 0);
+            }
+            gpu_prims_given += !census_only;
+            if (!census_only && (!gpu_prim_filter || gpu_prim_filter(p, 0))) {
+                gpu_gp0(p + 1, (int)(tag >> 24));
+            }
         }
         if (link == 0xffffff) {
             break;
