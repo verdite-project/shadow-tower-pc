@@ -70,6 +70,7 @@ software at its own resolution, scaled 4:3 to the window
 | `--quick-save-at VBLANK:SLOT\|FILE`, `--quick-load [VBLANK:]SLOT\|FILE` | a quick save or quick load once in play |
 | `--quick-image-only` | quick loads use the save image even when this build's exact state is beside it |
 | `--teleport [VBLANK:]AREA[:PLACE]` | warp to arrival point PLACE (from 1) of AREA once in play |
+| `--press VBLANK:KEY[,...]` | press a save state key (F2 F4 F5 F6 F7 F9 F10, `S-F6`) at that vblank (tests) |
 
 Controls (pad 1; a gamepad in SDL's standard layout works as the PS1 pad, left
 stick as the d-pad):

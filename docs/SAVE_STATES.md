@@ -17,6 +17,30 @@ apart) and for bug reports (a state reproduces the moment exactly):
 | F9 / Shift+F9 | pick the next / previous teleport target (the line on screen names it) |
 | F10 | teleport to it |
 
+### Where they work
+
+| Where | F5 save | F7 load | F2 quick save | F4 quick load | F10 teleport |
+| --- | --- | --- | --- | --- | --- |
+| in play | yes | yes | yes | yes | yes |
+| pause menu, its pages, the card screen | yes | yes | yes | yes | waits for play |
+| boot movies, title, opening text, ending (and their XA) | yes | yes | refused | yes | yes |
+| a card file open (the game reading or writing a save) | refused | refused | refused | refused | waits |
+| a scene, an area loading | yes | yes | waits | waits | waits |
+
+A load switches the program and the area overlay to the state's, wherever it is pressed: F7 on
+the AGETEC logo with an in-game state in the slot puts you straight into the game. A quick load
+or a teleport outside play (the front end, a menu) loads the exact state beside the quick save if
+this build made it; otherwise the machine resets to a snapshot of its boot taken at start, goes
+on into ST.EXE as a new game, and the save image (or the warp) is taken at the first frame in
+play. In the front end F9 picks a place once the game has run in this session; F10 with nothing
+picked starts the game. Refused cases say why on the screen:
+
+- a quick save in the front end: there is no save data before the game starts;
+- anything while a card file is open: the card image is yours, not the moment's (below), and the
+  open file is not in a state; it lasts a fraction of a second;
+- "waits": the request is taken when the game can (within two seconds for a key), else dropped
+  with a message.
+
 A line at the top left of the picture says what happened ("State saved: slot 1", or why not);
 the log gets the same line. The files are in the data folder: `ST_DATA_DIR` if set, else
 `%APPDATA%\shadowtower` on Windows, `$XDG_DATA_HOME/shadowtower` or `~/.local/share/shadowtower`
@@ -35,6 +59,7 @@ on Linux:
 | `--quick-load [VBLANK:]SLOT\|FILE` | a quick load, once in play |
 | `--quick-image-only` | quick loads use the save image even when the exact state would do |
 | `--teleport [VBLANK:]AREA[:PLACE]` | warp to arrival point PLACE (from 1, default 1) of AREA, once in play |
+| `--press VBLANK:KEY[,...]` | press a key (F2 F4 F5 F6 F7 F9 F10, `S-F6` with shift) at that vblank, through the keys' own path |
 
 All of them work headless (`--headless --no-audio`), which is how the tests and bug reports use
 them. A SLOT is 0..9; anything else is a file path.
@@ -137,10 +162,11 @@ blocking, the motion stopped (`game/st_quicksave.c`). The game goes on from ther
 the same build made the exact state beside it, that is loaded instead, so the creatures stand where
 they stood; after an update the image is loaded. `--quick-image-only` always loads the image.
 
-Quick saves and loads happen in play only: at the start of the area's frame hook, where the
-game's own doors and loads run. Not in a menu, not while an area loads, not in the front end;
-a quick save also only while the player's state is normal or hurt (`viewer.state`), a load or a
-teleport not during a scene. A key's request the game cannot take within two seconds is dropped with a message; the
+Quick saves and loads are taken in play at the start of the area's frame hook, where the
+game's own doors and loads run; a quick save asked for in a menu page or on the card screen (the
+frame hook idle) is taken at the end of the vblank (`st_quick_vblank`). Not while an area loads;
+a quick save in play also only while the player's state is normal or hurt (`viewer.state`), a load or a
+teleport not during a scene. Outside play see "Where they work". A key's request the game cannot take within two seconds is dropped with a message; the
 command line's wait.
 
 ## The teleport
@@ -159,8 +185,6 @@ positions instead, save and healing points first. Known limits:
 - area 4's fallback points are over drops: the player falls and dies;
 - a new character teleported deep into the game is killed quickly (areas 13, 20, 33, 37, 44..47
   within seconds);
-- areas 5, 9 and 14 crash on entry in `creature_choose_action` until the dormant creature fix
-  (branch `fix/area5-creature-script`) is merged; this is the game's bug, not the teleport's.
 
 ## Tests
 
@@ -172,10 +196,18 @@ With `ST_TEST_DISC` (docs/BUILDING.md, "Tests"):
   (`area0`, `area0_mid`), during and just after an area change (`area_loading`, `area_changed`), a
   creature attacking (`combat`), saved in area 4 and loaded in area 0 (`overlay_switch`), the boot
   movies with their XA (`movies`), the title music (`title`), the opening text (`optxt`), and in
-  the comparison build the menu open with the input replay (`menu`).
+  the comparison build the menu open with the input replay (`menu`) and the memory card screen
+  (`card`, `tools/state_tests/menu_card.txt`). An in-game state loaded elsewhere: in the boot
+  movie's first frames (`from_boot`), in the opening movie's XA (`from_movie`), in the title
+  (`from_title`), and in the comparison build in the pause menu (`from_menu`) and on the card
+  screen (`from_card`). (A state saved without an input replay ends the replay of the run that
+  loads it.)
 - `state_audio`: a state loaded in the title music at 10.8 s; `st_wav_check` finds no click.
+  `state_audio_movie`: the same for an in-game state loaded in the opening movie's XA (25 s).
+- `state_keys`: F5 in play, then F7 in the boot movie and F2 after it, by `--press`.
 - `quick_image` (`cmake/quick_round_trip.cmake`): a quick save in area 3, loaded from its image in
-  a new run, puts the player back in area 3 where it was.
+  a new run, puts the player back in area 3 where it was; asked for in the title, it goes
+  straight into the game.
 - `st_osd_test`: the on-screen line.
 
 The ten state-compare schedules, `s_end` and the front-end comparisons match as before
