@@ -14,6 +14,9 @@
  * - Targets: two offscreen render targets (the picture and the comparison's 1x picture), RGBA8
  *   colour plus a 24-bit depth renderbuffer; presentation scales target 0 into the window (or the
  *   headless framebuffer), letterboxed to the picture's shape, with the OSD overlay.
+ * - Lighting (docs/M2_LIGHTING.md): the look pass: the 3D at 10 bits a channel (look_begin), ambient
+ *   occlusion from its depth multiplied into the scene before the hands (look_scene), and one full-screen pass
+ *   (the darkness curve, vignette, grain, dither) into the picture before the 2D (look_resolve).
  * - M2g (docs/M2_FEATURES.md): widescreen (u_wide: Hor+ 3D, anchored 2D; `view` draws a pillarboxed
  *   record into its 4:3 box), one shared multisampled target for the 3D (ms_begin / ms_resolve, resolved
  *   before the 2D), the 3-point filter, sharp bilinear pictures, the supersampled picture box-filtered at
@@ -91,6 +94,14 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_RENDERBUFFER 0x8D41
 #define GL_DEPTH_COMPONENT24 0x81A6
 #define GL_MAX_SAMPLES 0x8D57
+#define GL_RGB10_A2 0x8059
+#define GL_UNSIGNED_INT_2_10_10_10_REV 0x8368
+#define GL_DEPTH_COMPONENT 0x1902
+#define GL_UNSIGNED_INT 0x1405
+#define GL_R8 0x8229
+#define GL_RED 0x1903
+#define GL_SRC_COLOR 0x0300
+#define GL_DST_COLOR 0x0306
 
 #define GL_FUNCTIONS(X)                                                                            \
     X(void, Viewport, (GLint x, GLint y, GLsizei w, GLsizei h))                                    \
@@ -183,11 +194,13 @@ static const char *scene_vs =
     "out vec4 v_color;\n"
     "out vec3 v_uvq;\n"
     "out float v_z;   /* camera z (R_SPACE_VIEW): the depth cue's input */\n"
+    "out vec3 v_pos;  /* lighting: the camera-space position (R_SPACE_VIEW): the radial depth cue */\n"
     "flat out uvec4 v_info;\n"
     "flat out uvec4 v_uvrect;\n"
     "void main() {\n"
     "    uint flags = a_info.z;\n"
     "    v_z = a_pos.z;\n"
+    "    v_pos = a_pos;\n"
     "    vec4 clip;\n"
     "    if ((flags & 1u) != 0u) {\n"
     "        /* the GTE's projection: sx = ofs + H * x / z, in homogeneous form (w = z) so the GPU\n"
@@ -230,6 +243,7 @@ static const char *scene_fs =
     "in vec4 v_color;\n"
     "in vec3 v_uvq;\n"
     "in float v_z;\n"
+    "in vec3 v_pos;\n"
     "flat in uvec4 v_info;\n"
     "flat in uvec4 v_uvrect;\n"
     "uniform usampler2D u_vram;\n"
@@ -241,6 +255,9 @@ static const char *scene_fs =
     "uniform float u_soft;  /* sharp bilinear's blend, in texels (0: one pixel; 1: bilinear) */\n"
     "uniform int u_pass;    /* 0 all, 1 texels without STP only, 2 STP texels only */\n"
     "uniform float u_target_h;\n"
+    "uniform int u_view;    /* lighting debug: 1 light and depth cue only, 2 textures only */\n"
+    "uniform int u_deband;  /* lighting: filters sharp and nearest blend dark low-contrast texel steps smoothly */\n"
+    "uniform int u_fog_radial; /* lighting: the depth cue from the distance to the eye, not camera z */\n"
     "out vec4 o_color;\n"
     "uint vram(int x, int y) { return texelFetch(u_vram, ivec2(x & 1023, y & 511), 0).r; }\n"
     "/* the raw 16-bit texel at integer texture coordinates (page-relative, wrapping at 256) */\n"
@@ -260,6 +277,36 @@ static const char *scene_fs =
     "    return vram(bx + t.x, by + t.y);\n"
     "}\n"
     "vec3 rgb15(uint c) { return vec3(float(c & 31u), float((c >> 5) & 31u), float((c >> 10) & 31u)) / 31.0; }\n"
+    "/* lighting (texture_deband): sharp or nearest texels with the shading taken apart from the detail. Each of\n"
+    " * the four taps around uv is split into its 3x3 neighbourhood's mean (the slow shading: a shadow painted\n"
+    " * into the texture) and its difference from it (the detail). The detail keeps the crisp weights ws, the\n"
+    " * shading takes bilinear's wl, so a painted gradient ramps smoothly across each texel instead of standing\n"
+    " * in 15-bit terraces, while every texel keeps its own contrast. 16 lookups; false (the plain filter) when a\n"
+    " * transparent texel is in the 4x4 */\n"
+    "bool deband(ivec2 i, vec2 f, vec2 fs, ivec2 lo, ivec2 hi, out vec3 rgb) {\n"
+    "    vec3 t[16];\n"
+    "    for (int y = 0; y < 4; y++) {\n"
+    "        for (int x = 0; x < 4; x++) {\n"
+    "            uint u = texel(clamp(i + ivec2(x - 1, y - 1), lo, hi));\n"
+    "            if (u == 0u) return false;\n"
+    "            t[y * 4 + x] = rgb15(u);\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 m[4];\n"
+    "    for (int k = 0; k < 4; k++) {\n"
+    "        int a = k & 1, b = k >> 1;\n"
+    "        vec3 s = vec3(0.0);\n"
+    "        for (int y = 0; y < 3; y++)\n"
+    "            for (int x = 0; x < 3; x++) s += t[(b + y) * 4 + a + x];\n"
+    "        m[k] = s / 9.0;\n"
+    "    }\n"
+    "    vec4 wl = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);\n"
+    "    vec4 ws = vec4((1.0 - fs.x) * (1.0 - fs.y), fs.x * (1.0 - fs.y), (1.0 - fs.x) * fs.y, fs.x * fs.y);\n"
+    "    rgb = vec3(0.0);\n"
+    "    for (int k = 0; k < 4; k++) rgb += ws[k] * (t[((k >> 1) + 1) * 4 + (k & 1) + 1] - m[k]) + wl[k] * m[k];\n"
+    "    rgb = clamp(rgb, 0.0, 1.0);\n"
+    "    return true;\n"
+    "}\n"
     "/* a filtered sample at uv (texel units): .rgb the colour, .a the share of opaque taps (texel 0 is\n"
     " * transparent: the caller discards under 0.5); c: the texel under uv (its STP bit, from a tap when it is\n"
     " * transparent). The taps stay inside the texel rectangle the primitive's corners span: a face never\n"
@@ -274,6 +321,12 @@ static const char *scene_fs =
     "        ivec2 t = ivec2(floor(uv + (u_ps1 != 0 ? 0.5 : 1.0 / 512.0)));\n"
     "        if (u_ps1 == 0) t = clamp(t, lo, hi);\n"
     "        c = texel(t);\n"
+    "        if (u_deband != 0 && u_ps1 == 0 && c != 0u) {\n"
+    "            /* lighting: the texel under uv for the detail, the shading ramped (deband) */\n"
+    "            vec2 q = uv - 0.5, g = q - floor(q);\n"
+    "            vec3 d;\n"
+    "            if (deband(ivec2(floor(q)), g, step(0.5, g), lo, hi, d)) return vec4(d, 1.0);\n"
+    "        }\n"
     "        return vec4(rgb15(c), c != 0u ? 1.0 : 0.0);\n"
     "    }\n"
     "    vec2 p = uv - 0.5;\n"
@@ -325,8 +378,17 @@ static const char *scene_fs =
     "         * pixel of its edge (the weights steepened by the pixels a texel covers), so magnified texels\n"
     "         * stay crisp without nearest's stair-steps; plain bilinear where a texel is a pixel or less. u_soft\n"
     "         * widens the blend to that share of a texel (0: one pixel, the crispest; 1: bilinear) */\n"
-    "        if (filt == 3) f = clamp((f - 0.5) / clamp(max(tpp, vec2(u_soft)), vec2(1.0 / 4096.0), vec2(1.0)) + 0.5, 0.0, 1.0);\n"
     "        uint t00 = texel(i0), t10 = texel(ivec2(i1.x, i0.y)), t01 = texel(ivec2(i0.x, i1.y)), t11 = texel(i1);\n"
+    "        if (filt == 3) {\n"
+    "            vec2 fs = clamp((f - 0.5) / clamp(max(tpp, vec2(u_soft)), vec2(1.0 / 4096.0), vec2(1.0)) + 0.5, 0.0, 1.0);\n"
+    "            vec3 d;\n"
+    "            /* lighting: the detail with the crisp weights, the shading ramped (deband) */\n"
+    "            if (u_deband != 0 && deband(i, f, fs, lo, hi, d)) {\n"
+    "                c = texel(clamp(ivec2(floor(uv)), lo, hi));\n"
+    "                return vec4(d, 1.0);\n"
+    "            }\n"
+    "            f = fs;\n"
+    "        }\n"
     "        vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);\n"
     "        vec4 a = vec4(t00 != 0u, t10 != 0u, t01 != 0u, t11 != 0u) * w;\n"
     "        sum = a.x + a.y + a.z + a.w;\n"
@@ -348,10 +410,12 @@ static const char *scene_fs =
     "    vec2 uv0 = v_uvq.xy / v_uvq.z;\n"
     "    vec2 ddx = dFdx(uv0), ddy = dFdy(uv0);\n"
     "    vec3 colour = v_color.rgb / v_uvq.z;\n"
-    "    if ((flags & 128u) != 0u && u_fog.z != 0.0) {\n"
+    "    if (u_view == 2 && (flags & 128u) != 0u) colour = vec3(128.0 / 255.0);\n"
+    "    if ((flags & 128u) != 0u && u_fog.z != 0.0 && u_view != 2) {\n"
     "        /* retail's depth cue per pixel (RFog): p = (z - near) / (far - near), not capped above;\n"
     "         * c + p * (far colour - c), clamped; then the near drawers' tint */\n"
-    "        float p = u_fog.y != u_fog.x ? max((v_z - u_fog.x) / (u_fog.y - u_fog.x), 0.0) : 0.0;\n"
+    "        float dz = u_fog_radial != 0 && (flags & 1u) != 0u ? length(v_pos) : v_z;\n"
+    "        float p = u_fog.y != u_fog.x ? max((dz - u_fog.x) / (u_fog.y - u_fog.x), 0.0) : 0.0;\n"
     "        vec3 c = clamp(colour * 255.0 + p * (u_fog_rgb - colour * 255.0), 0.0, 255.0);\n"
     "        if (u_fog.w == 1.0) { c.b = min(c.b, 85.0); c.r = c.b * 3.0; c.g = c.b * 2.0; }\n"
     "        else if (u_fog.w == 2.0) { c.r = min(c.r, 85.0); c.b = c.r * 3.0; c.g = c.r * 3.0; }\n"
@@ -396,6 +460,7 @@ static const char *scene_fs =
     "        rgb = s.rgb;\n"
     "        stp = (c & 0x8000u) != 0u;\n"
     "    }\n"
+    "    if (u_view == 1 && (flags & 128u) != 0u) rgb = vec3(0.5);\n"
     "    vec3 tex = rgb;\n"
     "    if (textured && !raw) rgb = min(tex * colour * (255.0 / 128.0), vec3(1.0));\n"
     "    if (u_pass == 1 && stp && semi) discard;\n"
@@ -498,6 +563,115 @@ static const char *vram_fs =
     "    }\n"
     "}\n";
 
+/* lighting (docs/M2_LIGHTING.md): ambient occlusion from the 3D's depth, camera space rebuilt from the GTE's
+ * projection. Twelve taps over a disc of u_ao.z GTE units around the pixel, turned by a 4x4 pattern (the apply
+ * pass's 4x4 blur removes it); a tap occludes by how far it rises over the pixel's plane, fading with distance */
+static const char *ao_fs =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_depth_tex;\n"
+    "uniform vec4 u_cam;  /* H, ofs_x, ofs_y, wide */\n"
+    "uniform vec4 u_geo;  /* the logical screen w, h; the target w, h */\n"
+    "uniform vec3 u_ao;   /* near, far, radius (GTE units) */\n"
+    "out vec4 o_color;\n"
+    "vec3 view_at(ivec2 p) {\n"
+    "    float d = texelFetch(u_depth_tex, p, 0).r;\n"
+    "    float n = u_ao.x, f = u_ao.y;\n"
+    "    float z = 2.0 * f * n / ((f + n) - (d * 2.0 - 1.0) * (f - n));\n"
+    "    vec2 ndc = (vec2(p) + 0.5) / u_geo.zw * 2.0 - 1.0;\n"
+    "    float sx = (ndc.x * u_cam.w + 1.0) * 0.5 * u_geo.x, sy = (1.0 - ndc.y) * 0.5 * u_geo.y;\n"
+    "    return vec3((sx - u_cam.y) * z / u_cam.x, (sy - u_cam.z) * z / u_cam.x, z);\n"
+    "}\n"
+    "const int bayer[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy), hi = ivec2(u_geo.zw) - 1;\n"
+    "    if (texelFetch(u_depth_tex, p, 0).r >= 1.0) { o_color = vec4(1.0); return; }\n"
+    "    vec3 P = view_at(p);\n"
+    "    vec3 l = view_at(max(p - ivec2(1, 0), ivec2(0))), r = view_at(min(p + ivec2(1, 0), hi));\n"
+    "    vec3 b = view_at(max(p - ivec2(0, 1), ivec2(0))), t = view_at(min(p + ivec2(0, 1), hi));\n"
+    "    vec3 dx = abs(r.z - P.z) < abs(P.z - l.z) ? r - P : P - l;\n"
+    "    vec3 dy = abs(t.z - P.z) < abs(P.z - b.z) ? t - P : P - b;\n"
+    "    vec3 N = normalize(cross(dx, dy));\n"
+    "    if (dot(N, P) > 0.0) N = -N;\n"
+    "    float R = u_ao.z;\n"
+    "    float rpx = R * u_cam.x / P.z * (u_geo.w / u_geo.y);\n"
+    "    if (rpx < 2.0) { o_color = vec4(1.0); return; }\n"
+    "    rpx = min(rpx, u_geo.w * 0.2);\n"
+    "    int k = bayer[(p.y & 3) * 4 + (p.x & 3)];\n"
+    "    float a0 = float(k) / 16.0 * 6.2831853, jit = fract(float(k) * 0.618034);\n"
+    "    float occ = 0.0;\n"
+    "    for (int i = 0; i < 12; i++) {\n"
+    "        float s = (float(i) + jit) / 12.0;\n"
+    "        float a = a0 + float(i) * 2.3999632;\n"
+    "        vec2 o = vec2(cos(a), sin(a)) * rpx * (0.1 + 0.9 * s);\n"
+    "        vec3 v = view_at(clamp(p + ivec2(floor(o + 0.5)), ivec2(0), hi)) - P;\n"
+    "        float vv = dot(v, v);\n"
+    "        float h = dot(v, N) * inversesqrt(vv + 1.0);\n"
+    "        occ += max(h - 0.1, 0.0) * max(0.0, 1.0 - vv / (R * R));\n"
+    "    }\n"
+    "    o_color = vec4(vec3(clamp(1.0 - occ / 12.0 * 3.0, 0.0, 1.0)), 1.0);\n"
+    "}\n";
+
+/* the occlusion blurred over 4x4 pixels of about the same depth, at the chosen strength, multiplied into the
+ * 3D target (blend DST_COLOR, ZERO) */
+static const char *ao_apply_fs =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_depth_tex;\n"
+    "uniform sampler2D u_ao_tex;\n"
+    "uniform vec4 u_ao;   /* near, far, strength, target h */\n"
+    "uniform ivec2 u_max; /* the last pixel of the target */\n"
+    "out vec4 o_color;\n"
+    "float lin(float d) { return 2.0 * u_ao.y * u_ao.x / ((u_ao.y + u_ao.x) - (d * 2.0 - 1.0) * (u_ao.y - u_ao.x)); }\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "    float d0 = texelFetch(u_depth_tex, p, 0).r;\n"
+    "    if (d0 >= 1.0) { o_color = vec4(1.0); return; }\n"
+    "    float z0 = lin(d0), sum = 0.0, wsum = 0.0;\n"
+    "    for (int j = -2; j < 2; j++) {\n"
+    "        for (int i = -2; i < 2; i++) {\n"
+    "            ivec2 q = clamp(p + ivec2(i, j), ivec2(0), u_max);\n"
+    "            float w = abs(lin(texelFetch(u_depth_tex, q, 0).r) - z0) < 0.05 * z0 ? 1.0 : 0.0;\n"
+    "            sum += texelFetch(u_ao_tex, q, 0).r * w;\n"
+    "            wsum += w;\n"
+    "        }\n"
+    "    }\n"
+    "    float ao = wsum > 0.0 ? sum / wsum : 1.0;\n"
+    "    o_color = vec4(vec3(mix(1.0, ao, u_ao.z)), 1.0);\n"
+    "}\n";
+
+/* the look pass: the resolved 10-bit 3D into the 8-bit picture: the darkness curve (a toe: c * ((1 - s) + s *
+ * c * 1.25 / (c + 0.25)); its slope at black stays 1 - s, so nothing is crushed, and mids and highlights move
+ * little), the vignette, monochrome grain, and a triangular dither of one 8-bit step (pure black kept) */
+static const char *look_fs =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_image;\n"
+    "uniform vec4 u_look; /* darkness, vignette, grain, dither (0..1) */\n"
+    "uniform vec4 u_vp;   /* the viewport: x, y, w, h */\n"
+    "uniform int u_seed;  /* the grain's frame */\n"
+    "uniform int u_show;  /* debug occlusion: the occlusion alone */\n"
+    "uniform sampler2D u_ao_tex;\n"
+    "out vec4 o_color;\n"
+    "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+    "uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "    vec3 c = texelFetch(u_image, p, 0).rgb;\n"
+    "    if (u_show != 0) { o_color = vec4(vec3(texelFetch(u_ao_tex, p, 0).r), 1.0); return; }\n"
+    "    if (u_look.x > 0.0) c *= (1.0 - u_look.x) + u_look.x * c * 1.25 / (c + 0.25);\n"
+    "    if (u_look.y > 0.0) {\n"
+    "        float a = u_vp.z / u_vp.w;\n"
+    "        vec2 d = ((gl_FragCoord.xy - u_vp.xy) / u_vp.zw - 0.5) * vec2(a, 1.0) / (0.5 * length(vec2(a, 1.0)));\n"
+    "        c *= 1.0 - u_look.y * 0.85 * smoothstep(0.25, 1.0, length(d));\n"
+    "    }\n"
+    "    if (u_look.z > 0.0) {\n"
+    "        uint h = hash(uint(p.x) * 1973u + uint(p.y) * 9277u + uint(u_seed) * 26699u);\n"
+    "        float n = float(h & 0xffffu) / 65535.0 + float(h >> 16) / 65535.0 - 1.0;\n"
+    "        c = c * (1.0 + n * 0.35 * u_look.z) + n * 0.012 * u_look.z;\n"
+    "    }\n"
+    "    if (u_look.w > 0.0 && max(c.r, max(c.g, c.b)) > 0.0)\n"
+    "        c += (ign(gl_FragCoord.xy) - ign(gl_FragCoord.xy + vec2(29.0, 71.0))) / 255.0;\n"
+    "    o_color = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+    "}\n";
+
 /* ---- state ------------------------------------------------------------------------------------- */
 
 typedef struct {
@@ -522,9 +696,30 @@ static struct {
     int on;               /* between ms_begin and ms_resolve */
     int broken;           /* allocation failed once: not tried again */
 } ms;
+/* lighting: the look pass's 10-bit 3D target (multisampled or not; shared like ms), its resolved colour and
+ * depth, and the occlusion */
+static struct {
+    GLuint fbo, color, depth;
+    GLuint rfbo, rtex;    /* the resolved colour (RGB10_A2) */
+    GLuint dfbo, dtex;    /* the resolved depth (a texture, for the occlusion) */
+    GLuint afbo, atex;    /* the occlusion (R8) */
+    int w, h, samples;
+    int on;
+    int broken;
+} lk;
+static GLuint ao_prog, ao_apply_prog, look_prog;
+static struct {
+    GLint rect, depth, cam, geo, ao;
+} ua;
+static struct {
+    GLint rect, depth, ao, ao_tex, max;
+} uap;
+static struct {
+    GLint rect, image, look, vp, seed, show, ao_tex;
+} ul;
 static GLint max_samples;
 static struct {
-    GLint screen, proj, depth, ps1, vram, filter, aniso, soft, pass, target_h, fog, fog_rgb, wide;
+    GLint screen, proj, depth, ps1, vram, filter, aniso, soft, pass, target_h, fog, fog_rgb, wide, view, deband, fog_radial;
 } us;
 static GLint uq_rect, uq_image, uq_flip, uq_box, uq_origin, uv_rect, uv_vram, uv_src, uv_mode, uv_scale;
 
@@ -598,6 +793,32 @@ static int gl_init(int es) {
     if (scene_prog == 0 || quad_prog == 0 || vram_prog == 0) {
         return -1;
     }
+    /* lighting: without these the look pass is off (the picture as before) */
+    ao_prog = link(header, quad_vs, ao_fs);
+    ao_apply_prog = link(header, quad_vs, ao_apply_fs);
+    look_prog = link(header, quad_vs, look_fs);
+    if (ao_prog == 0 || ao_apply_prog == 0 || look_prog == 0) {
+        fprintf(stderr, "[render] GL: the lighting passes did not build: dither, darkness, occlusion off\n");
+        lk.broken = 1;
+    } else {
+        ua.rect = glGetUniformLocation(ao_prog, "u_rect");
+        ua.depth = glGetUniformLocation(ao_prog, "u_depth_tex");
+        ua.cam = glGetUniformLocation(ao_prog, "u_cam");
+        ua.geo = glGetUniformLocation(ao_prog, "u_geo");
+        ua.ao = glGetUniformLocation(ao_prog, "u_ao");
+        uap.rect = glGetUniformLocation(ao_apply_prog, "u_rect");
+        uap.depth = glGetUniformLocation(ao_apply_prog, "u_depth_tex");
+        uap.ao_tex = glGetUniformLocation(ao_apply_prog, "u_ao_tex");
+        uap.ao = glGetUniformLocation(ao_apply_prog, "u_ao");
+        uap.max = glGetUniformLocation(ao_apply_prog, "u_max");
+        ul.rect = glGetUniformLocation(look_prog, "u_rect");
+        ul.image = glGetUniformLocation(look_prog, "u_image");
+        ul.look = glGetUniformLocation(look_prog, "u_look");
+        ul.vp = glGetUniformLocation(look_prog, "u_vp");
+        ul.seed = glGetUniformLocation(look_prog, "u_seed");
+        ul.show = glGetUniformLocation(look_prog, "u_show");
+        ul.ao_tex = glGetUniformLocation(look_prog, "u_ao_tex");
+    }
     us.screen = glGetUniformLocation(scene_prog, "u_screen");
     us.proj = glGetUniformLocation(scene_prog, "u_proj");
     us.depth = glGetUniformLocation(scene_prog, "u_depth");
@@ -611,6 +832,9 @@ static int gl_init(int es) {
     us.fog = glGetUniformLocation(scene_prog, "u_fog");
     us.fog_rgb = glGetUniformLocation(scene_prog, "u_fog_rgb");
     us.wide = glGetUniformLocation(scene_prog, "u_wide");
+    us.view = glGetUniformLocation(scene_prog, "u_view");
+    us.deband = glGetUniformLocation(scene_prog, "u_deband");
+    us.fog_radial = glGetUniformLocation(scene_prog, "u_fog_radial");
     uq_rect = glGetUniformLocation(quad_prog, "u_rect");
     uq_image = glGetUniformLocation(quad_prog, "u_image");
     uq_flip = glGetUniformLocation(quad_prog, "u_flip");
@@ -851,6 +1075,174 @@ static void gl_ms_resolve(void) {
     apply_view();
 }
 
+/* ---- lighting: the look pass (docs/M2_LIGHTING.md) ----------------------------------------------- */
+
+static void tex_storage(GLuint tex, GLint internal, int w, int h, GLenum format, GLenum type) {
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal, w, h, 0, format, type, NULL);
+    tex_params(GL_NEAREST);
+}
+
+static int fbo_with(GLuint *fbo, GLenum attachment, GLuint tex) {
+    if (*fbo == 0) {
+        glGenFramebuffers(1, fbo);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, tex, 0);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE ? 0 : -1;
+}
+
+/* one full-target quad with the bound program (u_rect at `rect`) */
+static void look_quad(GLint rect) {
+    glUniform4f(rect, -1.0f, 1.0f, 1.0f, -1.0f);
+    glBindVertexArray(empty_vao);
+    glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
+    glBindVertexArray(0);
+}
+
+static int gl_look_begin(int samples, const float clear_rgb[3]) {
+    const Target *t;
+
+    if (!ready || bound < 0 || lk.broken) {
+        return -1;
+    }
+    t = &targets[bound];
+    samples = samples < 2 || max_samples < 2 ? 0 : samples > max_samples ? max_samples : samples;
+    if (lk.fbo == 0 || lk.w < t->w || lk.h < t->h || lk.samples != samples) {
+        int w = lk.w > t->w ? lk.w : t->w, h = lk.h > t->h ? lk.h : t->h, bad = 0;
+
+        if (lk.fbo == 0) {
+            glGenFramebuffers(1, &lk.fbo);
+            glGenRenderbuffers(1, &lk.color);
+            glGenRenderbuffers(1, &lk.depth);
+            glGenTextures(1, &lk.rtex);
+            glGenTextures(1, &lk.dtex);
+            glGenTextures(1, &lk.atex);
+        }
+        glBindRenderbuffer(GL_RENDERBUFFER, lk.color);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGB10_A2, w, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, lk.depth);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, lk.fbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, lk.color);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, lk.depth);
+        bad |= glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE;
+        tex_storage(lk.rtex, GL_RGB10_A2, w, h, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV);
+        tex_storage(lk.dtex, GL_DEPTH_COMPONENT24, w, h, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT);
+        tex_storage(lk.atex, GL_R8, w, h, GL_RED, GL_UNSIGNED_BYTE);
+        bad |= fbo_with(&lk.rfbo, GL_COLOR_ATTACHMENT0, lk.rtex) != 0;
+        bad |= fbo_with(&lk.dfbo, GL_DEPTH_ATTACHMENT, lk.dtex) != 0;
+        bad |= fbo_with(&lk.afbo, GL_COLOR_ATTACHMENT0, lk.atex) != 0;
+        if (bad) {
+            fprintf(stderr, "[render] GL: the lighting target %dx%d (%d samples) incomplete: dither, darkness, "
+                            "occlusion off\n", w, h, samples);
+            lk.broken = 1;
+            glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+            apply_view();
+            return -1;
+        }
+        lk.w = w;
+        lk.h = h;
+        lk.samples = samples;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, lk.fbo);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, t->w, t->h);
+    glDepthMask(1);
+    glClearDepthf(1.0f);
+    if (clear_rgb != NULL) {
+        glClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else {
+        /* the picture so far (its base), as ms_begin */
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glBindTexture(GL_TEXTURE_2D, t->color);
+        tex_params(GL_NEAREST);
+        quad(t->color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
+    }
+    lk.on = 1;
+    apply_view();
+    return 0;
+}
+
+static void gl_look_scene(const RUniforms *u) {
+    const Target *t;
+
+    if (!ready || bound < 0 || !lk.on || u->look.ssao <= 0.0f) {
+        return;
+    }
+    t = &targets[bound];
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    /* the scene's depth, resolved (one sample) into a texture */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, lk.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, lk.dfbo);
+    glBlitFramebuffer(0, 0, t->w, t->h, 0, 0, t->w, t->h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    /* the occlusion */
+    glBindFramebuffer(GL_FRAMEBUFFER, lk.afbo);
+    glViewport(0, 0, t->w, t->h);
+    glUseProgram(ao_prog);
+    glActiveTexture(GL_TEXTURE0 + 2);
+    glBindTexture(GL_TEXTURE_2D, lk.dtex);
+    glUniform1i(ua.depth, 2);
+    glUniform4f(ua.cam, u->proj.h, u->proj.ofs_x, u->proj.ofs_y, u->wide > 1.0f ? u->wide : 1.0f);
+    glUniform4f(ua.geo, u->screen_w, u->screen_h, (float)t->w, (float)t->h);
+    glUniform3f(ua.ao, u->near_z, u->far_z, 1000.0f);
+    look_quad(ua.rect);
+    /* blurred and multiplied into the scene */
+    glBindFramebuffer(GL_FRAMEBUFFER, lk.fbo);
+    apply_view();
+    glUseProgram(ao_apply_prog);
+    glActiveTexture(GL_TEXTURE0 + 3);
+    glBindTexture(GL_TEXTURE_2D, lk.atex);
+    glUniform1i(uap.depth, 2);
+    glUniform1i(uap.ao_tex, 3);
+    glUniform4f(uap.ao, u->near_z, u->far_z, u->look.ssao, (float)t->h);
+    glUniform2i(uap.max, t->w - 1, t->h - 1);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    look_quad(uap.rect);
+    glDisable(GL_BLEND);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+static void gl_look_resolve(const RUniforms *u) {
+    const Target *t;
+    GLint vp[4];
+
+    if (!ready || bound < 0 || !lk.on) {
+        return;
+    }
+    t = &targets[bound];
+    lk.on = 0;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, lk.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, lk.rfbo);
+    glBlitFramebuffer(0, 0, t->w, t->h, 0, 0, t->w, t->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    apply_view();
+    glGetIntegerv(0x0BA2 /* GL_VIEWPORT */, vp);
+    glUseProgram(look_prog);
+    glActiveTexture(GL_TEXTURE0 + 2);
+    glBindTexture(GL_TEXTURE_2D, lk.rtex);
+    glUniform1i(ul.image, 2);
+    glUniform4f(ul.look, u->look.darkness, u->look.vignette, u->look.grain, u->look.dither ? 1.0f : 0.0f);
+    glUniform4f(ul.vp, (float)vp[0], (float)vp[1], (float)vp[2], (float)vp[3]);
+    glUniform1i(ul.seed, (GLint)(u->look.seed & 0x7fffffffu));
+    glActiveTexture(GL_TEXTURE0 + 3);
+    glBindTexture(GL_TEXTURE_2D, lk.atex);
+    glUniform1i(ul.ao_tex, 3);
+    glUniform1i(ul.show, u->view == 3 && u->look.ssao > 0.0f);
+    look_quad(ul.rect);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 static void set_blend(int blend) {
     switch (blend) {
     case RB_BLEND_OFF:
@@ -892,6 +1284,9 @@ static void gl_draw(const RGpuVertex *v, int nverts, const RBatch *batches, int 
     glUniform4f(us.fog, u->fog.near_z, u->fog.far_z, u->fog.on ? 1.0f : 0.0f, (float)u->fog.tint);
     glUniform3f(us.fog_rgb, u->fog.rgb[0], u->fog.rgb[1], u->fog.rgb[2]);
     glUniform1f(us.wide, u->wide > 1.0f ? u->wide : 1.0f);
+    glUniform1i(us.view, u->ps1_look ? 0 : u->view);
+    glUniform1i(us.deband, u->ps1_look ? 0 : u->deband);
+    glUniform1i(us.fog_radial, u->ps1_look ? 0 : u->fog_radial);
     glUniform1i(us.vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);
@@ -1111,6 +1506,9 @@ const RenderBackend render_backend_gl = {
     gl_view,
     gl_ms_begin,
     gl_ms_resolve,
+    gl_look_begin,
+    gl_look_scene,
+    gl_look_resolve,
     gl_draw,
     gl_vram_view,
     gl_read_rgba,

@@ -142,7 +142,8 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
 | `filter_2d` | `--render-filter-2d` | nearest, bilinear | nearest |
 | `filter_picture` | `--render-filter-picture` | nearest, bilinear, sharp | bilinear |
 | `draw_distance` | `--draw-distance` | 1 .. 16 | 1 (retail's fog and range) |
-| `debug` | `--render-debug` | none, vram | none |
+| `smooth_shading`, `texture_deband`, `dither`, `ssao`, `darkness`, `fog_shape`, `vignette`, `film_grain` | `--smooth-shading` ... | see [M2_LIGHTING.md](M2_LIGHTING.md) | 1, 1, 1, 0, 0, planar, 0, 0 |
+| `debug` | `--render-debug` | none, vram, lighting, albedo, occlusion ([M2_LIGHTING.md](M2_LIGHTING.md)) | none |
 | `volume` | (the F1 menu) | 0..100 | 100 |
 | `menu_pause`, `show_fps`, `ui_scale` | (the F1 menu) | 0/1, 0/1, 50..300 | 1, 0, 100 |
 
