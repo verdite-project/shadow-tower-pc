@@ -119,6 +119,7 @@ local function capture()
             end
             if kind == 5 then
               local k = m8[ent + 5]
+              if k == 255 then x = 0 end
               kind = (k == 31 or k == 236) and 2 or 0
             elseif kind == 6 then
               local k = m8[ent + 5]
@@ -207,6 +208,8 @@ end)
 -- matched to its return by its stack frame (sp at the return = sp at entry - 40).
 local vsync_calls = {}
 local stage_count = 0 -- main-loop stages entered since the main thread's last VSync (below)
+local last_stage -- the last of them (early_reads, below)
+local function stage_reset() last_stage = nil end
 tbp(0x80077104, 'vsync_in', function()
   local r = regs()
   local mode = bit.tobit(u32(r.a0))
@@ -220,7 +223,7 @@ tbp(0x80077274, 'vsync_out', function()
   if c then
     vsync_calls[sp] = nil
     T(c.irq and 'v' or 'V', c.mode, string.format('%08x', c.ra))
-    if not c.irq then stage_count = 0 end
+    if not c.irq then stage_count = 0; stage_reset() end
   end
 end)
 -- the main thread waits in VSync (an interrupt then does not land in the game's code)
@@ -317,15 +320,29 @@ local idx = 1
 -- VSync (about once a frame: the frame's logic and drawing take more than a vblank) is recorded as
 -- I <clock> <stages>: how many of the main loop's stages (watch_spec.STAGES) the main thread had
 -- entered since its last VSync. The port delivers that vblank on entering the next stage.
+--
+-- Stage granularity is too coarse where a stage reads the vsync count before its first callee
+-- returns: world_draw_objects reads it (`now`, its sound sources' timers) at 0x8002476c, after two
+-- calls. An interrupt that came in such a stage before the read (a breakpoint on the read tells)
+-- is recorded as coming before the stage, so the port delivers it on entering it.
+local early_reads = { world_draw_objects = 0x8002476c }
+local read_done = false
+for _, addr in pairs(early_reads) do
+  tbp(addr, 'vsync_read', function() if not interrupt_stack() then read_done = true end end)
+end
 local handler_calls, handler_seen = 0, false
 tbp(0x800153b4, 'vsync_handler', function()
   handler_calls = handler_calls + 1
   handler_seen = true
-  if handler_calls == 1 and not main_waiting() then T('I', stage_count) end
+  if handler_calls == 1 and not main_waiting() then
+    local n = stage_count
+    if last_stage and early_reads[last_stage] and not read_done then n = n - 1 end
+    T('I', n)
+  end
 end)
 for _, st in ipairs(W.stages) do
   tbp(st[2], st[1], function()
-    if not interrupt_stack() then stage_count = stage_count + 1 end
+    if not interrupt_stack() then stage_count = stage_count + 1; last_stage = st[1]; read_done = false end
   end)
 end
 local function vblank_handled()

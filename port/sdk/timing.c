@@ -279,12 +279,21 @@ static void stage_entered(int stage) {
     }
 }
 
+void area_run_frame_hook(void);
+extern unsigned int port_frame_hook_calls;
+
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, void *site) {
     (void)site;
     int stage;
 
     if (active && !in_callback && !delivering && (stage = is_stage(fn)) != 0) {
         stage_entered(stage);
+    }
+    /* a main-loop frame: PCSX-Redux captures at this function's first instruction, after an
+     * interrupt the trace places before this stage (stage_entered, above) */
+    if (fn == (void *)area_run_frame_hook && !in_callback) {
+        port_frame_hook_calls++;
+        port_state_capture();
     }
 }
 

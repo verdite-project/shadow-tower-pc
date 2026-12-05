@@ -14,7 +14,10 @@ game's logic (see README.md, "Timing"):
 - tick: a vsync tick (cd_state.vsync_count): compared relative to frame 0's vsync_count, unless
         it is 0 or -1 (unset);
 - sound_tick: an object's kind_data word, a tick only while the object is a sound source (kind 31
-        or OBJECT_KIND_SOUND 236, the byte at +5): then as tick, else raw.
+        or OBJECT_KIND_SOUND 236, the byte at +5): then as tick, else raw. In a freed slot
+        (OBJECT_KIND_NONE 255) it is left out (0): the slot keeps whatever its last kind left, a
+        tick for a sound source, which cannot be told apart (s_area frees map 0's objects when the
+        lift starts, and the load time makes their ticks differ).
 - sound_voice: an object's kind_data halfword, the SPU voice LIBSND gave its sound while the object
         is a sound source: then left out (0; the M0 port is silent and has no voices, and the game
         only hands the voice back to LIBSND), else raw.

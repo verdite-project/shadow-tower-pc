@@ -28,10 +28,13 @@ unsigned int port_frame_hook_calls;
 static AreaHook frame_hook;
 static AreaHooks overlay_hooks;
 
-/* the current overlay's frame handler, counted: one call per main-loop frame */
+/* the current overlay's frame handler, counted: one call per main-loop frame. The comparison
+ * build counts (and captures) at area_run_frame_hook's entry instead (port/sdk/timing.c), as
+ * PCSX-Redux does: while an area loads, area_state.hooks can be another table (area_hook_none). */
 static void counted_frame_hook(void) {
+#ifndef PORT_STATE_COMPARE
     port_frame_hook_calls++;
-    port_state_capture();
+#endif
     frame_hook();
 }
 

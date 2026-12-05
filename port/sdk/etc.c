@@ -13,8 +13,11 @@
 
 void port_vblank(void) {
     port_vblank_count++;
-    port_events_vblank();
-    port_pad_vblank();
+    /* a vblank whose interrupt the PS1 did not service (the timing trace's H 0) polled no
+     * controller either: the next handler run reads the older buttons */
+    if (port_events_vblank() > 0) {
+        port_pad_vblank();
+    }
     port_cd_vblank();
     if (port_options.frames > 0 && port_frame_hook_calls >= (unsigned int)port_options.frames) {
         port_log("[port] reached %u main-loop frames\n", port_frame_hook_calls);

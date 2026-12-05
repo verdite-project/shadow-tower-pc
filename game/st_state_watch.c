@@ -44,6 +44,7 @@ enum { KIND_RAW, KIND_REL, KIND_TICK, KIND_RAND, KIND_PLAY_TIME, KIND_SOUND_TICK
 KF_LAYOUT(AreaObjectKindAt5, offsetof(AreaObject, kind) == 5);
 #define OBJECT_KIND_SOUND_RECT 31
 #define OBJECT_KIND_SOUND_SOURCE 236
+#define OBJECT_KIND_NONE 255 /* a freed slot keeps whatever its last kind left there (a tick or not) */
 
 static u32 values[WATCH_VALUE_COUNT];
 static u32 bases[WATCH_VALUE_COUNT];
@@ -122,6 +123,10 @@ void port_state_capture(void) {
                         if (ent[5] == OBJECT_KIND_SOUND_RECT || ent[5] == OBJECT_KIND_SOUND_SOURCE) {
                             x = 0;
                         }
+                        kind = KIND_RAW;
+                    }
+                    if (kind == KIND_SOUND_TICK && ent[5] == OBJECT_KIND_NONE) {
+                        x = 0;
                         kind = KIND_RAW;
                     }
                     if (kind == KIND_SOUND_TICK) {
