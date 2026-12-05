@@ -14,10 +14,9 @@
 
 #include <port/host.h>
 #include <port/platform.h>
-#include <port/quicksave.h>
-#include <port/savestate.h>
 
 #include "../gpu/gpu.h"
+#include "keys.h"
 #include "present_gl.h"
 
 /* The PS1's NTSC vblank: 263 lines of 3,413 clocks at 53.693175 MHz, 59.826 Hz. It is the simulated
@@ -193,35 +192,17 @@ static void gamepad_removed(SDL_JoystickID id) {
     }
 }
 
-/* the save states' and quick saves' keys (docs/SAVE_STATES.md) */
+/* the save states' and quick saves' keys (port/platform/keys.c, docs/SAVE_STATES.md) */
 static void state_key(SDL_Scancode key, int shift) {
-    int slot = port_state_slot();
-
     switch (key) {
-    case SDL_SCANCODE_F5:
-        port_state_request_save(slot);
-        break;
-    case SDL_SCANCODE_F7:
-        port_state_request_load(slot);
-        break;
-    case SDL_SCANCODE_F6:
-        port_state_set_slot((slot + (shift ? PORT_STATE_SLOTS - 1 : 1)) % PORT_STATE_SLOTS);
-        port_state_notify("Slot %d", port_state_slot());
-        break;
-    case SDL_SCANCODE_F2:
-        port_quick_request_save(slot);
-        break;
-    case SDL_SCANCODE_F4:
-        port_quick_request_load(slot);
-        break;
-    case SDL_SCANCODE_F9:
-        port_teleport_cycle(shift ? -1 : 1);
-        break;
-    case SDL_SCANCODE_F10:
-        port_teleport_go();
-        break;
-    default:
-        break;
+    case SDL_SCANCODE_F2: port_key(PORT_KEY_F2, shift); break;
+    case SDL_SCANCODE_F4: port_key(PORT_KEY_F4, shift); break;
+    case SDL_SCANCODE_F5: port_key(PORT_KEY_F5, shift); break;
+    case SDL_SCANCODE_F6: port_key(PORT_KEY_F6, shift); break;
+    case SDL_SCANCODE_F7: port_key(PORT_KEY_F7, shift); break;
+    case SDL_SCANCODE_F9: port_key(PORT_KEY_F9, shift); break;
+    case SDL_SCANCODE_F10: port_key(PORT_KEY_F10, shift); break;
+    default: break;
     }
 }
 

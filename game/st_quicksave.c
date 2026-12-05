@@ -38,6 +38,7 @@
 #include <game/world/vis.h>
 #include <game/world/world_ids.h>
 #include <port/host.h>
+#include <port/overlays.h>
 #include <port/quicksave.h>
 #include <port/replay.h>
 
@@ -135,6 +136,30 @@ static void quick_load_image(void) {
     pad_clear_input();
     lighting.paused = 2;
     viewer.state = VIEWER_STATE_NORMAL;
+}
+
+/* At the end of each vblank (port/sdk/etc.c): a quick save asked for while ST.EXE runs a loop of
+ * its own (a menu page, the card screen), whose frame hook st_quick_frame never sees, is taken
+ * here; the world stands still meanwhile. In play the frame hook takes it. */
+void st_quick_vblank(void) {
+    const char *why = NULL;
+
+    if (port_quick_wanted() != PORT_QUICK_SAVE || port_program_current != 3 ||
+        port_vblank_count - port_frame_hook_vblank <= 8) {
+        return;
+    }
+    if (area_state.loading != 0) {
+        why = "an area is loading";
+    } else if (viewer.state == VIEWER_STATE_SCRIPTED) {
+        why = "not during a scene";
+    }
+    if (why != NULL) {
+        port_quick_refuse(why);
+        return;
+    }
+    port_quick_vblank_end = 1;
+    quick_save();
+    port_quick_vblank_end = 0;
 }
 
 int st_quick_frame(void) {

@@ -56,6 +56,7 @@
 #include "../gte/libgte.h"
 #include "data_dir.h"
 #include "fiber.h"
+#include "keys.h"
 #include "quicksave.h"
 #include "state_file.h"
 
@@ -476,8 +477,8 @@ static int save(int slot, const char *file) {
     }
     why = busy();
     if (why != NULL) {
-        port_log("[state] waiting to save to %s: %s\n", name, why);
-        return 0;
+        port_state_notify("Cannot save now: %s (a save or load on the card is under way)", why);
+        return 1;
     }
     finish_write(1);
     memset(&b, 0, sizeof(b));
@@ -523,6 +524,11 @@ static int load(int slot, const char *file) {
     describe(name, sizeof(name), slot, file);
     if (why != NULL) {
         port_state_notify("Cannot load: %s", why);
+        return 0;
+    }
+    why = busy();
+    if (why != NULL) {
+        port_state_notify("Cannot load now: %s (a save or load on the card is under way)", why);
         return 0;
     }
     finish_write(1); /* (it may be this very file) */
@@ -591,6 +597,7 @@ static void service(void) {
 static void host_vblank(void) {
     audio_device_vblank();
     platform_vblank();
+    port_keys_vblank(); /* --press (port/platform/keys.c) */
     port_quick_vblank(); /* quick saves: move a request on (port/platform/quicksave.c) */
     service();
 }
@@ -610,9 +617,39 @@ void port_state_safe_point(void) {
 
 static void (*game_entry)(void);
 
+/* The machine as it boots (the game's fiber not yet started, every image as built), kept in memory:
+ * a quick load or a teleport asked for outside play (the front end, a menu, an area load) puts it
+ * back and starts ST.EXE at once, and the request is then taken at the first frame in play. */
+static StateBuffer boot;
+
+int port_state_boot_into_game(void) {
+    const char *why = unavailable();
+
+    if (why == NULL) {
+        why = busy();
+    }
+    if (why != NULL || boot.data == NULL) {
+        port_state_notify("Cannot start the game: %s", why != NULL ? why : "no boot state");
+        return 0;
+    }
+    finish_write(1);
+    boot.io.loading = 1;
+    boot.at = 0;
+    sync_all(&boot);
+    port_options.start_program = "st"; /* port_programs_run: straight to ST.EXE, as after OPTXT */
+    port_options.skip_frontend = 0;
+    port_log("[state] the machine reset to its boot state: on to ST.EXE\n");
+    return 1;
+}
+
 _Noreturn void port_state_run_game(void (*entry)(void)) {
     game_entry = entry;
     port_fiber_create(entry);
+    if (unavailable() == NULL) {
+        memset(&boot, 0, sizeof(boot));
+        boot.io.bytes = buffer_bytes;
+        sync_all(&boot);
+    }
     if (load_pending && !load_at_vblank) {
         load_pending = 0;
         if (!load(load_slot, load_path)) {
@@ -685,7 +722,7 @@ int port_state_parse_option(int argc, char **argv, int *i) {
         unsigned long vblank = strtoul(text, &end, 10);
 
         /* [VBLANK:]SLOT|FILE (a drive letter is not a vblank: C:\...) */
-        if (end != text && *end == ':' && end - text > 1) {
+        if (text[0] >= '0' && text[0] <= '9' && *end == ':') {
             load_at_vblank = 1;
             load_vblank = (unsigned int)vblank;
             text = end + 1;

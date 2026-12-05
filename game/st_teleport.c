@@ -47,8 +47,9 @@ static PortTeleportPlace places[AREAS][MAX_PLACES];
 static int place_count[AREAS];
 static int scanned;
 
+/* the places are read once from ST.EXE's archive table, then known everywhere (the front end too) */
 int st_teleport_ready(void) {
-    return port_program_current == 3 && cd_state.archives[ARCHIVE_FDAT].sectors != NULL;
+    return scanned || (port_program_current == 3 && cd_state.archives[ARCHIVE_FDAT].sectors != NULL);
 }
 
 static unsigned int le32(const u8 *p) {

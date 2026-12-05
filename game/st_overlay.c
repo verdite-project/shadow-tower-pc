@@ -26,6 +26,7 @@
 #include <port/savestate.h>
 
 unsigned int port_frame_hook_calls;
+unsigned int port_frame_hook_vblank;
 static AreaHook frame_hook;
 static AreaHooks overlay_hooks;
 int port_overlay_area = -1; /* the area whose overlay is installed (-1: none yet) */
@@ -40,6 +41,7 @@ static void counted_frame_hook(void) {
 #ifndef PORT_STATE_COMPARE
     port_frame_hook_calls++;
 #endif
+    port_frame_hook_vblank = port_vblank_count;
     /* a quick save, quick load or teleport asked for (game/st_quicksave.c): the frame's point in
      * play where the game's own doors and loads run; after an area change the hook of the area
      * left is not called */
@@ -83,6 +85,7 @@ void port_overlay_copied(void *dest, unsigned int bytes) {
  * the program running */
 void port_overlay_state(PortStateIo *io) {
     PORT_STATE(io, port_frame_hook_calls);
+    PORT_STATE(io, port_frame_hook_vblank);
     PORT_STATE(io, frame_hook);
     PORT_STATE(io, overlay_hooks);
     PORT_STATE(io, port_overlay_area);

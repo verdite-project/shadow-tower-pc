@@ -426,6 +426,7 @@ add_library(st_platform STATIC
     port/platform/lz4_block.c
     port/platform/memory.c
     port/platform/osd.c
+    port/platform/keys.c
     port/platform/quicksave.c
     port/platform/savestate.c
     port/platform/state_file.c
@@ -543,7 +544,8 @@ if(ST_TEST_DISC)
     function(st_state_test name save_at check_at args)
         set(extra "")
         if(ARGC GREATER 4)
-            list(APPEND extra "-DLOAD_ARGS=${ARGV5}")
+            string(REPLACE ";" "\;" load_args "${ARGV5}") # (kept one argument in the list `extra`)
+            list(APPEND extra "-DLOAD_ARGS=${load_args}")
             if(NOT ARGV4 STREQUAL "start")
                 list(APPEND extra -DLOAD_AT=${ARGV4})
             endif()
@@ -568,6 +570,11 @@ if(ST_TEST_DISC)
     st_state_test(movies 400 900 "--start;str")
     st_state_test(title 300 800 "--start;title")
     st_state_test(optxt 300 900 "--start;optxt")
+    # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
+    # the boot movie's first frames, in the opening movie with its XA, in the title
+    st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
+    st_state_test(from_movie 1000 2000 "--skip-frontend" 1500 "")
+    st_state_test(from_title 1000 2000 "--skip-frontend" 300 "--start;title")
     # no click where a state loads in the title music (the output cross-fades from its last sample)
     add_test(NAME state_audio_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
         --max-vblanks 402 --save-state-at 400:${state_dir}/title400.ststate)
@@ -580,6 +587,26 @@ if(ST_TEST_DISC)
     set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
         PASS_REGULAR_EXPRESSION "State loaded")
     set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)
+    # nor where an in-game state loads in the opening movie's XA (25 s in), the game's sound after it
+    add_test(NAME state_audio_movie_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --max-vblanks 1002 --save-state-at 1000:${state_dir}/game1000.ststate)
+    add_test(NAME state_audio_movie_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --max-vblanks 1900 --load-state 1500:${state_dir}/game1000.ststate --dump-audio ${state_dir}/movie_load.wav)
+    add_test(NAME state_audio_movie COMMAND st_wav_check ${state_dir}/movie_load.wav 21 31 1000 20000)
+    set_tests_properties(state_audio_movie_save PROPERTIES FIXTURES_SETUP state_audio_movie_1
+        PASS_REGULAR_EXPRESSION "wrote [^ ]*game1000")
+    set_tests_properties(state_audio_movie_run PROPERTIES FIXTURES_REQUIRED state_audio_movie_1
+        FIXTURES_SETUP state_audio_movie_2 PASS_REGULAR_EXPRESSION "State loaded")
+    set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_movie_2)
+    # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
+    add_test(NAME state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --max-vblanks 1002 --press 1000:F5)
+    add_test(NAME state_keys_load COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --max-vblanks 1100 --press 5:F7,1050:F2)
+    set_tests_properties(state_keys_save PROPERTIES FIXTURES_SETUP state_keys
+        ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "wrote [^ ]*slot1")
+    set_tests_properties(state_keys_load PROPERTIES FIXTURES_REQUIRED state_keys
+        ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "State loaded: slot 1.*Quick saved: slot 1")
     # quick saves: the save image loaded (not the exact state beside it) puts back the area and place
     add_test(NAME quick_image
         COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
@@ -589,5 +616,12 @@ if(ST_TEST_DISC)
         # (SELECT), then moved in after the state was saved
         st_state_test(menu 1000 1500
             "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+        # an in-game state loaded in the pause menu and on the memory card screen (LOAD DATA, no card);
+        # a state saved and loaded on the card screen
+        set(card_input "--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_card.txt;--input-sync;1528")
+        st_state_test(from_menu 2000 2500 "--start;st" 1400
+            "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+        st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
+        st_state_test(card 1700 2200 "--start;st;${card_input}")
     endif()
 endif()

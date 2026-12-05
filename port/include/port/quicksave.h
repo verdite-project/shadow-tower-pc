@@ -64,6 +64,8 @@ void port_quick_fail(const char *why);
 /* writes the image and its info as the requested slot or file (and asks for the exact state
  * beside it); 1 when written */
 int port_quick_write(const void *image, int size, const PortQuickInfo *info);
+/* 1 while game/st_quicksave.c's st_quick_vblank runs (at the end of a vblank already counted) */
+extern int port_quick_vblank_end;
 /* (a load) 1 when the exact state beside the quick save is this build's: the load is handed to the
  * save states and the game does nothing; 0: the game loads the image */
 int port_quick_load_exact(void);

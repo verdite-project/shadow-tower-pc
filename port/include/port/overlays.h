@@ -23,5 +23,7 @@ extern const int port_overlay_count;
 void port_overlay_copied(void *dest, unsigned int bytes);
 /* How many main-loop frames ran (calls of the current area's frame hook). */
 extern unsigned int port_frame_hook_calls;
+/* the vblank the area's frame hook last ran at (game/st_overlay.c): in play when recent */
+extern unsigned int port_frame_hook_vblank;
 
 #endif

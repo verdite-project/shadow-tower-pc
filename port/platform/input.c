@@ -211,9 +211,18 @@ unsigned int port_input_buttons(unsigned int vblank) {
 
 /* save states (port/include/port/savestate.h): where the replay is (the presses are the run's) */
 void port_input_state(PortStateIo *io) {
+    /* a state saved in a run without a replay ends this run's replay when it loads: its presses
+     * belong to the run they were timed for (CMakeLists.txt, state_from_menu) */
+    int replaying = press_count > 0;
+
     PORT_STATE(io, synced);
     PORT_STATE(io, sync_vblank);
     PORT_STATE(io, sync_frame);
     PORT_STATE(io, session);
     PORT_STATE(io, session_synced);
+    PORT_STATE(io, replaying);
+    if (io->loading && !replaying && press_count > 0) {
+        port_log("[input] the state loaded was saved without a replay: the replay ends\n");
+        press_count = 0;
+    }
 }

@@ -1,0 +1,12 @@
+# An input replay for the comparison build's card screen tests (CMakeLists.txt, state_card*): the
+# pause menu opened with SELECT, moved down to LOAD DATA and chosen (the memory card screen; no
+# card in the slots). The format is the drive scripts' (port/platform/input.c), synced with
+# --input-sync 1528.
+2000 press SELECT 4
+2200 press DOWN 3
+2300 press DOWN 3
+2400 press DOWN 3
+2500 press DOWN 3
+2600 press DOWN 3
+2700 press DOWN 3
+2900 press CROSS 4

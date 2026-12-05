@@ -24,6 +24,8 @@
 #include "data_dir.h"
 #include "state_file.h"
 
+extern int port_program_current; /* game/st_overlay.c: the running program (3 = ST.EXE) */
+
 #define QUICK_MAGIC "STQUICK"
 #define QUICK_VERSION 1
 #define IMAGE_MAX 0x4000
@@ -31,6 +33,7 @@
 #define MAX_AT 16
 
 uint64_t port_build_id(void); /* port/platform/savestate.c */
+int port_state_boot_into_game(void);
 
 typedef struct {
     char magic[8];
@@ -51,6 +54,8 @@ typedef struct {
     int patient;           /* the command line's: waits as long as it takes */
     double since;
     int refused_logged;
+    int checked;           /* port_quick_vblank has looked at it once */
+    int booted;            /* the machine was reset into ST.EXE for it */
 } Request;
 
 static Request active;     /* kind PORT_QUICK_NONE: none */
@@ -163,7 +168,7 @@ void port_teleport_cycle(int step) {
     int tries;
 
     if (!st_teleport_ready()) {
-        port_state_notify("Teleport: only in the game");
+        port_state_notify("Teleport: the places are known once the game has run (F10 starts it)");
         return;
     }
     if (target_area < 0 || step == 0) {
@@ -188,6 +193,13 @@ void port_teleport_cycle(int step) {
 }
 
 void port_teleport_go(void) {
+    if (target_area < 0 && !st_teleport_ready()) {
+        /* no place to pick yet (the front end of a fresh start): into the game, a new game */
+        if (port_state_boot_into_game()) {
+            port_state_notify("Teleport: the game started; pick a place with F9");
+        }
+        return;
+    }
     if (target_area < 0) {
         port_teleport_cycle(0);
         if (target_area < 0) {
@@ -223,6 +235,8 @@ static void fail_now(const char *why) {
     active.kind = PORT_QUICK_NONE;
 }
 
+int port_quick_vblank_end;
+
 static int write_now(const void *image, int size, const PortQuickInfo *info) {
     char path[1024], exact[1100], name[1100];
     QuickHeader h;
@@ -236,7 +250,8 @@ static int write_now(const void *image, int size, const PortQuickInfo *info) {
     h.version = QUICK_VERSION;
     h.header_size = sizeof(h);
     h.image_size = (uint32_t)size;
-    h.vblank = port_vblank_count + 1; /* port_vblank counts this vblank before its safe point saves */
+    /* port_vblank counts this vblank before its safe point saves (from st_quick_vblank: counted) */
+    h.vblank = port_vblank_count + (port_quick_vblank_end ? 0 : 1);
     h.time = (int64_t)time(NULL);
     h.build_id = port_build_id();
     h.info = *info;
@@ -430,15 +445,61 @@ void port_quick_forget(void) {
     asked_known = 0;
 }
 
+/* in play: ST.EXE runs and the area's frame hook ran in the last few vblanks (not a menu's or the
+ * card screen's own loop, not an area load) */
+#define PLAY_VBLANKS 8
+
+static int in_play(void) {
+    return port_program_current == 3 && port_vblank_count - port_frame_hook_vblank <= PLAY_VBLANKS;
+}
+
 void port_quick_vblank(void) {
-    if (active.kind != PORT_QUICK_NONE && !active.patient && host_seconds() - active.since > KEY_PATIENCE + 1.0) {
-        /* (the game never reached its frame hook: a menu, the front end) */
-        port_state_notify("%s: not in play", kind_names[active.kind]);
-        active.kind = PORT_QUICK_NONE;
-    }
     if (active.kind == PORT_QUICK_NONE && at_next < at_count && at[at_next].vblank <= port_vblank_count) {
         active = at[at_next++].request;
         active.since = host_seconds();
+    }
+    if (active.kind != PORT_QUICK_NONE && !active.checked) {
+        active.checked = 1;
+        switch (active.kind) {
+        case PORT_QUICK_LOAD:
+            /* this build's exact state beside it: loaded here, wherever the game is */
+            if (load_exact_now()) {
+                return;
+            }
+            /* the image outside play: from the machine's boot state straight into ST.EXE, then
+             * loaded at the first frame in play (the image is a save: it needs the game running) */
+            if (!in_play() && !active.booted) {
+                if (!port_state_boot_into_game()) {
+                    active.kind = PORT_QUICK_NONE;
+                    return;
+                }
+                active.booted = active.patient = 1;
+                active.checked = 0;
+            }
+            break;
+        case PORT_QUICK_SAVE:
+            if (port_program_current != 3) {
+                fail_now("only in the game (the front end has no save data yet)");
+                return;
+            }
+            break; /* the frame hook in play, else the game's vblank (a menu: game/st_quicksave.c) */
+        case PORT_QUICK_TELEPORT:
+            /* the command line's from the front end: into ST.EXE first */
+            if (port_program_current != 3 && !active.booted) {
+                if (!port_state_boot_into_game()) {
+                    active.kind = PORT_QUICK_NONE;
+                    return;
+                }
+                active.booted = active.patient = 1;
+                active.checked = 0;
+            }
+            break;
+        }
+    }
+    if (active.kind != PORT_QUICK_NONE && !active.patient && host_seconds() - active.since > KEY_PATIENCE + 1.0) {
+        /* (the game never took it: a scene, an area load that went on) */
+        port_state_notify("%s: not now, try again in play", kind_names[active.kind]);
+        active.kind = PORT_QUICK_NONE;
     }
 }
 
@@ -475,7 +536,7 @@ static const char *split_vblank(const char *text, unsigned int *vblank, int requ
     char *end;
     unsigned long v = strtoul(text, &end, 10);
 
-    if (end != text && *end == ':' && end - text > 1) {
+    if (text[0] >= '0' && text[0] <= '9' && *end == ':') {
         *vblank = (unsigned int)v;
         return end + 1;
     }

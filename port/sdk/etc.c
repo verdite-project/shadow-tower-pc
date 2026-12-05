@@ -15,6 +15,8 @@
 #include <port/replay.h>
 #include "sdk.h"
 
+void st_quick_vblank(void); /* game/st_quicksave.c */
+
 void port_vblank(void) {
     port_state_vblank(); /* tools/frame-compare (comparison build) */
     port_vblank_count++;
@@ -39,6 +41,7 @@ void port_vblank(void) {
     /* On the host's stack (port/platform/savestate.c): the sound to the device, events, the
      * picture, with a window real time (headless: at once), then a save state's work if one is
      * asked for: the vblank's own work is done, so this is a save state's safe point. */
+    st_quick_vblank(); /* a quick save asked for in a menu (game/st_quicksave.c) */
     port_state_safe_point();
 }
 

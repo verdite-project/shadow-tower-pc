@@ -14,6 +14,7 @@
 #include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
+#include "keys.h"
 #include <port/savestate.h>
 #include <audio.h>
 
@@ -66,6 +67,7 @@ static void usage(void) {
     fputs(audio_usage(), stderr);
     fputs(port_state_usage(), stderr);
     fputs(port_quick_usage(), stderr);
+    fputs(port_keys_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -188,6 +190,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (port_keys_parse_option(argc, argv, &i)) {
+            /* port/platform/keys.c: --press */
         } else if (port_quick_parse_option(argc, argv, &i)) {
             /* port/platform/quicksave.c: --quick-save-at, --quick-load, --teleport */
         } else if (port_state_parse_option(argc, argv, &i)) {
