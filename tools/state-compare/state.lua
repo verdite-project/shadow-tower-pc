@@ -16,6 +16,9 @@
 --   ST_RAND_ADDR the BIOS's rand() seed word (default 0x8424, OpenBIOS as PCSX-Redux ships it)
 --   ST_SPEED     PCSX-Redux's speed limit, a multiple of real time (default 1; 16 runs as fast as the
 --                interpreter can: the emulated machine and the trace are the same)
+--   ST_VRAM_EVERY write the whole VRAM (GPU.getVRAM(), raw) every Nth captured frame to
+--                vram/vram_NNNNNN.bin (tools/frame-compare; optional); with ST_VRAM_AT=vblank at
+--                the vblank after the frame's capture
 local out = os.getenv('ST_OUT')
 PCSX.settings.spu.Speed = tonumber(os.getenv('ST_SPEED') or '1')
 -- with a card of the run's own (ST_CARD, run_redux.sh) slot 2 is empty, as in the port
@@ -36,6 +39,14 @@ local max_frames = tonumber(os.getenv('ST_FRAMES') or '0')
 local full_from, full_to = (os.getenv('ST_FULL') or ''):match('^(%d+):(%d+)$')
 full_from, full_to = tonumber(full_from or '-1'), tonumber(full_to or '-2')
 local rand_addr = tonumber(os.getenv('ST_RAND_ADDR') or '0x8424')
+local vram_every = tonumber(os.getenv('ST_VRAM_EVERY') or '0')
+-- ST_VRAM_AT=vblank: write it at the next vblank instead (the GPU has drawn what it was given)
+local vram_at_vblank = os.getenv('ST_VRAM_AT') == 'vblank'
+local vram_pending = nil
+local function vram_dump(n)
+  local f = Support.File.open(string.format('%s/vram/vram_%06d.bin', out, n), 'TRUNCATE')
+  f:writeMoveSlice(PCSX.GPU.getVRAM()); f:close()
+end
 
 local mem = PCSX.getMemPtr()
 local pad = PCSX.SIO0.slots[1].pads[1]
@@ -157,6 +168,9 @@ local function capture()
     full:flush()
   end
   if captures % 64 == 0 then state:flush() end
+  if vram_every > 0 and captures % vram_every == 0 then
+    if vram_at_vblank then vram_pending = captures else vram_dump(captures) end
+  end
   captures = captures + 1
   if max_frames > 0 and captures >= max_frames then
     L(string.format('f=%d quit after %d main-loop frames', frame, captures))
@@ -407,6 +421,7 @@ local function vblank_handled()
 end
 
 Listener = PCSX.Events.createEventListener('GPU::Vsync', function()
+  if vram_pending then vram_dump(vram_pending); vram_pending = nil end
   if timing then vblank_handled() end
   frame = frame + 1
   for b, until_f in pairs(releases) do

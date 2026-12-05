@@ -2,16 +2,18 @@
  * LIBETC: VSync and the callback system. There are no interrupts: each VSync
  * is one simulated vertical blank, and the work the PS1 did in its interrupt
  * handlers (root counter events, CD-ROM callbacks, the controllers) runs at
- * that point (port_vblank). M0 runs as fast as it can; nothing waits for real
- * time.
+ * that point (port_vblank). Headless it runs as fast as it can; with a window
+ * the platform layer waits for real time at each one (port/platform).
  */
 #include <LIBETC.H>
 #include <port/host.h>
 #include <port/overlays.h>
+#include <port/platform.h>
 #include <port/replay.h>
 #include "sdk.h"
 
 void port_vblank(void) {
+    port_state_vblank(); /* tools/frame-compare (comparison build) */
     port_vblank_count++;
     /* the game's handler, then the controller interrupt; each can miss a vblank on the PS1
      * (the timing trace's H 0 and J 0), not always together (README.md, "Timing replay") */
@@ -28,6 +30,8 @@ void port_vblank(void) {
         port_log("[port] %u main-loop frames ran before the vblank limit\n", port_frame_hook_calls);
         port_exit(2, "vblank limit reached before the frame limit");
     }
+    /* events, the picture, and with a window real time (headless: at once) */
+    platform_vblank();
 }
 
 /* KF_BUSY_WAIT (port/override/kf/lib/abi.h): a pass of a loop that polls what the vblank
