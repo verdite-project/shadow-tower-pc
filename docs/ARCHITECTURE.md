@@ -160,7 +160,10 @@ port follows Sony's.
   and the FDAT overlays' `creature_choose_action` wake range (a creature
   spawned dormant has no script on its first pass: areas 5, 9 and 14) read
   through NULL as `KF_NULL_READ`, the card screen's busy waits as
-  `KF_BUSY_WAIT`, one vblank per pass in the port) and
+  `KF_BUSY_WAIT`, one vblank per pass in the port, and `effects_run`'s
+  definition address for the effect kinds from 176 up, which have none and
+  which nothing reads, as `KF_PAST_END_ADDRESS`: the port's
+  `port_unread_record`, poisoned in the ASan builds) and
   `game/creature/creature_types_load.h` (the area file's creature type
   records hold 32-bit script offsets; the port converts them to its own
   `CreatureType`, `game/st_creature_types.c`).

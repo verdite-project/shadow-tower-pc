@@ -142,6 +142,10 @@ still registered and report themselves skipped. CI (`.github/workflows/ci.yml`) 
 builds linux-gcc, linux-clang, windows-clang and linux-clang-compare on every pull request and on
 main, runs ctest on each, and checks that the normal build holds none of the comparison build's code.
 
+The `linux-clang-asan` and `windows-clang-asan` presets build with AddressSanitizer and UBSan,
+including checks on the game's own heaps; `tools/sanitizers/tour.py` plays every area headless on
+them ([SANITIZERS.md](SANITIZERS.md)).
+
 - `image_layout`: every overlay's renamed globals lie between its image
   markers, so resetting an overlay covers all of its data.
 - `st_duplicates`: ST.EXE's objects define no global twice except the two

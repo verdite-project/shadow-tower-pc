@@ -95,7 +95,9 @@ void port_event_deliver(unsigned long desc, long spec) {
 
         if (e->open && e->enabled && e->desc == desc && e->spec == spec) {
             if (e->mode == EvMdINTR && e->func != NULL) {
-                e->func();
+                /* the BIOS discards a handler's result; the game's one handler (vsync_handler) is void,
+                 * cast to OpenEvent's type by the game: call it as what it is (UBSan's function check) */
+                ((void (*)(void))e->func)();
             } else {
                 e->fired = 1;
             }
