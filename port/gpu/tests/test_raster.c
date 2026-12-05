@@ -235,6 +235,26 @@ static void test_otag(void) {
         gpu_stats.bad_links, gpu_stats.ambiguous_links);
 }
 
+/* 24-bit display (the movies): 3 bytes a pixel from the row's byte stream, from x in halfwords */
+static void test_display_24bit(void) {
+    static const unsigned short row[6] = { 0x2211, 0x4433, 0x6655, 0x8877, 0xaa99, 0xccbb };
+    unsigned char rgba[4 * 4];
+    int w = 0, h = 0;
+
+    reset();
+    gpu_load_image(10, 3, 6, 1, row);
+    gpu_set_display(10, 3, 4, 1, 0, 1);
+    gpu_set_display_enabled(1);
+    CHECK(gpu_display_rgba(rgba, &w, &h) && w == 4 && h == 1, "a 4x1 display: %dx%d", w, h);
+    CHECK(rgba[0] == 0x11 && rgba[1] == 0x22 && rgba[2] == 0x33 && rgba[3] == 255, "pixel 0: %02x %02x %02x",
+          rgba[0], rgba[1], rgba[2]);
+    CHECK(rgba[4] == 0x44 && rgba[5] == 0x55 && rgba[6] == 0x66, "pixel 1 straddles halfwords: %02x %02x %02x",
+          rgba[4], rgba[5], rgba[6]);
+    CHECK(rgba[12] == 0xaa && rgba[13] == 0xbb && rgba[14] == 0xcc, "pixel 3: %02x %02x %02x", rgba[12], rgba[13],
+          rgba[14]);
+    gpu_set_display(0, 0, 0, 0, 0, 0);
+}
+
 int main(void) {
     port_main_ram = calloc(1, PORT_MAIN_RAM_BYTES);
     test_fill_rule();
@@ -248,6 +268,7 @@ int main(void) {
     test_dither();
     test_fill_and_copy();
     test_otag();
+    test_display_24bit();
     if (failures) {
         fprintf(stderr, "%d failures\n", failures);
         return 1;

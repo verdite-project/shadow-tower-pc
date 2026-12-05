@@ -41,6 +41,20 @@ int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
     return 0;
 }
 
+/* The immediate transfers the front-end programs use (STR, TITLE, OPTXT, END): on the PS1 they skip
+ * LIBGPU's command queue; with no queue here they are the queued calls. */
+int LoadImage2(RECT *rect, u_long *p) {
+    return LoadImage(rect, p);
+}
+
+int StoreImage2(RECT *rect, u_long *p) {
+    return StoreImage(rect, p);
+}
+
+int ClearImage2(RECT *rect, u_char r, u_char g, u_char b) {
+    return ClearImage(rect, r, g, b);
+}
+
 /* The ordering-table link of a primitive, as setaddr() stores it: the low 24 bits of its address.
  * LIBGTE's RCpoly* link the primitives they write through this (port/gte, stgte_prim_addr). */
 static uint32_t gpu_prim_link(const void *prim) {
@@ -123,12 +137,12 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
     return env;
 }
 
-/* The display area: in 24-bit mode disp.w counts halfwords, 3 of them for 2 pixels. Each call
- * shows a new frame (counted, and dumped with --dump-frames). */
+/* The display area. disp.w is the width on screen in pixels in either depth: in 24-bit mode the
+ * game converts it itself (STR.EXE and END.EXE: SetDefDispEnv(..., 480, 240), the 320 pixels' 480
+ * halfwords of VRAM, then disp.w * 2 / 3), while disp.x stays in halfwords. Each call shows a new
+ * frame (counted, and dumped with --dump-frames). */
 DISPENV *PutDispEnv(DISPENV *env) {
-    int w = env->isrgb24 ? env->disp.w * 2 / 3 : env->disp.w;
-
-    gpu_set_display(env->disp.x, env->disp.y, w, env->disp.h, env->isinter, env->isrgb24);
+    gpu_set_display(env->disp.x, env->disp.y, env->disp.w, env->disp.h, env->isinter, env->isrgb24);
     gpu_frame_shown();
     return env;
 }
@@ -173,6 +187,10 @@ void SetDrawMode(DR_MODE *p, int dfe, int dtd, int tpage, RECT *tw) {
 void SetDrawTPage(DR_TPAGE *p, int dfe, int dtd, int tpage) {
     setlen(p, 1);
     p->code[0] = 0xe1000000 | (dtd ? 0x200 : 0) | (dfe ? 0x400 : 0) | (tpage & 0x9ff);
+}
+
+void SetPolyF4(POLY_F4 *p) {
+    setPolyF4(p);
 }
 
 void SetPolyFT4(POLY_FT4 *p) {

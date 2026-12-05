@@ -215,6 +215,43 @@ foreach(n IN LISTS ST_OVERLAYS)
     set(ST_OVERLAY_${n}_OBJECTS ${renamed})
 endforeach()
 
+# ---- The front-end programs -----------------------------------------------------------------------
+# STR.EXE (the boot movies), TITLE.EXE, OPTXT.EXE (the opening text) and END.EXE (the ending) were each
+# linked at 0x80011000 and loaded by PSX.EXE in turn, so their names collide with each other's and with
+# ST.EXE's (main, display, next_program, ...). As with the overlays, each program's defined symbols get a
+# prefix after compiling (prg_title_main, prg_title_display, ...); game/st_programs.c runs them.
+# VS.EXE is not built yet (README.md, Plan).
+set(ST_FRONTEND_PROGRAMS str title optxt end)
+foreach(prg IN LISTS ST_FRONTEND_PROGRAMS)
+    string(TOUPPER "${prg}" PRG)
+    set(sources)
+    foreach(unit IN LISTS ST_IMAGE_UNITS_${PRG}_EXE)
+        st_unit_wrapper(${unit} wrapper)
+        list(APPEND sources ${wrapper})
+    endforeach()
+    if(NOT sources)
+        message(FATAL_ERROR "units.toml names no unit of ${PRG}.EXE")
+    endif()
+    add_library(prg_${prg} OBJECT ${sources})
+    st_game_target(prg_${prg})
+    set(renamed)
+    list(LENGTH sources count)
+    math(EXPR last "${count} - 1")
+    foreach(i RANGE ${last})
+        list(APPEND renamed ${CMAKE_BINARY_DIR}/programs/${prg}/u${i}${CMAKE_C_OUTPUT_EXTENSION})
+    endforeach()
+    add_custom_command(OUTPUT ${renamed}
+        COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DOBJCOPY=${ST_OBJCOPY} -DPREFIX=prg_${prg}_
+            "-DOBJECTS=$<TARGET_OBJECTS:prg_${prg}>" "-DOUTPUTS=${renamed}"
+            -DMAP=${CMAKE_BINARY_DIR}/programs/${prg}/symbols.map
+            -P ${CMAKE_SOURCE_DIR}/cmake/overlay_rename.cmake
+        DEPENDS prg_${prg} $<TARGET_OBJECTS:prg_${prg}> ${CMAKE_SOURCE_DIR}/cmake/overlay_rename.cmake
+        COMMENT "Prefixing ${PRG}.EXE's symbols with prg_${prg}_"
+        VERBATIM)
+    set_source_files_properties(${renamed} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    set(ST_PROGRAM_${prg}_OBJECTS ${renamed})
+endforeach()
+
 # ---- Image markers -------------------------------------------------------------------------------
 # A program or overlay is reloaded from disc on the PS1, so its .data and .bss start over each time it
 # is run. Here each image's objects are linked between two marker objects (port/platform/image_marker.c)
@@ -222,6 +259,9 @@ endforeach()
 # puts it back (and clears .bss) when the image is "loaded". The linkers lay out sections in the
 # order of the objects on the command line (no -fdata-sections, no LTO for these).
 set(ST_IMAGES st)
+foreach(prg IN LISTS ST_FRONTEND_PROGRAMS)
+    list(APPEND ST_IMAGES prg_${prg})
+endforeach()
 foreach(n IN LISTS ST_OVERLAYS)
     list(APPEND ST_IMAGES fdat_${n})
 endforeach()
@@ -235,6 +275,8 @@ foreach(image IN LISTS ST_IMAGES)
     list(APPEND ST_LINK_OBJECTS $<TARGET_OBJECTS:marker_${image}_begin>)
     if(image STREQUAL "st")
         list(APPEND ST_LINK_OBJECTS $<TARGET_OBJECTS:st_game>)
+    elseif(image MATCHES "^prg_(.+)$")
+        list(APPEND ST_LINK_OBJECTS ${ST_PROGRAM_${CMAKE_MATCH_1}_OBJECTS})
     else()
         string(REPLACE "fdat_" "" n ${image})
         list(APPEND ST_LINK_OBJECTS ${ST_OVERLAY_${n}_OBJECTS})
@@ -287,15 +329,29 @@ set(ST_GTE_LIBGPU_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/port/sdk/include CACHE PATH
     "Directory containing the port's LIBGPU.H (port/gte)" FORCE)
 add_subdirectory(port/gte)
 
+# port/mdec: the MDEC model and the movies' bitstream decoder (LIBPRESS, port/sdk/press.c; host code
+# with a header game code can include). port/movie: XA audio decoding and its route to the audio
+# output (port/audio). docs/FRONTEND_AND_MOVIES.md.
+add_subdirectory(port/mdec)
+add_library(st_movie STATIC port/movie/xa_adpcm.c port/movie/xa_out.c)
+target_include_directories(st_movie PUBLIC port/include)
+target_compile_options(st_movie PRIVATE -Wall -Wextra -Wno-unused-parameter)
+# the XA streams go to port/audio's audio_stream_* (into the SPU's CD input; st_audio, below)
+target_include_directories(st_movie PRIVATE port/audio)
+add_executable(st_xa_test port/movie/tests/test_xa.c port/movie/xa_adpcm.c)
+add_test(NAME st_xa_test COMMAND st_xa_test)
+
 add_library(st_sdk STATIC
     port/sdk/api.c
     port/sdk/card.c
     port/sdk/cd.c
+    port/sdk/cd_stream.c
     port/sdk/etc.c
     port/sdk/gpu.c
     port/sdk/heap.c
     port/sdk/libc.c
     port/sdk/pad.c
+    port/sdk/pad_etc.c
     port/sdk/press.c
     port/sdk/snd.c
     game/st_creature_types.c
@@ -347,13 +403,15 @@ else()
 endif()
 if(ST_STATE_COMPARE)
     target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c)
+    # the front-end programs' frames and the movies' MDEC output (host code reading their globals)
+    target_sources(st_platform PRIVATE game/st_frontend_watch.c)
 endif()
 target_include_directories(st_platform PUBLIC port/include)
 target_include_directories(st_platform PRIVATE port/audio)
 target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(shadowtower port/platform/main.c ${ST_LINK_OBJECTS})
-target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_platform st_audio st_spu st_sdk)
+target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_mdec st_movie st_platform st_audio st_spu st_sdk)
 # Two ST.EXE objects each define a variable retail's linker merged as COMMON (cmake/check_duplicates.cmake):
 # the first definition takes every reference. The st_duplicates test allows only those.
 set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
@@ -383,5 +441,15 @@ add_test(NAME st_duplicates
 # boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
 set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
 if(ST_TEST_DISC)
-    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --frames 300 --max-vblanks 20000 --no-audio)
+    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
+        --max-vblanks 20000)
+    # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
+    # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
+    add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
+    add_test(NAME frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title --until-program str
+        --max-vblanks 3000)
+    add_test(NAME frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start optxt --until-program st
+        --max-vblanks 4000)
+    add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
+        --max-vblanks 12000)
 endif()

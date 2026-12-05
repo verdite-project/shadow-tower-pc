@@ -76,7 +76,34 @@ int port_timing_callback_due(char kind);
 void port_timing_callback_enter(void);
 void port_timing_callback_leave(void);
 
+/* --- the front-end programs (game/st_frontend_watch.c; README.md, "Front-end programs") --- */
+
+/* a front-end program (PSX.EXE's index: 0 STR, 1 TITLE, 2 OPTXT, 4 END) starts its run-th run */
+void port_frontend_start(int program, int run);
+void port_frontend_end(void);
+/* VSync(mode) was called: VSync(0) is a front-end program's frame (captured, and the run's
+ * first one syncs the input replay) */
+void port_frontend_vsync(int mode);
+/* the input replay's sync for front-end run `run` (--input-fe), taken at its first frame;
+ * port_input_frontend_start drops input until then */
+void port_input_frontend_start(void);
+void port_input_frontend_sync(int run, unsigned int vblank);
+/* one DecDCTout transfer's pixels (--movie-dump) */
+void port_movie_slice(const unsigned int *words, int count);
+
 #else /* a normal build: the hooks do nothing */
+
+static inline void port_frontend_start(int program, int run) {
+    (void)program, (void)run;
+}
+static inline void port_frontend_end(void) {
+}
+static inline void port_frontend_vsync(int mode) {
+    (void)mode;
+}
+static inline void port_movie_slice(const unsigned int *words, int count) {
+    (void)words, (void)count;
+}
 
 static inline unsigned int port_input_buttons(unsigned int vblank) {
     (void)vblank;

@@ -238,4 +238,11 @@ void SetPolyFT4(POLY_FT4 *p);
 void SetSemiTrans(void *p, int abe);
 int StoreImage(RECT *rect, u_long *p);
 
+/* used by the front-end programs (STR, TITLE, OPTXT, END; port/sdk/gpu_frontend.c) */
+#define setRECT(r, _x, _y, _w, _h) ((r)->x = (_x), (r)->y = (_y), (r)->w = (_w), (r)->h = (_h))
+void SetPolyF4(POLY_F4 *p);
+int LoadImage2(RECT *rect, u_long *p);
+int StoreImage2(RECT *rect, u_long *p);
+int ClearImage2(RECT *rect, u_char r, u_char g, u_char b);
+
 #endif

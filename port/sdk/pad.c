@@ -13,6 +13,7 @@
 
 static unsigned char *pad_buffers[2];
 static int pad_running;
+static int pad_exchanges; /* controller exchanges since PadStartCom */
 
 void PadInitDirect(unsigned char *pad1, unsigned char *pad2) {
     /* timing replay: OpenBIOS's _bu_init, called just before, takes about 150 vblanks */
@@ -23,6 +24,7 @@ void PadInitDirect(unsigned char *pad1, unsigned char *pad2) {
 
 void PadStartCom(void) {
     pad_running = 1;
+    pad_exchanges = 0;
 }
 
 void PadStopCom(void) {
@@ -33,6 +35,7 @@ void port_pad_vblank(void) {
     if (!pad_running) {
         return;
     }
+    pad_exchanges++;
     if (pad_buffers[0] != NULL) {
         /* buttons, active low: what --input replays (the comparison), else the keyboard and
          * gamepad (port/platform). The controller interrupt stores
@@ -57,8 +60,30 @@ void port_pad_vblank(void) {
     }
 }
 
+/* Port 1's pad is found by the first exchange after PadStartCom; until then LIBPAD reports it
+ * disconnected (the front-end programs' pad_init polls it at once, PCSX-Redux's TITLE.EXE run sees
+ * 0). A digital pad, which takes no actuator commands, then stays at PadStateFindCTP1 (PCSX-Redux
+ * reports 2), where a DualShock would go on to PadStateStable. */
 int PadGetState(int port) {
-    return port == 0x00 ? PadStateStable : PadStateDiscon;
+    static int polls; /* polls since PadStartCom with no exchange yet */
+
+    if (port != 0x00 || !pad_running) {
+        return PadStateDiscon;
+    }
+    if (pad_exchanges == 0) {
+        /* The front-end programs' pad_wait_stable gives up after 61 polls, before any exchange;
+         * ST.EXE's spins on VSync(-1) until the vblank interrupt has run the exchange. A caller
+         * still polling after 61 is waiting for that interrupt: let the vblank pass (KF_BUSY_WAIT). */
+        if (++polls > 61) {
+            polls = 0;
+            port_busy_wait();
+        }
+        if (pad_exchanges == 0) {
+            return PadStateDiscon;
+        }
+    }
+    polls = 0;
+    return PadStateFindCTP1;
 }
 
 int PadInfoAct(int port, int actno, int term) {

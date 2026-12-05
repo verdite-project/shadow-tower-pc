@@ -10,9 +10,15 @@
  * - while reading (ReadN, ReadS), each step reads SECTORS_PER_VBLANK sectors
  *   and gives each to the ready callback (CdlDataReady), which takes it with
  *   CdGetSector. In real-time (CdlModeRT) reads the XA audio sectors go to the
- *   sound hardware, not to the callback: here they are skipped (M0 is silent);
+ *   sound hardware, not to the callback: here to the XA decoder (port/movie),
+ *   only the filter's file and channel with CdlModeSF;
  * - CdRead copies its sectors at once and reports CdlComplete to the read
- *   callback at the next step.
+ *   callback at the next step;
+ * - CdRead2 with CdlModeStream (the movies) reads like ReadS, but the data
+ *   sectors go to the stream ring (cd_stream.c) rather than to a callback.
+ * A real-time read (XA audio, movies) runs at the drive's own speed, 150 sectors
+ * a second at double speed (75 at single), because the sound plays and the
+ * movies' frames arrive at that rate; other reads deliver SECTORS_PER_VBLANK.
  * A position is minutes/seconds/sectors in BCD, counted from the start of the
  * disc (150 sectors before the data track's first).
  */
@@ -21,14 +27,20 @@
 #include <MEMORY.H>
 #include <port/disc.h>
 #include <port/host.h>
+#include <port/movie.h>
 #include <port/overlays.h>
 #include <port/replay.h>
 #include <port/stubs.h>
 #include "sdk.h"
 
-/* 8 sectors per vblank: faster than the drive's 2.5 (double speed at 60 Hz); M0
- * does not keep the original timing */
+/* 8 sectors per vblank: faster than the drive's 2.5 (double speed at 60 Hz); loads do not
+ * keep the original timing */
 #define SECTORS_PER_VBLANK 8
+/* real-time reads: sectors per second at double speed, and the vblank rate (NTSC: 60000/1001 Hz),
+ * as integers: each vblank earns 150 * 1001 credit, a sector costs 60000 */
+#define RT_SECTORS_PER_SECOND 150
+#define RT_CREDIT_PER_VBLANK 1001
+#define RT_CREDIT_PER_SECTOR 60000
 #define RAW_BYTES 2340 /* a sector after its sync pattern: header, subheader, data, EDC/ECC */
 
 static CdlCB sync_callback;
@@ -41,6 +53,9 @@ static unsigned int read_lba; /* the next sector to read */
 static int reading;
 static int sync_pending; /* a CdlComplete owed to the sync callback */
 static int read_pending; /* a CdlComplete owed to the read callback */
+static int streaming; /* CdRead2(CdlModeStream): data sectors go to the stream ring */
+static CdlFILTER filter; /* CdlSetfilter: the XA file and channel CdlModeSF plays */
+static unsigned int rt_credit; /* real-time reads: the sectors earned so far, in 1/60000 */
 
 static u_char sector[RAW_BYTES];
 
@@ -76,8 +91,9 @@ static int returned(const char *name, int result) {
 int CdInit(void) {
     port_timing_main('C', "CdInit", 0);
     sync_callback = ready_callback = read_callback = NULL;
-    reading = sync_pending = read_pending = 0;
+    reading = sync_pending = read_pending = streaming = 0;
     drive_mode = 0;
+    rt_credit = 0;
     return returned("CdInit", 1);
 }
 
@@ -112,6 +128,8 @@ static int command(u_char com, u_char *param, u_char *result) {
         }
         read_lba = setloc_lba;
         reading = 1;
+        streaming = 0;
+        port_xa_reset();
         /* the drive's acknowledge completes the command: LIBCD calls the sync callback
          * (the PS1 trace has an S after every CdControlF(CdlReadN)) */
         sync_pending = 1;
@@ -127,6 +145,9 @@ static int command(u_char com, u_char *param, u_char *result) {
         }
         break;
     case CdlSetfilter:
+        if (param != NULL) {
+            filter = *(CdlFILTER *)param;
+        }
         break;
     case CdlGetlocL:
         if (result != NULL) {
@@ -236,8 +257,17 @@ static void deliver_sector(void) {
         return;
     }
     read_lba++;
-    /* real-time reads send audio sectors (submode bit 2) to the sound hardware */
+    /* real-time reads send audio sectors (submode bit 2) to the sound hardware; with
+     * CdlModeSF only the filter's file and channel */
     if ((drive_mode & CdlModeRT) && (sector[6] & 0x04)) {
+        if (!(drive_mode & CdlModeSF) || (sector[4] == filter.file && sector[5] == filter.chan)) {
+            port_xa_sector(sector);
+        }
+        return;
+    }
+    /* a stream (CdRead2): the data sectors go to the ring, the header after the subheader */
+    if (streaming) {
+        port_cd_stream_sector(sector + 12);
         return;
     }
     if (ready_callback != NULL) {
@@ -287,11 +317,40 @@ void port_cd_vblank(void) {
     }
     deliver_sync();
     deliver_read();
+    if (reading && (drive_mode & CdlModeRT)) {
+        /* real time: the drive's own rate */
+        rt_credit += (drive_mode & CdlModeSpeed ? RT_SECTORS_PER_SECOND : RT_SECTORS_PER_SECOND / 2) *
+                     RT_CREDIT_PER_VBLANK;
+        while (rt_credit >= RT_CREDIT_PER_SECTOR && reading) {
+            rt_credit -= RT_CREDIT_PER_SECTOR;
+            deliver_sector();
+            deliver_sync();
+        }
+        return;
+    }
+    rt_credit = 0;
     for (i = 0; i < SECTORS_PER_VBLANK && reading; i++) {
         deliver_sector();
         /* a callback may have issued a command */
         deliver_sync();
     }
+}
+
+/* the drive is reading a stream (cd_stream.c: a frame is still to come) */
+int port_cd_streaming(void) {
+    return reading && streaming;
+}
+
+/* CdRead2: starts a real-time read at the CdlSetloc position; with CdlModeStream into the
+ * stream ring (cd_stream.c) */
+int CdRead2(long mode) {
+    drive_mode = (u_char)mode;
+    read_lba = setloc_lba;
+    reading = 1;
+    streaming = (mode & CdlModeStream) != 0;
+    rt_credit = 0;
+    port_xa_reset();
+    return 1;
 }
 
 int CdSync(int mode, u_char *result) {
@@ -395,10 +454,14 @@ static CdlFILE *search_file(CdlFILE *fp, char *name) {
             base = p + 1;
         }
     }
+    /* LIBCD copies the whole zero-padded 16-byte entry from its directory cache: no bytes of an
+       earlier, longer name stay behind (STR.EXE reuses one CdlFILE for AGETEC, OPEN and DEMO) */
+    for (i = 0; i < 16; i++) {
+        fp->name[i] = '\0';
+    }
     for (i = 0; i < 15 && base[i] != '\0'; i++) {
         fp->name[i] = base[i];
     }
-    fp->name[i] = '\0';
     return fp;
 }
 

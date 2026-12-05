@@ -16,7 +16,8 @@
  * --input-delay shifts the mapping by whole vblanks (default 0). Script
  * frames before the sync point (the title screens) are never reached; a press
  * made before it and still held there counts. Each ST.EXE session (a game over
- * starts another) has its own sync point: --input-sync F1,F2,...
+ * starts another) has its own sync point: --input-sync F1,F2,... The front-end
+ * programs, when they run, sync at each run's first frame (--input-fe).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,6 +132,41 @@ void port_input_new_session(void) {
         sync_frame = st;
         port_log("[input] session %d synced at ST.EXE's start, script frame %ld\n", session, sync_frame);
     }
+}
+
+/* --input-fe F1,F2,...: the script frame of each front-end program run's first frame (STR, TITLE,
+ * OPTXT and END runs, counted from the port's start). A run syncs there: its presses map onto the
+ * port's run from its first frame on, whatever the loads before it took on either side. */
+static long frontend_frame(int n) {
+    const char *p = port_options.input_fe_list;
+    int i;
+
+    for (i = 0; p != NULL && *p != 0; i++) {
+        char *end;
+        long v = strtol(p, &end, 10);
+
+        if (i == n) {
+            return v;
+        }
+        p = *end == ',' ? end + 1 : end;
+    }
+    return -1;
+}
+
+void port_input_frontend_start(void) {
+    synced = 0;
+}
+
+void port_input_frontend_sync(int run, unsigned int vblank) {
+    long f = frontend_frame(run);
+
+    if (f < 0) {
+        return;
+    }
+    synced = 1;
+    sync_vblank = vblank;
+    sync_frame = f;
+    port_log("[input] front-end run %d synced at script frame %ld\n", run, sync_frame);
 }
 
 void port_input_sync(unsigned int vblank) {

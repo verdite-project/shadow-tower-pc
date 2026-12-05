@@ -23,6 +23,8 @@
 #   PYTHON         the Python 3 that runs compare.py (default: python3 or python, whichever runs)
 #   ST_SPU_TRACE   1: also write the SPU event trace on both sides (spu.trace; spu_compare.py)
 #   ST_TIMING      1 (default): replay the retail run's timing trace; 0: the port's own timing
+#   ST_FRONTEND_ONLY 1: the schedule never reaches ST.EXE (s_end); compare only the front-end programs
+#   ST_PORT_ARGS   more port options, after run_case.sh's own (--start end --until-program title, ...)
 #   ST_VRAM_EVERY  both sides write the whole VRAM every Nth captured frame (tools/frame-compare);
 #                  ST_VRAM_AT=vblank: at the vblank after the frame's capture
 set -u
@@ -57,14 +59,27 @@ if [ "$mode" != "--port-only" ]; then
 fi
 # one sync point per ST.EXE session (a game over starts another), comma-separated
 sync=$(sed -n 's/^sync \([0-9]*\)$/\1/p' "$r/drive.log" | paste -sd, -)
-[ -n "$sync" ] || { echo "the PCSX-Redux run never reached a main-loop frame ($r/drive.log)"; exit 1; }
+if [ -z "$sync" ]; then
+    # ST_FRONTEND_ONLY=1: a schedule that never reaches ST.EXE (s_end); ST_PORT_ARGS must end the port's
+    # run (--until-program)
+    [ "${ST_FRONTEND_ONLY:-0}" = 1 ] || { echo "the PCSX-Redux run never reached a main-loop frame ($r/drive.log)"; exit 1; }
+    sync=0
+fi
 
 # the port stops at the frames PCSX-Redux captured (a schedule can quit early or end in a menu)
 captured=$(grep -c '^F ' "$r/state.txt")
 [ "$captured" -lt "$frames" ] && frames=$captured
 rm -rf "$p"; mkdir -p "$p"
-args=(--disc "$ST_DISC" --headless --no-audio --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED" --state-out "$p/state.txt"
-      --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY")
+args=(--disc "$ST_DISC" --headless --no-audio --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED"
+      --state-out "$p/state.txt" --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY"
+      --fe-state-out "$p/fe" --movie-dump "$p/movie")
+# the front-end programs (README.md, "Front-end programs"): a schedule that starts from a save state
+# (r_optxt_end: OPTXT.EXE's last frames) starts the port at ST.EXE; each front-end run syncs its
+# input at its first frame (the `fe` lines of drive.log)
+first_cmd=$(sed -En 's/^[[:space:]]*[0-9]+[[:space:]]+([a-z]+).*/\1/p' "$schedule" | head -1)
+[ "$first_cmd" = load ] && args+=(--start st)
+fe=$(sed -En 's/^fe [0-9]+ [a-z]+ ([0-9]+)$/\1/p' "$r/drive.log" | paste -sd, -)
+[ -n "$fe" ] && args+=(--input-fe "$fe")
 [ -n "$full" ] && args+=(--state-full "$full")
 # the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing.
 # With it the port's ST clock is the PS1's, so each session's input syncs at ST.EXE's start (the
@@ -96,4 +111,12 @@ if [ -n "${ST_CARD:-}" ]; then
         echo "card: the images differ in $(cmp -l "$r/home/.config/pcsx-redux/memcard1.mcd" "$p/card.mcd" | wc -l) bytes (cmp -l $r/home/.config/pcsx-redux/memcard1.mcd $p/card.mcd; OpenBIOS's _card_clear leaves 2 in frame 63, README.md)"
 fi
 echo "port: $(grep '\[port\] exit' "$p/stdout.log")"
-"$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"
+if [ "${ST_FRONTEND_ONLY:-0}" = 1 ]; then
+    code=0
+else
+    "$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"
+    code=$?
+fi
+# the front-end programs' frames and the movies' MDEC output (reported, not part of the exit code)
+"$py" "$here/frontend_compare.py" "$r" "$p"
+exit $code

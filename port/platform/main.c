@@ -31,6 +31,9 @@ static void usage(void) {
         "  --card FILE       a memory card in slot 1: a raw 128 KiB image (PCSX-Redux .mcd),\n"
         "                    created formatted when missing, written as the game saves\n"
         "                    (default: no card in either slot)\n"
+        "  --start PROGRAM   the first program: str (default), title, optxt, st or end\n"
+        "  --until-program P exit 0 when program P (str, title, optxt, st, end, vs) starts\n"
+        "  --skip-frontend   skip STR, TITLE (as a new game), OPTXT and END, as M0 did\n"
         "  --headless        no window and no real-time pacing (tests; implied by the comparison)\n"
         "  --dump-frames DIR write each frame shown as DIR/frame_NNNNNN.png (the display area)\n"
         "  --dump-every N    only every Nth frame shown (default 1)\n"
@@ -44,6 +47,9 @@ static void usage(void) {
         "  --state-full A:B  also write every watched value of frames A..B to FILE.full\n"
         "  --timing FILE     replay the PS1's vblank timing from a PCSX-Redux trace\n"
         "  --timing-log      log each replayed timing event (twice: also each main-loop stage)\n"
+        "  --input-fe F      the script frame of each front-end program run's first frame (F1,F2,...)\n"
+        "  --fe-state-out P  write each front-end frame's state to P_<run>_<program>.txt\n"
+        "  --movie-dump P    write each MDEC transfer's hash to P.txt, the first ones' pixels to P.bin\n"
         "  --vram-out DIR    write the whole VRAM (raw, 1 MiB) at captured frames: DIR/vram_NNNNNN.bin\n"
         "  --vram-every N    every Nth captured frame (default 10; tools/frame-compare)\n"
         "  --vram-at-vblank  write it at the vblank after the frame's capture\n"
@@ -126,6 +132,12 @@ int main(int argc, char **argv) {
             port_options.timing = argv[++i];
         } else if (strcmp(arg, "--timing-log") == 0) {
             port_options.timing_log++; /* twice: also each main-loop stage */
+        } else if (strcmp(arg, "--input-fe") == 0 && i + 1 < argc) {
+            port_options.input_fe_list = argv[++i];
+        } else if (strcmp(arg, "--fe-state-out") == 0 && i + 1 < argc) {
+            port_options.fe_state_out = argv[++i];
+        } else if (strcmp(arg, "--movie-dump") == 0 && i + 1 < argc) {
+            port_options.movie_dump = argv[++i];
         } else if (strcmp(arg, "--vram-out") == 0 && i + 1 < argc) {
             port_options.vram_out = argv[++i];
         } else if (strcmp(arg, "--vram-every") == 0 && i + 1 < argc) {
@@ -133,6 +145,12 @@ int main(int argc, char **argv) {
         } else if (strcmp(arg, "--vram-at-vblank") == 0) {
             port_options.vram_at_vblank = 1;
 #endif
+        } else if (strcmp(arg, "--start") == 0 && i + 1 < argc) {
+            port_options.start_program = argv[++i];
+        } else if (strcmp(arg, "--until-program") == 0 && i + 1 < argc) {
+            port_options.until_program = argv[++i];
+        } else if (strcmp(arg, "--skip-frontend") == 0) {
+            port_options.skip_frontend = 1;
         } else if (strcmp(arg, "--headless") == 0) {
             port_options.headless = 1;
         } else if (strcmp(arg, "--dump-frames") == 0 && i + 1 < argc) {
