@@ -41,6 +41,9 @@ out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max
 | `--frames N` | exit 0 after N main-loop frames (the area's frame hook) |
 | `--max-vblanks N` | exit 2 if N simulated vertical blanks pass first |
 | `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
+| `--no-audio` | no audio device (also implied by `--headless` and `ST_NO_AUDIO=1`); tests use it |
+| `--dump-audio FILE` | write the sound as a 44,100 Hz stereo WAV, in step with the game's vblanks (docs/AUDIO.md) |
+| `--spu-trace FILE` | write the SPU event trace (docs/AUDIO.md) |
 | `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS, the comparison's reference BIOS, starts at 0) |
 
 The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) is test-only. It

@@ -45,6 +45,13 @@ def compare_events(r, p):
     for k in kinds:
         print(f'  {k}: retail {sum(1 for e in r if e[2] == k)}, port {sum(1 for e in p if e[2] == k)}')
     n = min(len(r), len(p))
+    # the main-loop frame count is informational: the port counts a frame hook call where the
+    # retail breakpoint may not (loops of their own); the vblank is the clock that must match
+    frames_differ = sum(1 for i in range(n) if r[i][1] != p[i][1])
+    if frames_differ:
+        print(f'  ({frames_differ} events carry a different main-loop frame count; compared on vblanks)')
+    r = [(e[0], e[2], e[3]) for e in r]
+    p = [(e[0], e[2], e[3]) for e in p]
     same = 0
     first = None
     for i in range(n):
@@ -53,7 +60,7 @@ def compare_events(r, p):
         elif first is None:
             first = i
     if first is None and len(r) == len(p):
-        print(f'MATCH: all {n} events identical (vblank, frame, event, voice, registers)')
+        print(f'MATCH: all {n} events identical (vblank, event, voice, registers)')
         return True
     print(f'{same} of {n} events identical; first difference at event {first}:')
     at = first if first is not None else n
@@ -62,8 +69,8 @@ def compare_events(r, p):
         print(f' {mark} retail {r[i]}')
         print(f' {mark} port   {p[i]}')
     # the timeline alone: the same events on the same vblanks, ignoring registers
-    tr = [(e[0], e[2], e[3].split(' = ')[0] if e[2] == 'U' else e[3].split()[0] if e[3] else '') for e in r]
-    tp = [(e[0], e[2], e[3].split(' = ')[0] if e[2] == 'U' else e[3].split()[0] if e[3] else '') for e in p]
+    tr = [(e[0], e[1], e[2].split(' = ')[0] if e[1] == 'U' else e[2].split()[0] if e[2] else '') for e in r]
+    tp = [(e[0], e[1], e[2].split(' = ')[0] if e[1] == 'U' else e[2].split()[0] if e[2] else '') for e in p]
     print('timeline (vblank, event, call arguments or voice):', 'identical' if tr == tp else 'differs')
     return False
 

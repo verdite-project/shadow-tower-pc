@@ -9,6 +9,8 @@ audio yet; the SDK is replaced by host code under `port/sdk/`, and the GTE
 port/platform/   host side: main, logging and crashes, disc image, host buffers, image reset
 port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
 port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
+port/spu/        the SPU (docs/AUDIO.md)
+port/audio/      the sound output: SDL3 device, --dump-audio, PCM streams into the SPU's CD input
 port/gte/        the C GTE, DMPSX INLINE_C.H/GTEMAC.H and LIBGTE (st_gte; port/gte/README.md)
 port/override/   decomp headers the port replaces (searched before the decomp's include/)
 game/            port-side game code: the program state machine, overlay install, ST bounds
@@ -120,7 +122,7 @@ without a trace the hook returns at once.
 | LIBAPI, LIBCARD | events and root counter callbacks; the BIOS's memory card and its file system on an image file (`--card`, `port/sdk/card.c`), else no card (every access times out) |
 | LIBPAD | a digital pad: nothing pressed, or the presses of a schedule in the comparison build (`--input`) |
 | LIBGPU | VRAM transfers (`LoadImage`, `StoreImage`, `MoveImage`, `ClearImage`) on a 1024x512 buffer; drawing (`DrawOTag`, `DrawPrim`, `PutDrawEnv`, `PutDispEnv`) counted and dropped |
-| LIBSND, LIBSPU | silent: no voice sounds (`SsUtKeyOn` gives voice 0: the game indexes its voice table with it). The banks keep LIBSND's bookkeeping, which the game observes: `SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` sends the body in `bufsize` parts and returns -2 until it is all sent |
+| LIBSND, LIBSPU | (M1) retail's Psy-Q 4.2 voice manager over the SPU of `port/spu`: register writes deferred to the once-per-vblank flush, retail's voice allocation, volume and pitch math, key status, reverb, VAB loading (`SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` returns -2 until the body is all sent). docs/AUDIO.md |
 | LIBPRESS (MDEC) | stubs |
 | LIBGTE, DMPSX | the C GTE (`port/gte`): every COP2 command bit-exact, LIBGTE as literal translations of the retail routines. The game's DMPSX macros store into `POLY_*` members by name (`STGTE_HAVE_LIBGPU`), and `RCpoly*` link primitives into the OT with the same 24-bit link as `setaddr` (`stgte_prim_addr`, set by `ResetGraph`) |
 
