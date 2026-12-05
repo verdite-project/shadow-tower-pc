@@ -47,7 +47,8 @@ if [ "$mode" != "--port-only" ]; then
         "$here/run_redux.sh" "$r" "$schedule" "$frames" "$full"
     fi
 fi
-sync=$(sed -n 's/^sync \([0-9]*\)$/\1/p' "$r/drive.log")
+# one sync point per ST.EXE session (a game over starts another), comma-separated
+sync=$(sed -n 's/^sync \([0-9]*\)$/\1/p' "$r/drive.log" | paste -sd, -)
 [ -n "$sync" ] || { echo "the PCSX-Redux run never reached a main-loop frame ($r/drive.log)"; exit 1; }
 
 # the port stops at the frames PCSX-Redux captured (a schedule can quit early or end in a menu)
@@ -57,8 +58,15 @@ rm -rf "$p"; mkdir -p "$p"
 args=(--disc "$ST_DISC" --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED" --state-out "$p/state.txt"
       --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY")
 [ -n "$full" ] && args+=(--state-full "$full")
-# the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing
-[ "${ST_TIMING:-1}" = 1 ] && [ -s "$r/timing.txt" ] && args+=(--timing "$r/timing.txt")
+# the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing.
+# With it the port's ST clock is the PS1's, so each session's input syncs at ST.EXE's start (the
+# sync frame less the ST clock at the session's frame 0): presses made while it loads count too.
+if [ "${ST_TIMING:-1}" = 1 ] && [ -s "$r/timing.txt" ]; then
+    args+=(--timing "$r/timing.txt")
+    st=$(sed -En 's/^sync ([0-9]+)$/\1/p;s/^frame [0-9]+: (session frame 0, )?ST clock ([0-9]+),.*/-\2/p' "$r/drive.log" |
+         paste -d' ' - - | awk '{print $1 + $2}' | paste -sd, -)
+    [ -n "$st" ] && args+=(--input-st "$st")
+fi
 "$ST_PORT" "${args[@]}" > "$p/stdout.log" 2>&1
 echo "port: $(grep '\[port\] exit' "$p/stdout.log")"
 "$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"

@@ -11,7 +11,9 @@
 --   goto <x> <z> [tol]       walk to the cell position (x, z) (cells, floats), within tol (0.15)
 --   face <yaw>               turn to the yaw (0..4095)
 --   until_map <n> [limit]    wait until area n is loaded and the loader idle
---   until_frame              wait until the main loop runs (area_run_frame_hook's counter moves)
+--   until_ingame [limit]     wait until ST.EXE has placed the player (max HP, a position)
+--   until_prog <n> [limit]   wait until PSX.EXE's program byte is n (1 TITLE, 2 OPTXT, 3 ST)
+--   tap_until <BUTTON> <n> <period> [limit]   tap the button every period vblanks until program n
 --   shot <name>, dump <name>, save <name>, mark <text>, quit
 -- Environment: ST_OUT, ST_PLAN, ST_SPEED (default 16), ST_EVERY (log the player every n vblanks, 6)
 local out = os.getenv('ST_OUT')
@@ -133,6 +135,37 @@ local function do_step()
       L(string.format('f=%d map %s | %s', frame, w[2], status())); next_step()
     elseif frame - step_start > tonumber(w[3] or '3000') then
       L(string.format('f=%d until_map %s GAVE UP | %s', frame, w[2], status())); next_step()
+    end
+  elseif c == 'until_ingame' then
+    -- the player is placed (ST.EXE's area is in): max HP and a position
+    -- (RAM keeps the last session's player, so the loader must have been idle, with an area in,
+    -- for a second)
+    if r8(0x800103f0) == 3 and r16(V) > 0 and r16(0x801b5920) == 0 and r8(0x801b5924) ~= 99 then
+      ctl = (ctl or 0) + 1
+    else
+      ctl = 0
+    end
+    if ctl >= 60 then
+      L(string.format('f=%d ingame | %s', frame, status())); next_step()
+    elseif frame - step_start > tonumber(w[2] or '3000') then
+      L(string.format('f=%d until_ingame GAVE UP | %s', frame, status())); next_step()
+    end
+  elseif c == 'until_prog' then
+    if r8(0x800103f0) == tonumber(w[2]) then
+      L(string.format('f=%d prog %s | %s', frame, w[2], status())); next_step()
+    elseif frame - step_start > tonumber(w[3] or '3000') then
+      L(string.format('f=%d until_prog %s GAVE UP | %s', frame, w[2], status())); next_step()
+    end
+  elseif c == 'tap_until' then
+    -- tap_until <BUTTON> <prog> <period> [limit]: tap the button every period vblanks until the program runs
+    local period = tonumber(w[4])
+    if r8(0x800103f0) == tonumber(w[3]) then
+      set_buttons({}); L(string.format('f=%d tap_until prog %s | %s', frame, w[3], status())); next_step()
+    elseif frame - step_start > tonumber(w[5] or '3000') then
+      set_buttons({}); L(string.format('f=%d tap_until %s GAVE UP | %s', frame, w[3], status())); next_step()
+    else
+      local t = (frame - step_start) % period
+      if t == 0 then set_buttons({ [w[2]] = true }) elseif t == 4 then set_buttons({}) end
     end
   elseif c == 'shot' then
     local ss = PCSX.GPU.takeScreenShot()

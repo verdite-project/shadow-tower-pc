@@ -29,7 +29,8 @@ static void usage(void) {
 #ifdef PORT_STATE_COMPARE
         "comparison with the retail game (tools/state-compare; built with ST_STATE_COMPARE):\n"
         "  --input FILE      replay pad 1 from a PCSX-Redux drive script\n"
-        "  --input-sync F    the script frame of the first main-loop frame\n"
+        "  --input-sync F    the script frame of the first main-loop frame (one per ST.EXE session: F1,F2)\n"
+        "  --input-st S      sync instead at ST.EXE's start, script frame S (one per session: S1,S2)\n"
         "  --input-delay D   shift the replay by D vblanks (default 0)\n"
         "  --state-out FILE  write each main-loop frame's state hashes\n"
         "  --state-full A:B  also write every watched value of frames A..B to FILE.full\n"
@@ -53,7 +54,10 @@ int main(int argc, char **argv) {
         } else if (strcmp(arg, "--input") == 0 && i + 1 < argc) {
             port_options.input = argv[++i];
         } else if (strcmp(arg, "--input-sync") == 0 && i + 1 < argc) {
-            port_options.input_sync = (int)strtol(argv[++i], NULL, 10);
+            port_options.input_sync_list = argv[++i];
+            port_options.input_sync = (int)strtol(port_options.input_sync_list, NULL, 10);
+        } else if (strcmp(arg, "--input-st") == 0 && i + 1 < argc) {
+            port_options.input_st_list = argv[++i];
         } else if (strcmp(arg, "--input-delay") == 0 && i + 1 < argc) {
             port_options.input_delay = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(arg, "--state-out") == 0 && i + 1 < argc) {

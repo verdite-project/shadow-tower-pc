@@ -24,6 +24,8 @@ typedef struct {
     /* tools/state-compare: input replay and state capture (port/include/port/replay.h) */
     const char *input; /* a PCSX-Redux drive script whose presses pad 1 replays */
     int input_sync; /* the script frame of the first main-loop frame */
+    const char *input_sync_list; /* one per ST.EXE session, comma-separated (port/platform/input.c) */
+    const char *input_st_list; /* the script frames of each session's ST.EXE start, or NULL */
     int input_delay; /* vblanks added to the mapping */
     const char *state_out; /* per-frame state hashes */
     int state_full_from, state_full_to; /* frames whose every value is written too (<state_out>.full) */

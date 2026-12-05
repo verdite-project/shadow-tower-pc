@@ -80,16 +80,21 @@ local function header()
 end
 
 local st0 -- the frame ST.EXE's main was entered at (the timing trace's clock)
+-- Each ST.EXE session (a new game, or the one after a game over) starts its own clock: its first
+-- main-loop frame is a sync point (`sync <frame>` in drive.log, one per session), the vblank column
+-- counts from it, and the `rel` and `tick` values are taken relative to it.
+local session_first = false
 local function capture()
-  if captures == 0 then
-    header()
+  if captures == 0 then header() end
+  if captures == 0 or session_first then
     vblank0 = frame
     tick0 = rd(0x80088204, 4) -- cd_state.vsync_count
     L(string.format('sync %d', frame))
-    L(string.format('frame 0: ST clock %d, vsync_count %d', frame - (st0 or frame), tick0))
+    L(string.format('frame %d: session frame 0, ST clock %d, vsync_count %d', captures, frame - (st0 or frame), tick0))
   end
   local keep = full and captures >= full_from and captures <= full_to
-  local first = captures == 0
+  local first = captures == 0 or session_first
+  session_first = false
   local hashes = {}
   local v = 0
   for _, g in ipairs(W.groups) do
@@ -197,6 +202,7 @@ end
 timing_bps[#timing_bps + 1] = PCSX.addBreakpoint(0x8001435c, 'Exec', 4, 'st_main', function()
   if st_running() then
     st0 = frame
+    session_first = true
     T('M', 0)
     timing:flush()
   end
@@ -346,7 +352,7 @@ for _, st in ipairs(W.stages) do
   end)
 end
 local function vblank_handled()
-  if st0 and handler_seen and handler_calls ~= 1 then T('H', handler_calls) end
+  if st0 and handler_seen and handler_calls ~= 1 and st_running() then T('H', handler_calls) end
   handler_calls = 0
 end
 

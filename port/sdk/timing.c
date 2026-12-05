@@ -63,16 +63,22 @@ int port_timing_active(void) {
 }
 
 void port_timing_st_start(void) {
+    static int session;
     int i;
 
+    port_state_new_session();
+    port_input_new_session();
+    port_timing_select(session++);
     st0 = port_vblank_count;
     active = port_timing_count > 0;
+    drift_logged = 0;
     main_index = main_count = handler_index = irq_index = stage_count = 0;
     for (i = 0; i < 4; i++) {
         callback_index[i] = 0;
     }
     if (active) {
-        port_log("[timing] replaying %d events from ST.EXE's start (vblank %u)\n", port_timing_count, st0);
+        port_log("[timing] session %d: replaying %d events from ST.EXE's start (vblank %u)\n", session - 1,
+            port_timing_count, st0);
     }
 }
 

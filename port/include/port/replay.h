@@ -51,6 +51,12 @@ extern int port_timing_count;
 
 /* the replay is running (it stops when the game leaves the trace or the trace ends) */
 int port_timing_active(void);
+/* points port_timing_events/count at the trace's n-th ST.EXE session (0 when it has none) */
+int port_timing_select(int session);
+/* an ST.EXE session starts: the next capture is its frame 0 (game/st_state_watch.c) and the
+ * next --input-sync point applies (port/platform/input.c) */
+void port_state_new_session(void);
+void port_input_new_session(void);
 /* ST.EXE's main is entered: the ST clock starts */
 void port_timing_st_start(void);
 /* ST.EXE returned: the trace (one session) is over */
@@ -76,6 +82,8 @@ static inline void port_input_sync(unsigned int vblank) {
     (void)vblank;
 }
 static inline void port_state_capture(void) {
+}
+static inline void port_state_new_session(void) {
 }
 static inline int port_timing_active(void) {
     return 0;
