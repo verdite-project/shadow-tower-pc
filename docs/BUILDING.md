@@ -32,6 +32,11 @@ cmake --build out/windows-clang
 
 The program is `out/<preset>/shadowtower(.exe)`.
 
+On Windows it is linked at a fixed base, `0x7ff600000000`, so that save states load at the same
+addresses (docs/SAVE_STATES.md). `-DST_IMAGE_BASE=<hex>` picks another base, and
+`-DST_IMAGE_BASE=ASLR` makes it relocatable. Use these for test builds: the game runs the same
+either way.
+
 The build compiles the decomp submodule as it is, at its pinned commit; the
 port never edits it and carries no patches to it. A change the port needs in
 the decomp source (one that keeps the retail build byte-identical) is made in

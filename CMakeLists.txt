@@ -467,11 +467,16 @@ if(NOT WIN32)
     target_link_options(shadowtower PRIVATE -no-pie -Wl,-z,now)
 else()
     # Save states need the program at the same address every run: no ASLR (docs/SAVE_STATES.md).
-    # The base keeps pointer bits 32..47 where ASLR put them (0x7ff6/0x7ff7), not 0x0001 as the
-    # default 0x140000000 would: the decomp still reads a few StSoundBuf/model blocks' state as
-    # the s16 at retail's offset 4 (block[2], src/game/model/model_load.c), which on a 64-bit host
-    # is those pointer bits, and model_load writes 2 there when it reads 1.
-    target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase -Wl,--image-base=0x7ff600000000)
+    # The game's correctness does not depend on the base (StVabSlot.buf once did, decomp
+    # PR #24); ST_IMAGE_BASE=<hex> or ASLR builds a test program elsewhere, whose states still
+    # work but only at that base.
+    set(ST_IMAGE_BASE "0x7ff600000000" CACHE STRING
+        "Windows image base of shadowtower.exe (hex), or ASLR for a relocatable test build")
+    if(ST_IMAGE_BASE STREQUAL "ASLR")
+        target_link_options(shadowtower PRIVATE -Wl,--dynamicbase -Wl,--high-entropy-va)
+    else()
+        target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase -Wl,--image-base=${ST_IMAGE_BASE})
+    endif()
 endif()
 if(ST_SDL3 AND WIN32)
     # the MinGW package's SDL3.dll beside the program
