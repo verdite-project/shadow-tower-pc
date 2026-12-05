@@ -18,6 +18,8 @@
 --                interpreter can: the emulated machine and the trace are the same)
 local out = os.getenv('ST_OUT')
 PCSX.settings.spu.Speed = tonumber(os.getenv('ST_SPEED') or '1')
+-- with a card of the run's own (ST_CARD, run_redux.sh) slot 2 is empty, as in the port
+if (os.getenv('ST_CARD') or '') ~= '' then PCSX.settings.emulator.Mcd2Inserted = false end
 local W = dofile(os.getenv('ST_SC_DIR') .. '/watch_gen.lua')
 local log = io.open(out .. '/drive.log', 'w')
 local function L(s) log:write(s .. '\n'); log:flush() end
@@ -171,7 +173,8 @@ BP = PCSX.addBreakpoint(0x8005735c, 'Exec', 4, 'frame', function()
 end)
 -- a frame of a loop of its own (a menu page, picking an item up): it calls frame_rate_update
 -- (0x800164b4) or world_render_frame (0x80026afc) itself, not game_loop (0x80014a30..0x80014cfc),
--- and runs no main-loop frame: captured at that call, once a main-loop frame has been
+-- and runs no main-loop frame: captured at that call, once a main-loop frame has been. The
+-- memory card screen draws with card_screen_draw (0x8002ca84) alone, captured the same way.
 local function loop_frame()
   local ra = bit.band(tonumber(PCSX.getRegisters().GPR.n.ra), 0xffffffff) % 4294967296
   if mem[0x103F0] == 3 and captures > 0 and (ra < 0x80014a30 or ra >= 0x80014cfc) then capture() end
@@ -179,6 +182,7 @@ local function loop_frame()
 end
 BP_LOOP1 = PCSX.addBreakpoint(0x800164b4, 'Exec', 4, 'loop_frame', loop_frame)
 BP_LOOP2 = PCSX.addBreakpoint(0x80026afc, 'Exec', 4, 'loop_frame', loop_frame)
+BP_LOOP3 = PCSX.addBreakpoint(0x8002ca84, 'Exec', 4, 'loop_frame', loop_frame)
 
 -- ---- The timing trace (timing.txt; README.md, "Timing replay") --------------------------------
 -- On the ST clock (vblanks since ST.EXE's main was entered), each time the game's main thread
@@ -271,6 +275,35 @@ for name, addr in pairs({ CdControl = 0x80068ce0, CdControlF = 0x80068e1c, CdCon
     if not return_bps[ra] then
       return_bps[ra] = true
       tbp(ra, 'cd_return', function()
+        local sp = u32(regs().sp)
+        local n = returns_pending[sp]
+        if n then
+          returns_pending[sp] = nil
+          T('E', n)
+        end
+      end)
+    end
+  end)
+end
+
+-- the memory card: the BIOS's card and file calls and the game's two event waits take vblanks on
+-- the PS1 (the card answers over the serial port); each call and its return on the main thread
+-- (C <function> 0, E <function>), the port's card.c and game hooks meet them (README.md, "Save
+-- and load")
+for name, addr in pairs({ _card_info = 0x80068664, _card_load = 0x80068674, _card_clear = 0x80068684,
+                          open = 0x80077eb4, lseek = 0x80077ec4, read = 0x80077ed4, write = 0x80077ee4,
+                          close = 0x80077ef4, format = 0x80077f04, nextfile = 0x80077f14,
+                          firstfile = 0x800780b4, card_wait_sw_event = 0x80060ed4,
+                          card_wait_hw_event = 0x80060f88 }) do
+  tbp(addr, name, function()
+    local r = regs()
+    if interrupt_stack() then return end
+    local ra = u32(r.ra)
+    T('C', name, 0)
+    returns_pending[u32(r.sp)] = name
+    if not return_bps[ra] then
+      return_bps[ra] = true
+      tbp(ra, 'card_return', function()
         local sp = u32(regs().sp)
         local n = returns_pending[sp]
         if n then

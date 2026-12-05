@@ -13,6 +13,15 @@ rm -rf "$out"; mkdir -p "$out"
 out=$(cd "$out" && pwd)
 plan=$(cd "$(dirname "$plan")" && pwd)/$(basename "$plan")
 export ST_OUT="$out" ST_PLAN="$plan"
+# the memory card (README.md, "Save and load"): with ST_CARD (a raw 128 KiB image, kept outside the
+# repo) the run starts from a copy of it under a home directory of its own, and leaves the card as the
+# game wrote it in $out/home/.config/pcsx-redux/memcard1.mcd (card 2 stays out); without it
+# PCSX-Redux's own cards are used
+if [ -n "${ST_CARD:-}" ]; then
+    mkdir -p "$out/home/.config/pcsx-redux"
+    cp "$ST_CARD" "$out/home/.config/pcsx-redux/memcard1.mcd"
+    export HOME="$out/home" XDG_CONFIG_HOME="$out/home/.config"
+fi
 export SDL_AUDIODRIVER=dummy
 unset DISPLAY WAYLAND_DISPLAY
 cd "$out"

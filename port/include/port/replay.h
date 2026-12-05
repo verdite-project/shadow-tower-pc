@@ -13,7 +13,7 @@
 /* one event of a timing trace (port/platform/timing_load.c) */
 typedef struct {
     char kind; /* V C c E K P Q R S D X H (timing_load.c) */
-    char name[15]; /* C/c/E/K: the SDK function */
+    char name[23]; /* C/c/E/K: the SDK function (card_wait_sw_event is the longest) */
     int clock; /* vblanks since ST.EXE's main was entered */
     int a; /* V: mode; C: command; P/Q: result; R/S/D/X: status; H: handler runs */
     int b; /* R/S/D/X: the main-loop stage the interrupt came at (-1: in a wait) */

@@ -44,4 +44,9 @@
 extern const unsigned char port_null_page[64];
 #define KF_NULL_READ(p) ((p) != 0 ? (p) : (__typeof__(p))(void *)port_null_page)
 
+/* a loop that spins until the controller interrupt sets what it polls: there are no interrupts
+ * here, so each pass is one vertical blank (port/sdk/etc.c) */
+void port_busy_wait(void);
+#define KF_BUSY_WAIT() port_busy_wait()
+
 #endif

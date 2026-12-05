@@ -319,6 +319,9 @@ void area_run_frame_hook(void);
 void game_loop(void);
 void frame_rate_update(void);
 void world_render_frame(); /* only their addresses (decomp: core/game_loop.h, world/world.h) */
+int card_wait_sw_event(void);
+int card_wait_hw_event(void); /* decomp: game/save/card.h */
+void card_screen_draw(void); /* decomp: game/save/card.h */
 extern unsigned int port_frame_hook_calls;
 
 /* the call depth of the game's code (every function -finstrument-functions sees), and
@@ -344,15 +347,29 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, 
         port_state_capture();
     }
     /* a frame of a loop of its own (a menu page, picking an item up): it calls frame_rate_update
-     * or world_render_frame itself, not game_loop, and runs no main-loop frame */
-    if ((fn == (void *)frame_rate_update || fn == (void *)world_render_frame) && !in_callback &&
+     * or world_render_frame itself, not game_loop, and runs no main-loop frame; the memory card
+     * screen draws with card_screen_draw alone */
+    if ((fn == (void *)frame_rate_update || fn == (void *)world_render_frame || fn == (void *)card_screen_draw) &&
+            !in_callback &&
             call_depth != game_loop_depth + 1 && port_frame_hook_calls > 0) {
         port_frame_hook_calls++;
         port_state_capture();
     }
+    /* the game's memory card event waits: they return when the card answers, vblanks later on the
+     * PS1 (the trace's C card_wait_*_event 0 ... E card_wait_*_event; the port's card answers at once) */
+    if (fn == (void *)card_wait_sw_event) {
+        port_timing_main('C', "card_wait_sw_event", 0);
+    } else if (fn == (void *)card_wait_hw_event) {
+        port_timing_main('C', "card_wait_hw_event", 0);
+    }
 }
 
 __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *fn, void *site) {
-    (void)fn, (void)site;
+    (void)site;
     call_depth--;
+    if (fn == (void *)card_wait_sw_event) {
+        port_timing_main('E', "card_wait_sw_event", 0);
+    } else if (fn == (void *)card_wait_hw_event) {
+        port_timing_main('E', "card_wait_hw_event", 0);
+    }
 }

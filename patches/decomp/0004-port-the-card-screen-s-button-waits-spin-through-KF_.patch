@@ -1,0 +1,86 @@
+From 219431dc34b0bad971b206da84963ced946310ce Mon Sep 17 00:00:00 2001
+From: Sean <Acranon@gmail.com>
+Date: Fri, 4 Dec 2026 21:29:27 -0600
+Subject: [PATCH] port: the card screen's button waits spin through
+ KF_BUSY_WAIT
+
+The card screen waits for a press by polling pad_state.pressed, which the
+controller interrupt sets meanwhile. KF_BUSY_WAIT() is the loop's body:
+nothing for retail (the same empty statement as before), and a port that
+runs the vertical blank on the game's own thread lets one pass there
+instead of spinning forever.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/kf/lib/abi.h        |  8 ++++++++
+ src/game/save/card_screen.c | 16 ++++++++++------
+ 2 files changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/include/kf/lib/abi.h b/include/kf/lib/abi.h
+index d4f467d0..a7cb4c6d 100644
+--- a/include/kf/lib/abi.h
++++ b/include/kf/lib/abi.h
+@@ -48,4 +48,12 @@
+  */
+ #define KF_NULL_READ(p) (p)
+ 
++/*
++ * The body of a loop that spins until the controller interrupt changes what
++ * it polls (the card screens' "press a button" waits): on the PS1 the
++ * interrupt runs meanwhile, so the loop's body is empty. A port that runs
++ * the vertical blank on the game's own thread lets one pass here.
++ */
++#define KF_BUSY_WAIT()
++
+ #endif
+diff --git a/src/game/save/card_screen.c b/src/game/save/card_screen.c
+index 6e04ee91..fb98efa5 100644
+--- a/src/game/save/card_screen.c
++++ b/src/game/save/card_screen.c
+@@ -4,6 +4,7 @@
+  * card_screen_draw (st.render).
+  * Part of ST.EXE object st.menu (config/units.toml lists its sources).
+  */
++#include <kf/lib/abi.h>
+ #include <kf/lib/address.h>
+ #include <kf/lib/null.h>
+ #include <kf/lib/types.h>
+@@ -168,8 +169,9 @@ done:
+     card_screen_draw();
+     card_screen_draw();
+     if (sp->mode & 0x80) {
+-        while (PRESSED_NOW == 0)
+-            ;
++        while (PRESSED_NOW == 0) {
++            KF_BUSY_WAIT();
++        }
+ 
+         play_cancel_sound();
+         pad_state.pressed = 0;
+@@ -178,8 +180,9 @@ done:
+     }
+ 
+     if (sp->mode & 0x8000) {
+-        while (PRESSED_NOW == 0)
+-            ;
++        while (PRESSED_NOW == 0) {
++            KF_BUSY_WAIT();
++        }
+ 
+         play_cancel_sound();
+         pad_state.pressed = 0;
+@@ -188,8 +191,9 @@ done:
+     }
+ 
+     if (sp->mode & 0xff00) {
+-        while (PRESSED_NOW == 0)
+-            ;
++        while (PRESSED_NOW == 0) {
++            KF_BUSY_WAIT();
++        }
+ 
+         play_cancel_sound();
+         pad_state.pressed = 0;
+-- 
+2.55.0.windows.1
+

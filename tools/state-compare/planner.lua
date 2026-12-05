@@ -23,6 +23,8 @@
 -- Environment: ST_OUT, ST_PLAN, ST_SPEED (default 16), ST_EVERY (log the player every n vblanks, 6)
 local out = os.getenv('ST_OUT')
 PCSX.settings.spu.Speed = tonumber(os.getenv('ST_SPEED') or '16')
+-- with a card of the run's own (ST_CARD, run_redux.sh) slot 2 is empty, as in the port
+if (os.getenv('ST_CARD') or '') ~= '' then PCSX.settings.emulator.Mcd2Inserted = false end
 local every = tonumber(os.getenv('ST_EVERY') or '6')
 local log = io.open(out .. '/plan.log', 'w')
 local sched = io.open(out .. '/schedule.txt', 'w')

@@ -37,7 +37,7 @@ emulator come from your machine.
 PCSX-Redux runs headless and silent: `-no-ui -testmode`, `SDL_AUDIODRIVER=dummy`, no `DISPLAY`. It
 runs at about real speed (a 600-frame case takes a minute; `ST_SPEED=16` lifts the speed limit, and
 gives the same capture and trace byte for byte, checked on s_idle). It keeps memory cards in its own
-configuration directory.
+configuration directory (see "Save and load").
 
 ## Running a case
 
@@ -66,7 +66,38 @@ variable.
 | `s_move_x` | `r_optxt_end` | the same, then forward, right, forward, left, turn right and left |
 | `s_main` | power-on | title, new game, then moves and turns |
 | `s_walk` | power-on | title, new game, a longer walk, then L1, R2, L2 and SQUARE |
+| `s_area` | `r_optxt_end` | the lift from area 0 to area 4 and back (the area change and its loads) |
+| `s_death` | `r_optxt_end` | killed, game over (back through TITLE.EXE and OPTXT.EXE), a new game: two ST.EXE sessions |
+| `s_combat` | `r_optxt_end` | area 4: kills a creature with the planner's `fight`, takes damage, picks up its drop |
+| `s_items` | `r_optxt_end` | the same, then the pause menu, uses the potion, the equip page (loops of their own) |
+| `s_soak` | power-on | title, new game, lift, fight, pickup, menus, lift back, death, game over, a second new game (15,000 vblanks) |
+| `s_card` | `r_optxt_end` | the menu's LOAD DATA with `ST_CARD` (a blank card in slot 1, slot 2 empty) |
 | `s_menu`, `s_new_x2` | power-on, `r_title` | make the save states |
+
+Some schedules were written by `planner.lua` (`run_plan.sh`), which plays a goal-driven plan
+(`walk_to`, `face_to`, `fight`, ...) in PCSX-Redux and writes the presses it made as a schedule.
+`ST_DEBUG=1` starts PCSX-Redux with `-debugger` (needed by the planner's `bp` and `trace16`).
+
+A schedule may hold several sessions (a `load` after the first): each session's frame 0 is synced
+on its own (the `sync` lines of `drive.log`).
+
+## Save and load
+
+`ST_CARD=<image>` (a raw 128 KiB memory card image, kept outside the repo; a blank one is
+enough) puts a copy of it in slot 1 of both sides, slot 2 empty: PCSX-Redux's configuration
+directory (`HOME` is set to the run's directory) and the port's `--card` (`port/sdk/card.c`, the
+BIOS's card file system on a file). At the end `run_case.sh` compares the two images. The card's
+calls take vblanks on the PS1 (the card answers over the serial port): state.lua records each
+BIOS card and file call and the game's `card_wait_sw_event` / `card_wait_hw_event` as `C <function>
+0` ... `E <function>`, and the port meets them in `card.c` and the timing hooks.
+
+The card screen's "press a button" waits spin on what the controller interrupt sets, with no
+VSync: each pass is one vblank in the port (`KF_BUSY_WAIT`, decomp patch 0004), so the trace's
+vblanks pass there. The screen draws with `card_screen_draw` alone; its frames are captured as a
+loop's own. PCSX-Redux's OpenBIOS writes frame 63 in `_card_clear` from a buffer holding two
+stray bytes (0x02 at 0x60, 0xff at 0x68); the port writes it zero-filled, as psx-spx documents for Sony's BIOS, so the
+images differ in those 2 bytes, which nothing reads. A save point (where the game saves) has not
+been reached by a schedule yet: s_card covers LOAD DATA with a blank card and an empty slot 2.
 
 ## Alignment
 
@@ -124,7 +155,12 @@ vblanks since ST.EXE's main was entered.
 | `c <function> <arg>`, `v` | the same calls made inside a callback | not consumed |
 | `H <times>` | the game's vblank handler ran this many times (not once) in that vblank | the handler runs that often |
 | `J <times>` | the controller interrupt (LIBPAD's vblank routine) ran this many times (not once): it can miss a vblank the game's handler does not, and the other way round | the pad is read that often; what it stores is the exchange of its previous run |
+| `C <function> 0`, `E <function>` (card) | a BIOS card or file call (`_card_info`, `open`, `read`, ...) or the game's card event wait, and its return | `port/sdk/card.c`, the timing hooks |
 | `I <stage>` | the vblank's interrupt landed in the game's code, after that many main-loop stages since the main thread's last VSync | delivered on entering the next stage |
+
+A frame of a loop of its own (a menu page, picking an item up) runs no main-loop frame: it is
+captured where the loop calls `frame_rate_update` or `world_render_frame` itself, not from
+game_loop (state.lua tells it by `ra`, the port by call depth).
 
 The stages (`watch_spec.STAGES`) are the functions game_loop and world_render_frame call in order.
 PCSX-Redux counts their entries with breakpoints; the port with `-finstrument-functions` on

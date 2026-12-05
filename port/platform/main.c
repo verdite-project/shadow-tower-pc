@@ -26,6 +26,9 @@ static void usage(void) {
         "  --max-vblanks N   stop with exit code 2 if N vblanks pass first (default 0: never)\n"
         "  -v, --verbose     log each SDK stub's first call and the images\n"
         "  --rand-seed N     the BIOS rand() seed at start (default 1)\n"
+        "  --card FILE       a memory card in slot 1: a raw 128 KiB image (PCSX-Redux .mcd),\n"
+        "                    created formatted when missing, written as the game saves\n"
+        "                    (default: no card in either slot)\n"
 #ifdef PORT_STATE_COMPARE
         "comparison with the retail game (tools/state-compare; built with ST_STATE_COMPARE):\n"
         "  --input FILE      replay pad 1 from a PCSX-Redux drive script\n"
@@ -38,6 +41,48 @@ static void usage(void) {
         "  --timing-log      log each replayed timing event (twice: also each main-loop stage)\n"
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
+}
+
+/* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
+ * always holds the card as the game left it. */
+int port_card_file_read(unsigned char *image, unsigned int size) {
+    FILE *f = fopen(port_options.card_path, "rb");
+    size_t n;
+    int extra;
+
+    if (f == NULL) {
+        return 0;
+    }
+    n = fread(image, 1, size, f);
+    extra = fgetc(f);
+    fclose(f);
+    if (n != size || extra != EOF) {
+        fprintf(stderr, "[card] %s: not a raw %u-byte memory card image\n", port_options.card_path, size);
+        return -1;
+    }
+    return 1;
+}
+
+int port_card_file_write(unsigned int offset, const unsigned char *data, unsigned int size) {
+    FILE *f = fopen(port_options.card_path, "r+b");
+    int ok;
+
+    if (f == NULL && offset == 0) {
+        f = fopen(port_options.card_path, "wb"); /* a new image: card.c writes all of it */
+    }
+    if (f == NULL) {
+        fprintf(stderr, "[card] %s: cannot open for writing\n", port_options.card_path);
+        return -1;
+    }
+    ok = fseek(f, (long)offset, SEEK_SET) == 0 && fwrite(data, 1, size, f) == size && fflush(f) == 0;
+    if (fclose(f) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
+        fprintf(stderr, "[card] %s: write failed\n", port_options.card_path);
+        return -1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -72,6 +117,8 @@ int main(int argc, char **argv) {
         } else if (strcmp(arg, "--timing-log") == 0) {
             port_options.timing_log++; /* twice: also each main-loop stage */
 #endif
+        } else if (strcmp(arg, "--card") == 0 && i + 1 < argc) {
+            port_options.card_path = argv[++i];
         } else if (strcmp(arg, "--rand-seed") == 0 && i + 1 < argc) {
             port_options.has_rand_seed = 1;
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);

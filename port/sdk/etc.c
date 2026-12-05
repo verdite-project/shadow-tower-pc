@@ -30,6 +30,13 @@ void port_vblank(void) {
     }
 }
 
+/* KF_BUSY_WAIT (port/override/kf/lib/abi.h): a pass of a loop that polls what the vblank
+ * handler or the controller interrupt sets (the card screens' "press a button"): the PS1's
+ * interrupts ran meanwhile, so one vertical blank passes (the timing trace's next vblank) */
+void port_busy_wait(void) {
+    port_vblank();
+}
+
 /* VSync(0) waits for the next vertical blank, VSync(n > 1) for the n-th since
  * the last VSync; VSync(-1) gives the vertical blanks so far, VSync(1) the
  * horizontal ones since the last (none here). */

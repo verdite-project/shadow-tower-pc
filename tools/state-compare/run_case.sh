@@ -14,6 +14,8 @@
 #   ST_WSL_DISTRO  the WSL distribution PCSX-Redux runs in, from Windows (default Decomp); empty: run
 #                  run_redux.sh directly (Linux)
 #   ST_STATES      the directory of the PCSX-Redux save states the schedules load (README.md)
+#   ST_CARD        a memory card image (raw 128 KiB, kept outside the repo): both sides start
+#                  from a copy of it in slot 1, slot 2 empty; the images are compared at the end
 #   ST_SPEED       PCSX-Redux's speed limit (default 1, real time; 16: as fast as it runs)
 #   ST_RAND_SEED   the BIOS rand() seed the port starts with (default 0: OpenBIOS)
 #   ST_INPUT_DELAY vblanks added to the input mapping (default -1: state.lua presses a button in the
@@ -41,7 +43,10 @@ fi
 if [ "$mode" != "--port-only" ]; then
     if [ -n "$ST_WSL_DISTRO" ]; then
         wsl_here=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$here")" | tr -d '\r')
+        wsl_card=
+        [ -n "${ST_CARD:-}" ] && wsl_card=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$ST_CARD")" | tr -d '\r')
         MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" \
+            ST_CARD="$wsl_card" \
             bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
     else
         "$here/run_redux.sh" "$r" "$schedule" "$frames" "$full"
@@ -67,8 +72,17 @@ if [ "${ST_TIMING:-1}" = 1 ] && [ -s "$r/timing.txt" ]; then
          paste -d' ' - - | awk '{print $1 + $2}' | paste -sd, -)
     [ -n "$st" ] && args+=(--input-st "$st")
 fi
+# ST_CARD: both start from a copy of this memory card image (slot 1; slot 2 empty), compared at the end
+if [ -n "${ST_CARD:-}" ]; then
+    cp "$ST_CARD" "$p/card.mcd"
+    args+=(--card "$p/card.mcd")
+fi
 # ST_PORT_ARGS: more port options (--timing-log, ...)
 # shellcheck disable=SC2086
 "$ST_PORT" "${args[@]}" ${ST_PORT_ARGS:-} > "$p/stdout.log" 2>&1
+if [ -n "${ST_CARD:-}" ]; then
+    cmp -s "$r/home/.config/pcsx-redux/memcard1.mcd" "$p/card.mcd" && echo "card: the images are identical" ||
+        echo "card: the images differ in $(cmp -l "$r/home/.config/pcsx-redux/memcard1.mcd" "$p/card.mcd" | wc -l) bytes (cmp -l $r/home/.config/pcsx-redux/memcard1.mcd $p/card.mcd; OpenBIOS's _card_clear leaves 2 in frame 63, README.md)"
+fi
 echo "port: $(grep '\[port\] exit' "$p/stdout.log")"
 "$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"
