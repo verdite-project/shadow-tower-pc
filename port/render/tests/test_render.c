@@ -574,14 +574,14 @@ static void run_case(const Case *c) {
 
 /* ---- M2g: picture features (MSAA, widescreen anchors) ----------------------------------------------- */
 
-static unsigned char feat_px[1024 * 240 * 4];
+static unsigned char feat_px[1708 * 960 * 4]; /* (the fill test's 16:9 at 4x) */
 /* texture sharpness: draw_modern's 3D filter, texture AA and sharp bilinear's blend */
 static int feat_filter = RF_NEAREST, feat_aniso = 1;
 static float feat_soft;
 
-/* the primitives as one record, built in modern (not the PS1 look), drawn into target 1 at w x 240 with the
+/* the primitives as one record, built in modern (not the PS1 look), drawn into target 1 at w x h with the
  * 3D `wide` times as wide as 4:3 and `samples` MSAA, read back into feat_px */
-static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples) {
+static int draw_modern_at(const RPrim *prims, int n, int w, int h, float wide, int samples) {
     static RDrawList list;
     static RDrawOut out;
     static const float black[3] = { 0, 0, 0 };
@@ -606,7 +606,7 @@ static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples
     ctx.wide = wide;
     list.path_mask = R_PATH_ALL;
     render_build(&ctx, &list, &out);
-    if (render_backend_gl.begin(1, w, 240, black) != 0) {
+    if (render_backend_gl.begin(1, w, h, black) != 0) {
         return -1;
     }
     memset(&u, 0, sizeof u);
@@ -622,10 +622,14 @@ static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples
     u.far_z = 1048576;
     u.wide = wide;
     render_draw_out_ms(&render_backend_gl, &out, &u, samples, black);
-    if (render_backend_gl.read_rgba(1, feat_px, sizeof feat_px, &rw, &rh) != 0 || rw != w || rh != 240) {
+    if (render_backend_gl.read_rgba(1, feat_px, sizeof feat_px, &rw, &rh) != 0 || rw != w || rh != h) {
         return -1;
     }
     return 0;
+}
+
+static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples) {
+    return draw_modern_at(prims, n, w, 240, wide, samples);
 }
 
 static const unsigned char *feat_at(int w, int x, int y) {
@@ -715,6 +719,120 @@ static void test_widescreen(void) {
     CHECK(c[0] > 200 && c[2] > 200, "widescreen: the view axis at the picture's centre (%d,%d,%d)", c[0], c[1], c[2]);
     c = feat_at(w, w / 2 + 14, 120);
     CHECK(c[0] < 50, "widescreen: Hor+ keeps the 3D's scale (%d,%d,%d)", c[0], c[1], c[2]);
+}
+
+/* the primitives render_build extends past the screen's left or top edge, in modern or the PS1 look (bit i:
+ * primitive i) */
+static unsigned fill_flags(const RPrim *prims, int n, int ps1_look) {
+    static RDrawList list;
+    static RDrawOut out;
+    RenderSettings s;
+    RDrawCtx ctx;
+    unsigned bits = 0;
+    int i, k;
+
+    port_hook_frame_begin();
+    for (i = 0; i < n; i++) {
+        render_rec_prim(R_ID(R_KIND_TEST, i + 1, 0, 0), &prims[i]);
+    }
+    port_hook_frame_draw();
+    memset(&s, 0, sizeof s);
+    s.draw_only = R_PATH_ALL;
+    s.ps1_look = ps1_look;
+    ctx.cur = render_latest();
+    ctx.prev = NULL;
+    ctx.t = 1.0f;
+    ctx.settings = &s;
+    ctx.wide = 1.0f;
+    list.path_mask = R_PATH_ALL;
+    render_build(&ctx, &list, &out);
+    /* (told apart by their colour) */
+    for (k = 0; k < out.nverts; k++) {
+        const RGpuVertex *v = &out.verts[k];
+
+        for (i = 0; i < n; i++) {
+            if (v->r == prims[i].v[0].r && v->g == prims[i].v[0].g && v->b == prims[i].v[0].b &&
+                    (v->x < 0.0f || v->y < 0.0f)) {
+                bits |= 1u << i;
+            }
+        }
+    }
+    return bits;
+}
+
+static void test_fills(void) {
+    /* the owner's black screen between areas (2026-12-05): retail's fades are 0,0 .. 320,240 quads; the
+     * half-pixel offset of the 2D moved them half a logical pixel right and down, so at 2560x1440 4 columns
+     * at the left and 3 rows at the top showed the world. In modern a primitive spanning the screen's width
+     * or height is a fill and covers the picture's edges; other 2D is unchanged; the PS1 look is as it
+     * was. Drawn at 4x (1280x960, 4:3) and 16:9 (1707x960); then a textured full-screen quad samples
+     * inside the screen exactly as a smaller one does */
+    RPrim p[4];
+    static const int sizes[2] = { 1280, 1707 };
+    int pass, w, h = 960, x, y, bad;
+    const unsigned char *c;
+
+    p[0] = quad_prim(0, 0, 320, 240, 255, 255, 255);  /* a full-screen fade */
+    p[1] = quad_prim(0, 0, 320, 10, 255, 0, 0);       /* a band across the top */
+    p[2] = quad_prim(0, 0, 10, 240, 0, 255, 0);       /* a band down the left side */
+    p[3] = quad_prim(100, 100, 110, 110, 0, 0, 255);  /* a sprite: keeps the offset */
+    CHECK(fill_flags(p, 4, 0) == 7u, "fills: modern flags the screen-spanning primitives only (%x)", fill_flags(p, 4, 0));
+    CHECK(fill_flags(p, 4, 1) == 0u, "fills: the PS1 look flags none (%x)", fill_flags(p, 4, 1));
+    for (pass = 0; pass < 2; pass++) {
+        w = sizes[pass];
+        CHECK(draw_modern_at(p, 1, w, h, (float)w * 3.0f / (4.0f * (float)h), 0) == 0, "fills %d: drawn", w);
+        bad = 0;
+        for (y = 0; y < h; y++) {
+            for (x = 0; x < w; x++) {
+                c = feat_at(w, x, y);
+                bad += c[0] < 250 || c[1] < 250 || c[2] < 250;
+            }
+        }
+        CHECK(bad == 0, "fills %dx%d: the full-screen quad covers every pixel (%d not)", w, h, bad);
+        CHECK(draw_modern_at(p + 1, 2, w, h, (float)w * 3.0f / (4.0f * (float)h), 0) == 0, "fills %d: drawn", w);
+        c = feat_at(w, 0, 0);
+        CHECK(c[0] > 200 || c[1] > 200, "fills %d: the bands reach the top-left corner (%d,%d,%d)", w, c[0], c[1], c[2]);
+        /* (a band only the screen's height, not its width, stays with the 4:3 screen in the middle: its
+         * left edge is the 4:3 screen's, without the offset) */
+        c = feat_at(w, (w - 1280 + 1) / 2, h / 2);
+        CHECK(c[1] > 200 && c[0] < 50, "fills %d: the side band reaches the 4:3 screen's left edge (%d,%d,%d)", w, c[0],
+            c[1], c[2]);
+        c = feat_at(w, w - 1, 0);
+        CHECK(c[0] > 200 && c[1] < 50, "fills %d: the top band reaches the top-right corner (%d,%d,%d)", w, c[0], c[1], c[2]);
+        c = feat_at(w, (w - 1280 + 1) / 2, h - 1);
+        CHECK(c[1] > 200, "fills %d: the side band reaches the bottom (%d,%d,%d)", w, c[0], c[1], c[2]);
+    }
+    /* a textured full-screen quad (4-bit checks, 8 texels each, one texel a logical pixel) against the
+     * same texture on a quad one pixel short of each edge (not a fill): every pixel inside matches */
+    {
+        RPrim t[2];
+        static unsigned char ref[1280 * 960 * 4];
+
+        t[0] = textured(quad_prim(1, 1, 319, 239, 128, 128, 128), TP4, CLUT4, 0, 1, 0, 239);
+        t[0].v[0].u = t[0].v[2].u = 0.75f; /* (u = 0.75 x: three texels every four logical pixels) */
+        t[0].v[1].u = t[0].v[3].u = 239.25f;
+        CHECK(draw_modern_at(t, 1, 1280, 960, 1.0f, 0) == 0, "fills: textured reference drawn");
+        memcpy(ref, feat_px, sizeof ref);
+        t[1] = textured(quad_prim(0, 0, 320, 240, 128, 128, 128), TP4, CLUT4, 0, 0, 240, 240);
+        CHECK(fill_flags(t + 1, 1, 0) == 1u, "fills: the textured full-screen quad is extended");
+        CHECK(draw_modern_at(t + 1, 1, 1280, 960, 1.0f, 0) == 0, "fills: textured full-screen drawn");
+        bad = 0;
+        for (y = 8; y < 952; y++) {
+            for (x = 8; x < 1272; x++) {
+                bad += memcmp(&ref[((size_t)y * 1280 + (size_t)x) * 4], feat_at(1280, x, y), 4) != 0;
+            }
+        }
+        CHECK(bad == 0, "fills: the textured fill samples inside the screen as before (%d pixels differ)", bad);
+        c = feat_at(1280, 0, 0);
+        CHECK(c[3] != 0 || c[0] != 0 || c[1] != 0 || c[2] != 0, "fills: and covers the top-left pixel (%d,%d,%d)", c[0],
+            c[1], c[2]);
+    }
+    /* the sprite at 4x 4:3: 100.5 .. 110.5 logical pixels (the offset kept), columns 402 .. 441 */
+    CHECK(draw_modern_at(p + 3, 1, 1280, 960, 1.0f, 0) == 0, "fills: sprite drawn");
+    c = feat_at(1280, 401, 420);
+    CHECK(c[2] < 50, "fills: the sprite keeps the half-pixel offset (column 401: %d)", c[2]);
+    c = feat_at(1280, 402, 420);
+    CHECK(c[2] > 200, "fills: the sprite starts at column 402 (%d)", c[2]);
 }
 
 /* ---- texture sharpness: sharp bilinear, bicubic, texture AA (docs/M2_TEXTURES.md) ---------------------- */
@@ -887,6 +1005,7 @@ static int gl_tests(void) {
     }
     test_msaa();
     test_widescreen();
+    test_fills();
     test_texture_filters();
     render_backend_gl.shutdown();
     SDL_GL_DestroyContext(gl);

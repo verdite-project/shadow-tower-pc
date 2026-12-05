@@ -178,6 +178,60 @@ static void add_batch(RDrawOut *out, int first, int count, int blend, int test, 
     b->pass = (r_u8)pass;
 }
 
+/* A screen-space fill in modern (a fade, a tint, a black screen, a menu backdrop: a primitive spanning the
+ * logical screen's width or height). The 2D is drawn half a logical pixel right and down (the shader's PIX:
+ * the PS1 samples a pixel at its corner), which at the PS1's 1x moves no edge but at 2560x1440 left 4
+ * columns at the left and 3 rows at the top uncovered: the world showed through the black screen between
+ * areas. So the corners at or past the screen's left and top edges move one logical pixel further out,
+ * their texture coordinates (and Gouraud colours) carried along the primitive's own gradients: inside the
+ * screen every pixel samples what it did, and the extra pixels take the edge's. The texel rectangle stays
+ * the corners' own, so they never reach outside it. 0 when the corners give no gradient (a degenerate
+ * triangle): drawn as it is */
+static int extend_fill(const RPrim *p, int n, RVertex *ev) {
+    const RVertex *a = &p->v[0], *b = &p->v[1], *c = &p->v[2];
+    float det = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
+    float attr[3][5], grad[5][2];
+    int i, k;
+
+    if (det == 0.0f) {
+        return 0;
+    }
+    for (i = 0; i < 3; i++) {
+        attr[i][0] = p->v[i].u;
+        attr[i][1] = p->v[i].v;
+        attr[i][2] = p->v[i].r;
+        attr[i][3] = p->v[i].g;
+        attr[i][4] = p->v[i].b;
+    }
+    for (k = 0; k < 5; k++) {
+        float d1 = attr[1][k] - attr[0][k], d2 = attr[2][k] - attr[0][k];
+
+        grad[k][0] = (d1 * (c->y - a->y) - d2 * (b->y - a->y)) / det; /* per logical pixel in x */
+        grad[k][1] = (d2 * (b->x - a->x) - d1 * (c->x - a->x)) / det; /* in y */
+    }
+    for (i = 0; i < n; i++) {
+        float dx = p->v[i].x <= 0.0f ? -1.0f : 0.0f, dy = p->v[i].y <= 0.0f ? -1.0f : 0.0f;
+
+        ev[i] = p->v[i];
+        ev[i].x += dx;
+        ev[i].y += dy;
+        if (p->flags & R_PRIM_TEXTURED) {
+            ev[i].u += grad[0][0] * dx + grad[0][1] * dy;
+            ev[i].v += grad[1][0] * dx + grad[1][1] * dy;
+        }
+        if (p->flags & R_PRIM_GOURAUD) {
+            r_u8 *rgb[3] = { &ev[i].r, &ev[i].g, &ev[i].b };
+
+            for (k = 0; k < 3; k++) {
+                float x = (float)*rgb[k] + grad[2 + k][0] * dx + grad[2 + k][1] * dy;
+
+                *rgb[k] = (r_u8)((x < 0.0f ? 0.0f : x > 255.0f ? 255.0f : x) + 0.5f);
+            }
+        }
+    }
+    return 1;
+}
+
 void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
     static int *order;
     static int order_cap;
@@ -223,8 +277,10 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
         int depth, first = out->nverts, count, quad = (p->flags & R_PRIM_QUAD) != 0, merge = 1;
         r_u16 flags = 0;
         static const int tri[2][3] = { { 0, 1, 2 }, { 1, 2, 3 } };
-        int t, j;
+        int t, j, fill;
         r_u8 rect[4] = { 255, 255, 0, 0 };
+        RVertex ext[4];
+        const RVertex *vs;
 
         /* a new layer starts a new batch (the backend clears depth between some) */
         while (layer < R_LAYER_COUNT - 1 && k >= layer_first[layer + 1]) {
@@ -258,21 +314,29 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
             flags |= ctx->settings->filter_2d == RF_BILINEAR ? RGV_BILINEAR : RGV_NEAREST;
         }
         /* M2g: where a screen-space primitive sits in a widescreen picture (R_ANCHOR_*): automatic is
-         * centred with the 3D, or across the whole width when it covers the screen's (fades, tints) */
+         * centred with the 3D, or across the whole width when it covers the screen's (fades, tints).
+         * In modern a primitive that spans the logical screen's width or height (a fade, a tint, a black
+         * screen, a menu backdrop) is a fill and reaches the picture's edges (extend_fill) */
+        fill = 0;
         if (p->space == R_SPACE_SCREEN) {
-            int anchor = p->anchor;
+            int anchor = p->anchor, across;
+            float lo = p->v[0].x, hi = p->v[0].x, top = p->v[0].y, bottom = p->v[0].y;
+            float sw = ctx->cur != NULL ? (float)ctx->cur->screen_w : 320.0f;
+            float sh = ctx->cur != NULL ? (float)ctx->cur->screen_h : 240.0f;
 
+            for (j = 1; j < (quad ? 4 : 3); j++) {
+                lo = p->v[j].x < lo ? p->v[j].x : lo;
+                hi = p->v[j].x > hi ? p->v[j].x : hi;
+                top = p->v[j].y < top ? p->v[j].y : top;
+                bottom = p->v[j].y > bottom ? p->v[j].y : bottom;
+            }
+            across = lo <= 0.0f && hi >= sw;
             if (anchor == R_ANCHOR_AUTO) {
-                float lo = p->v[0].x, hi = p->v[0].x, sw = ctx->cur != NULL ? (float)ctx->cur->screen_w : 320.0f;
-
-                for (j = 1; j < (quad ? 4 : 3); j++) {
-                    lo = p->v[j].x < lo ? p->v[j].x : lo;
-                    hi = p->v[j].x > hi ? p->v[j].x : hi;
-                }
-                anchor = lo <= 0.0f && hi >= sw ? R_ANCHOR_STRETCH : R_ANCHOR_CENTRE;
+                anchor = across ? R_ANCHOR_STRETCH : R_ANCHOR_CENTRE;
             }
             flags |= (r_u16)((anchor == R_ANCHOR_LEFT ? 1 : anchor == R_ANCHOR_RIGHT ? 2 : anchor == R_ANCHOR_STRETCH ? 3 : 0)
                              << RGV_ANCHOR_SHIFT);
+            fill = !ctx->settings->ps1_look && (across || (top <= 0.0f && bottom >= sh));
         }
         /* the texel rectangle the corners span (bilinear and the modern nearest stay inside it, so a face
          * never picks up its texture page neighbour) */
@@ -286,9 +350,10 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
             rect[2] = u > rect[2] ? (r_u8)u : rect[2];
             rect[3] = w > rect[3] ? (r_u8)w : rect[3];
         }
+        vs = fill && extend_fill(p, quad ? 4 : 3, ext) ? ext : p->v;
         for (t = 0; t < (quad ? 2 : 1); t++) {
             for (j = 0; j < 3; j++) {
-                const RVertex *v = &p->v[tri[t][j]];
+                const RVertex *v = &vs[tri[t][j]];
 
                 put_vertex(&out->verts[out->nverts++], p, v, (p->flags & R_PRIM_GOURAUD) ? v : &p->v[0], flags, rect);
             }
