@@ -1,0 +1,47 @@
+/*
+ * The F1 menu (port/ui/menu.cpp, docs/F1_MENU.md): Dear ImGui over the game's picture, drawn into the window
+ * after the picture of either renderer (never into a record's target, so never in --dump-frames, --dump-pictures
+ * or --render-compare). Its settings are the settings file's keys (render_set_option); its tools tab calls the
+ * save states', quick saves' and teleport's own functions.
+ *
+ * Everything runs on the host's stack at the vblank (platform_vblank and what it calls). Host code.
+ */
+#ifndef PORT_MENU_H
+#define PORT_MENU_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* --ui-open TAB, --ui-shot TAB@VBLANK[,...], --ui-shot-dir DIR, --ui-set VBLANK:KEY=VALUE[,...]; 1: taken */
+int menu_parse_option(int argc, char **argv, int *i);
+const char *menu_usage(void);
+
+/* after the window's GL context is made (platform_sdl.c's create_gl): 0 when ready. Headless it starts only when
+ * an --ui option asks for it */
+int menu_init(void *sdl_window, void *sdl_gl_context, int es, int headless);
+/* before the context goes */
+void menu_shutdown(void);
+
+/* platform_sdl.c's event loop gives every event here first: 1 when the menu took it (F1, L3 + R3, and while the
+ * menu is open every key, mouse and controller event but F11) */
+int menu_event(const void *sdl_event);
+/* the pad's buttons as the game may see them: none while the menu is open, and after it closes none of those still
+ * held from the menu until they are let go */
+unsigned int menu_pad_filter(unsigned int held);
+/* 1 while the menu is open (the game gets no input; the keyboard's Tab does not fast forward) */
+int menu_holds_input(void);
+/* 1 while the game is to be held still: the menu is open, the menu_pause setting is on, it is not a headless
+ * screenshot run, and no save state, quick save or teleport request waits for the game */
+int menu_paused(void);
+/* each vblank (host): the --ui-open, --ui-shot and --ui-set due */
+void menu_vblank(void);
+/* after a picture was drawn into framebuffer fbo (w x h pixels), before it is shown: the menu, the FPS counter,
+ * and a --ui-shot picture when one is due */
+void menu_draw(unsigned int fbo, int w, int h);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

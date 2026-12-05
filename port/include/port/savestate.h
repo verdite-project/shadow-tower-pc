@@ -31,6 +31,10 @@ void port_state_request_load_file(const char *path);
 /* The slot F5 and F7 use (F6 and Shift+F6 change it), and F2/F4's (the same number). */
 int port_state_slot(void);
 void port_state_set_slot(int slot);
+/* 1 while a save or load request waits for its safe point (the F1 menu lets the game run until it is taken) */
+int port_state_pending(void);
+/* slot's file (it may not exist) */
+void port_state_slot_file(int slot, char *out, int size);
 /* The last thing a request did ("State saved: slot 1", or why not), and the vblank it was set at. */
 const char *port_state_message(void);
 /* sets the message (a line in the log too) and shows it on the screen for a few seconds */

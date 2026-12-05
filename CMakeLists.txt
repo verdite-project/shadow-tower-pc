@@ -475,6 +475,28 @@ if(ST_SDL3)
     target_sources(st_platform PRIVATE port/platform/platform_sdl.c port/platform/present_gl.c)
     target_compile_definitions(st_platform PRIVATE ST_HAVE_GL=1)
     target_link_libraries(st_platform PUBLIC SDL3::SDL3)
+    # The F1 menu (port/ui, docs/F1_MENU.md): Dear ImGui (third_party/imgui, as released) with its SDL3 and
+    # OpenGL 3 backends, in C++ without exceptions or RTTI
+    enable_language(CXX)
+    add_library(st_imgui STATIC
+        third_party/imgui/imgui.cpp
+        third_party/imgui/imgui_draw.cpp
+        third_party/imgui/imgui_tables.cpp
+        third_party/imgui/imgui_widgets.cpp
+        third_party/imgui/backends/imgui_impl_sdl3.cpp
+        third_party/imgui/backends/imgui_impl_opengl3.cpp)
+    target_include_directories(st_imgui PUBLIC third_party/imgui)
+    target_link_libraries(st_imgui PUBLIC SDL3::SDL3)
+    set_target_properties(st_imgui PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+    target_compile_options(st_imgui PRIVATE -fno-exceptions -fno-rtti)
+    target_sources(st_platform PRIVATE port/ui/menu.cpp port/ui/menu_controls.cpp)
+    set_source_files_properties(port/ui/menu.cpp port/ui/menu_controls.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-exceptions;-fno-rtti;-std=c++17")
+    target_link_libraries(st_platform PUBLIC st_imgui)
+    if(WIN32)
+        # (llvm-mingw: the C++ runtime and its unwinder linked in: no libc++.dll or libunwind.dll beside the program)
+        target_link_options(st_platform INTERFACE -static-libstdc++ -static-libgcc)
+    endif()
 else()
     target_sources(st_platform PRIVATE port/platform/platform_none.c)
 endif()
@@ -716,6 +738,25 @@ if(ST_TEST_DISC)
         --msaa 2)
     set_tests_properties(render_settings_file PROPERTIES PASS_REGULAR_EXPRESSION
         "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, draw distance 2")
+    # the F1 menu (docs/F1_MENU.md): its pictures headless over play in both renderers, at the window's resolution;
+    # its settings written into the settings file as the menu writes them
+    if(ST_SDL3)
+        add_test(NAME menu_shot_native COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+            --max-vblanks 700 --renderer native --window 1280x720 --ui-shot display@500,tools@560
+            --ui-shot-dir ${CMAKE_BINARY_DIR}/test_render)
+        set_tests_properties(menu_shot_native PROPERTIES PASS_REGULAR_EXPRESSION
+            "1280x720, [^
+]*ui_display_000500.png.*1280x720, [^
+]*ui_tools_000560.png")
+        add_test(NAME menu_shot_oracle COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+            --max-vblanks 700 --window 800x600 --ui-shot graphics@500 --ui-shot-dir ${CMAKE_BINARY_DIR}/test_render)
+        set_tests_properties(menu_shot_oracle PROPERTIES PASS_REGULAR_EXPRESSION "800x600, [^
+]*ui_graphics_000500.png")
+        add_test(NAME menu_settings
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${CMAKE_BINARY_DIR}/test_render
+                -DDISC=${ST_TEST_DISC} -DSRC=${CMAKE_SOURCE_DIR}/tools/state_tests/menu_settings.ini
+                -P ${CMAKE_SOURCE_DIR}/cmake/menu_settings.cmake)
+    endif()
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
     add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
@@ -796,6 +837,15 @@ if(ST_TEST_DISC)
     st_state_test(area0_highfps 1000 2000 "--skip-frontend;--renderer;native;--display-hz;240")
     st_state_test(combat_highfps 400 1000 "--skip-frontend;--teleport;20;--renderer;native;--display-hz;240;--extrapolate-camera;1"
         start "--skip-frontend;--renderer;native;--display-hz;240")
+    # the F1 menu open (two of its pictures between the states) changes nothing in the game: the run that loads the
+    # first state without the menu reaches the same second state (both renderers)
+    if(ST_SDL3)
+        st_state_test(menu_native 1000 2000
+            "--skip-frontend;--renderer;native;--ui-shot;tools@1100,display@1600;--ui-shot-dir;${state_dir}" start
+            "--skip-frontend;--renderer;native")
+        st_state_test(menu_oracle 1000 2000 "--skip-frontend;--ui-shot;graphics@1100;--ui-shot-dir;${state_dir}" start
+            "--skip-frontend")
+    endif()
     # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
     # the boot movie's first frames, in the opening movie with its XA, in the title
     st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
