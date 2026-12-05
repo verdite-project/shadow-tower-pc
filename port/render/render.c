@@ -45,6 +45,23 @@ extern int port_program_current; /* game/st_overlay.c: the running program (3 = 
 #define TEXTURE_AA_DEFAULT_NAME "4"
 #define SHARPNESS_DEFAULT 100
 #define SHARPNESS_DEFAULT_NAME "100"
+/* lighting (docs/M2_LIGHTING.md): the defaults (the menu's and the settings file's) */
+#define SMOOTH_SHADING_DEFAULT 1
+#define SMOOTH_SHADING_DEFAULT_NAME "1"
+#define TEXTURE_DEBAND_DEFAULT 1
+#define TEXTURE_DEBAND_DEFAULT_NAME "1"
+#define DITHER_DEFAULT 1
+#define DITHER_DEFAULT_NAME "1"
+#define FOG_RADIAL_DEFAULT 0
+#define FOG_RADIAL_DEFAULT_NAME "planar"
+#define DARKNESS_DEFAULT 0
+#define DARKNESS_DEFAULT_NAME "0"
+#define SSAO_DEFAULT 0
+#define SSAO_DEFAULT_NAME "0"
+#define VIGNETTE_DEFAULT 0
+#define VIGNETTE_DEFAULT_NAME "0"
+#define FILM_GRAIN_DEFAULT 0
+#define FILM_GRAIN_DEFAULT_NAME "0"
 
 RenderSettings render_settings = {
     RENDER_ORACLE, /* mode */
@@ -75,6 +92,14 @@ RenderSettings render_settings = {
     100,           /* ui_scale: percent */
     TEXTURE_AA_DEFAULT, /* texture_aa */
     SHARPNESS_DEFAULT, /* sharpness */
+    SMOOTH_SHADING_DEFAULT, /* smooth_shading */
+    TEXTURE_DEBAND_DEFAULT, /* texture_deband */
+    DITHER_DEFAULT, /* dither */
+    FOG_RADIAL_DEFAULT, /* fog_radial */
+    DARKNESS_DEFAULT, /* darkness */
+    SSAO_DEFAULT, /* ssao */
+    VIGNETTE_DEFAULT, /* vignette */
+    FILM_GRAIN_DEFAULT, /* film_grain */
     1,             /* message_dim: modern */
 };
 
@@ -141,6 +166,34 @@ static int parse_paths(const char *s, unsigned int *mask) {
     return 0;
 }
 
+/* "0" .. "100" into *out; -1: not one */
+static int percent(const char *value, int *out) {
+    char *end;
+    long n = strtol(value, &end, 10);
+
+    if (strcmp(value, "off") == 0) {
+        *out = 0;
+        return 0;
+    }
+    if (end == value || *end != 0 || n < 0 || n > 100) {
+        return -1;
+    }
+    *out = (int)n;
+    return 0;
+}
+
+/* "0" / "1" (also "off" / "on") into *out; -1: neither */
+static int on_off(const char *value, int *out) {
+    if (strcmp(value, "0") == 0 || strcmp(value, "off") == 0) {
+        *out = 0;
+    } else if (strcmp(value, "1") == 0 || strcmp(value, "on") == 0) {
+        *out = 1;
+    } else {
+        return -1;
+    }
+    return 0;
+}
+
 static int set_option(const char *key, const char *value) {
     if (strcmp(key, "renderer") == 0) {
         if (strcmp(value, "oracle") == 0) {
@@ -183,7 +236,10 @@ static int set_option(const char *key, const char *value) {
         }
         render_settings.draw_distance = (float)d; /* modern: the fog's far distance and the world's range */
     } else if (strcmp(key, "debug") == 0) {
-        render_settings.debug = strcmp(value, "vram") == 0 ? RENDER_DEBUG_VRAM : RENDER_DEBUG_NONE;
+        render_settings.debug = strcmp(value, "vram") == 0 ? RENDER_DEBUG_VRAM
+            : strcmp(value, "lighting") == 0 ? RENDER_DEBUG_LIGHTING
+            : strcmp(value, "albedo") == 0 ? RENDER_DEBUG_ALBEDO
+            : strcmp(value, "occlusion") == 0 ? RENDER_DEBUG_OCCLUSION : RENDER_DEBUG_NONE;
     } else if (strcmp(key, "msaa") == 0) {
         int n = strcmp(value, "off") == 0 ? 0 : atoi(value);
 
@@ -276,8 +332,30 @@ static int set_option(const char *key, const char *value) {
             return -1;
         }
         render_settings.sharpness = (int)n;
+    } else if (strcmp(key, "smooth_shading") == 0) {
+        return on_off(value, &render_settings.smooth_shading);
+    } else if (strcmp(key, "texture_deband") == 0) {
+        return on_off(value, &render_settings.texture_deband);
+    } else if (strcmp(key, "dither") == 0) {
+        return on_off(value, &render_settings.dither);
+    } else if (strcmp(key, "fog_shape") == 0) {
+        if (strcmp(value, "planar") == 0) {
+            render_settings.fog_radial = 0;
+        } else if (strcmp(value, "radial") == 0) {
+            render_settings.fog_radial = 1;
+        } else {
+            return -1;
+        }
+    } else if (strcmp(key, "darkness") == 0) {
+        return percent(value, &render_settings.darkness);
+    } else if (strcmp(key, "ssao") == 0) {
+        return percent(value, &render_settings.ssao);
+    } else if (strcmp(key, "vignette") == 0) {
+        return percent(value, &render_settings.vignette);
+    } else if (strcmp(key, "film_grain") == 0) {
+        return percent(value, &render_settings.film_grain);
     } else if (strcmp(key, "message_dim") == 0) {
-        render_settings.message_dim = atoi(value) != 0;
+        return on_off(value, &render_settings.message_dim);
     } else {
         return -1;
     }
@@ -292,6 +370,7 @@ static const char *const option_names[] = {
     "renderer", "ps1_look", "window", "fullscreen", "aspect", "scale", "msaa", "supersample", "filter", "filter_2d",
     "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
     "display_hz", "volume", "menu_pause", "show_fps", "ui_scale", "texture_aa", "sharpness",
+    "smooth_shading", "texture_deband", "dither", "fog_shape", "darkness", "ssao", "vignette", "film_grain",
     "message_dim",
 };
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
@@ -363,7 +442,9 @@ int render_get_option(const char *key, char *out, int size) {
     } else if (strcmp(key, "draw_distance") == 0) {
         snprintf(out, (size_t)size, "%g", (double)s->draw_distance);
     } else if (strcmp(key, "debug") == 0) {
-        snprintf(out, (size_t)size, "%s", s->debug == RENDER_DEBUG_VRAM ? "vram" : "none");
+        snprintf(out, (size_t)size, "%s", s->debug == RENDER_DEBUG_VRAM ? "vram" : s->debug == RENDER_DEBUG_LIGHTING ?
+            "lighting" : s->debug == RENDER_DEBUG_ALBEDO ? "albedo" : s->debug == RENDER_DEBUG_OCCLUSION ? "occlusion"
+            : "none");
     } else if (strcmp(key, "interpolate") == 0) {
         snprintf(out, (size_t)size, "%d", s->interpolate);
     } else if (strcmp(key, "vsync") == 0) {
@@ -386,6 +467,22 @@ int render_get_option(const char *key, char *out, int size) {
         snprintf(out, (size_t)size, "%d", s->texture_aa);
     } else if (strcmp(key, "sharpness") == 0) {
         snprintf(out, (size_t)size, "%d", s->sharpness);
+    } else if (strcmp(key, "smooth_shading") == 0) {
+        snprintf(out, (size_t)size, "%d", s->smooth_shading);
+    } else if (strcmp(key, "texture_deband") == 0) {
+        snprintf(out, (size_t)size, "%d", s->texture_deband);
+    } else if (strcmp(key, "dither") == 0) {
+        snprintf(out, (size_t)size, "%d", s->dither);
+    } else if (strcmp(key, "fog_shape") == 0) {
+        snprintf(out, (size_t)size, "%s", s->fog_radial ? "radial" : "planar");
+    } else if (strcmp(key, "darkness") == 0) {
+        snprintf(out, (size_t)size, "%d", s->darkness);
+    } else if (strcmp(key, "ssao") == 0) {
+        snprintf(out, (size_t)size, "%d", s->ssao);
+    } else if (strcmp(key, "vignette") == 0) {
+        snprintf(out, (size_t)size, "%d", s->vignette);
+    } else if (strcmp(key, "film_grain") == 0) {
+        snprintf(out, (size_t)size, "%d", s->film_grain);
     } else if (strcmp(key, "message_dim") == 0) {
         snprintf(out, (size_t)size, "%d", s->message_dim);
     } else {
@@ -502,7 +599,10 @@ static const struct {
     { "--supersample", "supersample" }, { "--aspect", "aspect" }, { "--window", "window" },
     { "--interpolate", "interpolate" }, { "--vsync", "vsync" }, { "--frame-cap", "frame_cap" },
     { "--extrapolate-camera", "extrapolate_camera" }, { "--display-hz", "display_hz" },
-    { "--texture-aa", "texture_aa" }, { "--sharpness", "sharpness" }, { "--message-dim", "message_dim" },
+    { "--texture-aa", "texture_aa" }, { "--sharpness", "sharpness" },
+    { "--smooth-shading", "smooth_shading" }, { "--texture-deband", "texture_deband" }, { "--dither", "dither" },
+    { "--fog-shape", "fog_shape" }, { "--darkness", "darkness" }, { "--ssao", "ssao" }, { "--vignette", "vignette" },
+    { "--film-grain", "film_grain" }, { "--message-dim", "message_dim" },
 };
 
 static void cmdline_set(const char *key, const char *value) {
@@ -593,7 +693,17 @@ const char *render_usage(void) {
            "                    the logos, the loading picture) scaled to the window (default bilinear)\n"
            "  --draw-distance N native, modern: extend the view N times (1..16; default 1: retail's fog and\n"
            "                    the map's range cut; creatures and objects keep retail's)\n"
-           "  --render-debug vram  native: show the VRAM store\n"
+           "  --render-debug vram|lighting|albedo|occlusion  native: show the VRAM store; or the 3D's light and\n"
+           "                    depth cue alone on grey textures (lighting), its textures alone, unlit (albedo), or\n"
+           "                    the ambient occlusion alone (occlusion, with --ssao)\n"
+           "  --smooth-shading 0|1  native, modern: curved flat-lit world faces lit per corner (default " SMOOTH_SHADING_DEFAULT_NAME ")\n"
+           "  --texture-deband 0|1  native, modern, filters sharp/nearest: dark texel steps smoothed (default " TEXTURE_DEBAND_DEFAULT_NAME ")\n"
+           "  --dither 0|1      native, modern: the 3D at 10 bits, dithered to 8 (no banding; default " DITHER_DEFAULT_NAME ")\n"
+           "  --fog-shape planar|radial  native, modern: the depth cue by camera z (retail) or by distance\n"
+           "                    from the eye (default " FOG_RADIAL_DEFAULT_NAME ")\n"
+           "  --darkness N      native, modern: deeper shadows, 0..100 (default " DARKNESS_DEFAULT_NAME ")\n"
+           "  --ssao N          native, modern: ambient occlusion on the world, 0 (off)..100 (default " SSAO_DEFAULT_NAME ")\n"
+           "  --vignette N, --film-grain N  native, modern: 0 (off)..100 (default " VIGNETTE_DEFAULT_NAME ", " FILM_GRAIN_DEFAULT_NAME ")\n"
            "  --msaa N          native: multisampling of the 3D, 0 (off), 2, 4 (default) or 8\n"
            "  --supersample N   native: draw at N times the window and filter down (1..4; default 1: off)\n"
            "  --aspect A        native: the picture's shape: auto (default: the window's, Hor+, when wider\n"
@@ -652,7 +762,24 @@ static const char settings_template[] =
     "texture_aa = " TEXTURE_AA_DEFAULT_NAME "\n"
     "# filter = sharp: 100 texels meet across one pixel (crispest) .. 0 (as bilinear)\n"
     "sharpness = " SHARPNESS_DEFAULT_NAME "\n"
-    "# none, or vram (the VRAM store over the picture)\n"
+    "# lighting (docs/M2_LIGHTING.md), modern only:\n"
+    "# curved flat-lit world faces (faceted pillars, caves) lit smoothly per corner: 0, 1\n"
+    "smooth_shading = " SMOOTH_SHADING_DEFAULT_NAME "\n"
+    "# filters sharp and nearest: the dark steps of the shadows painted into the textures smoothed: 0, 1\n"
+    "texture_deband = " TEXTURE_DEBAND_DEFAULT_NAME "\n"
+    "# the 3D drawn at 10 bits and dithered to the 8-bit picture (no banding in dark gradients): 0, 1\n"
+    "dither = " DITHER_DEFAULT_NAME "\n"
+    "# the darkness around the player by camera depth (planar: the PS1's) or by distance from the eye (radial)\n"
+    "fog_shape = " FOG_RADIAL_DEFAULT_NAME "\n"
+    "# deeper shadows: 0 (the PS1's) .. 100; black is not crushed, mids and highlights kept\n"
+    "darkness = " DARKNESS_DEFAULT_NAME "\n"
+    "# ambient occlusion on the world (corners, pillar bases): 0 (off) .. 100\n"
+    "ssao = " SSAO_DEFAULT_NAME "\n"
+    "# darker picture corners, and animated film grain: 0 (off) .. 100\n"
+    "vignette = " VIGNETTE_DEFAULT_NAME "\n"
+    "film_grain = " FILM_GRAIN_DEFAULT_NAME "\n"
+    "# none, vram (the VRAM store over the picture), lighting (light alone), albedo (textures alone),\n"
+    "# occlusion (the ambient occlusion alone)\n"
     "debug = none\n"
     "# high frame rate: pictures between the game's 20 Hz ticks, interpolated (1), or the ticks as they are (0)\n"
     "interpolate = 1\n"
@@ -826,6 +953,13 @@ int render_init(int es) {
             render_settings.sharpness, render_settings.texture_aa, (double)render_settings.draw_distance, render_settings.interpolate && !render_settings.ps1_look,
             render_settings.vsync, render_settings.frame_cap, render_settings.extrapolate_camera,
             render_settings.settings_path != NULL ? "" : " (no settings file)");
+        if (!render_settings.ps1_look) {
+            port_log("[render] lighting: smooth shading %d, texture deband %d, dither %d, fog %s, darkness %d, ssao %d, "
+                     "vignette %d, film grain %d\n",
+                render_settings.smooth_shading, render_settings.texture_deband, render_settings.dither,
+                render_settings.fog_radial ? "radial" : "planar", render_settings.darkness, render_settings.ssao,
+                render_settings.vignette, render_settings.film_grain);
+        }
     }
     vram_store_touch_all();
     atexit(pictures_report);
@@ -1033,6 +1167,24 @@ static void draw_prims(const RenderSettings *s, const RFrame *cur, const RFrame 
     u.near_z = 16.0f;
     u.far_z = 1048576.0f;
     u.wide = wide;
+    u.view = s->debug == RENDER_DEBUG_LIGHTING ? 1 : s->debug == RENDER_DEBUG_ALBEDO ? 2
+        : s->debug == RENDER_DEBUG_OCCLUSION ? 3 : 0;
+    if (!s->ps1_look) {
+        /* lighting (docs/M2_LIGHTING.md): the look pass on pictures of the world drawn from scratch (not one drawn
+         * over the last picture, which already went through it) */
+        RCamera cam;
+
+        u.deband = s->texture_deband;
+        u.fog_radial = s->fog_radial;
+        u.look.dither = s->dither;
+        u.look.darkness = (float)s->darkness / 100.0f;
+        u.look.ssao = (float)s->ssao / 100.0f;
+        u.look.vignette = (float)s->vignette / 100.0f;
+        u.look.grain = (float)s->film_grain / 100.0f;
+        u.look.seed = (unsigned int)pictures_presented;
+        u.look.on = (u.look.dither || s->darkness > 0 || s->ssao > 0 || s->vignette > 0 || s->film_grain > 0) &&
+            cur != NULL && cur->base != R_BASE_KEEP && render_camera_of(cur, &cam);
+    }
     if (cur != NULL && cur->fog.on) {
         u.fog = cur->fog;
         if (!s->ps1_look) {

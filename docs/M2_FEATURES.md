@@ -142,8 +142,9 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
 | `filter_2d` | `--render-filter-2d` | nearest, bilinear | nearest |
 | `filter_picture` | `--render-filter-picture` | nearest, bilinear, sharp | bilinear |
 | `draw_distance` | `--draw-distance` | 1 .. 16 | 1 (retail's fog and range) |
+| `smooth_shading`, `texture_deband`, `dither`, `ssao`, `darkness`, `fog_shape`, `vignette`, `film_grain` | `--smooth-shading` ... | see [M2_LIGHTING.md](M2_LIGHTING.md) | 1, 1, 1, 0, 0, planar, 0, 0 |
+| `debug` | `--render-debug` | none, vram, lighting, albedo, occlusion ([M2_LIGHTING.md](M2_LIGHTING.md)) | none |
 | `message_dim` | `--message-dim` | 0, 1 | 1 (the screen stays dimmed behind an inscription's text; 0: retail's, [M2_2D.md](M2_2D.md) section 4a) |
-| `debug` | `--render-debug` | none, vram | none |
 | `volume` | (the F1 menu) | 0..100 | 100 |
 | `menu_pause`, `show_fps`, `ui_scale` | (the F1 menu) | 0/1, 0/1, 50..300 | 1, 0, 100 |
 

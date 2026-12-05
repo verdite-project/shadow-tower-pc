@@ -72,6 +72,20 @@ enum {
     RF_BICUBIC = 4,          /* texture sharpness: Catmull-Rom (3D) */
 };
 
+/* lighting (docs/M2_LIGHTING.md): the look pass. When `on`, the 3D layers are drawn into a 10-bit-a-channel
+ * target (multisampled or not), ambient occlusion is applied to the scene before the hands, and the resolved 3D
+ * goes through one full-screen pass (the darkness curve, the vignette, the grain, the dither) into the picture
+ * before the 2D */
+typedef struct {
+    int on;
+    int dither;               /* triangular noise of one 8-bit step before the picture's 8 bits */
+    float darkness;           /* 0..1: the toe curve's strength */
+    float ssao;               /* 0..1: ambient occlusion's strength (0: no occlusion pass) */
+    float vignette;           /* 0..1 */
+    float grain;              /* 0..1 */
+    unsigned int seed;        /* the grain's frame (the picture's number) */
+} RLook;
+
 typedef struct {
     float screen_w, screen_h; /* the logical screen (320x240 or 640x240) */
     RProjection proj;
@@ -83,6 +97,12 @@ typedef struct {
     float near_z, far_z;      /* the depth range of R_SPACE_VIEW (GTE units) */
     RFog fog;                 /* R_PRIM_FOG's depth cue (far_z already scaled by the draw distance) */
     float wide;               /* M2g: the picture's width over a 4:3 one's (Hor+); 0 or 1: 4:3 */
+    int view;                 /* lighting: RENDER_DEBUG_LIGHTING (1: light and depth cue only) / ALBEDO (2: textures
+                                 only); 0: the picture */
+    /* lighting (docs/M2_LIGHTING.md); all off in the PS1 look */
+    int deband;               /* filters sharp and nearest: dark low-contrast texel steps blended smoothly */
+    int fog_radial;           /* R_PRIM_FOG's depth cue from the distance to the eye instead of camera z */
+    RLook look;               /* the 3D's look pass (render_draw_out_ms) */
 } RUniforms;
 
 /* RenderBackend.vram_rect's flags (M2f) */
@@ -115,6 +135,13 @@ typedef struct RenderBackend {
      * caller draws into the target itself) */
     int (*ms_begin)(int samples, const float clear_rgb[3]);
     void (*ms_resolve)(void);
+    /* lighting: as ms_begin, but into the look pass's 10-bit target (samples 0 or 1: not multisampled); 0: begun
+     * (-1: not available, the caller draws as before). look_scene: the scene is drawn (ambient occlusion, before
+     * the 2D under the hands and the hands). look_resolve: resolves it and draws it through the look pass into the
+     * bound target */
+    int (*look_begin)(int samples, const float clear_rgb[3]);
+    void (*look_scene)(const RUniforms *u);
+    void (*look_resolve)(const RUniforms *u);
     void (*draw)(const RGpuVertex *v, int nverts, const RBatch *batches, int nbatches, const RUniforms *u);
     /* the whole VRAM as 15-bit colour over the target (the --render-debug vram view) */
     void (*vram_view)(void);
