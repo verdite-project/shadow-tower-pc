@@ -13,6 +13,7 @@
 #include <port/memory.h>
 #include <port/programs.h>
 #include <port/replay.h>
+#include <audio.h>
 
 #ifdef PORT_STATE_COMPARE
 int port_input_load(const char *path);
@@ -41,6 +42,7 @@ static void usage(void) {
         "  --timing-log      log each replayed timing event (twice: also each main-loop stage)\n"
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
+    fputs(audio_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -124,6 +126,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (audio_parse_option(argc, argv, &i)) {
+            /* port/audio: --no-audio, --dump-audio, --spu-trace */
         } else {
             usage();
             return strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ? 0 : 1;
@@ -154,5 +158,6 @@ int main(int argc, char **argv) {
     if (port_options.has_rand_seed) {
         port_rand_seed(port_options.rand_seed);
     }
+    audio_init(0);
     port_programs_run();
 }

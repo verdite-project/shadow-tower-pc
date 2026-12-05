@@ -433,3 +433,5 @@ Listener = PCSX.Events.createEventListener('GPU::Vsync', function()
   end
 end)
 L('state.lua loaded')
+-- the SPU event trace (spu_trace.lua, docs/AUDIO.md)
+if (os.getenv('ST_SPU_TRACE') or '') ~= '' then dofile(os.getenv('ST_SC_DIR') .. '/spu_trace.lua') end
