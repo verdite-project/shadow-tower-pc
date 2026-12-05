@@ -1,0 +1,64 @@
+#!/bin/bash
+# One comparison: the retail game in PCSX-Redux and the port, the same schedule, then compare.py.
+#
+# usage: run_case.sh <schedule name> <frames> [full A:B] [--port-only]
+#   schedule name: scripts/<name>.txt
+#   frames:        main-loop frames to capture on both sides
+#   full A:B:      also write every watched value of frames A..B (names the fields at a divergence)
+#   --port-only:   reuse the last PCSX-Redux run (runs/r_<name>)
+#
+# Environment:
+#   ST_PORT        the port's program, built with ST_STATE_COMPARE (default: ../../out/windows-clang-compare/
+#                  shadowtower.exe, or out/linux-clang-compare/shadowtower)
+#   ST_DISC        the retail disc's .cue for the port (default E:/roms/psx/Shadow Tower (USA).cue)
+#   ST_WSL_DISTRO  the WSL distribution PCSX-Redux runs in, from Windows (default Decomp); empty: run
+#                  run_redux.sh directly (Linux)
+#   ST_STATES      the directory of the PCSX-Redux save states the schedules load (README.md)
+#   ST_SPEED       PCSX-Redux's speed limit (default 1, real time; 16: as fast as it runs)
+#   ST_RAND_SEED   the BIOS rand() seed the port starts with (default 0: OpenBIOS)
+#   ST_INPUT_DELAY vblanks added to the input mapping (default -1: state.lua presses a button in the
+#                  vblank event, after that vblank's controller poll, so the game sees it a vblank later)
+#   PYTHON         the Python 3 that runs compare.py (default: python3 or python, whichever runs)
+#   ST_TIMING      1 (default): replay the retail run's timing trace; 0: the port's own timing
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+name=$1; frames=$2; full=${3:-}; mode=${4:-}
+[ "$full" = "--port-only" ] && { mode=--port-only; full=; }
+schedule="$here/scripts/$name.txt"
+r="$here/runs/r_$name"; p="$here/runs/p_$name"
+: "${ST_PORT:=$( [ -x "$root/out/windows-clang-compare/shadowtower.exe" ] && echo "$root/out/windows-clang-compare/shadowtower.exe" || echo "$root/out/linux-clang-compare/shadowtower")}"
+: "${ST_DISC:=E:/roms/psx/Shadow Tower (USA).cue}"
+: "${ST_WSL_DISTRO=Decomp}"
+: "${ST_RAND_SEED:=0}"
+: "${ST_INPUT_DELAY:=-1}"
+# a Python 3 that runs (on Linux under WSL, PATH can hold Windows' python shims)
+py=${PYTHON:-}
+if [ -z "$py" ]; then
+    for c in python3 python; do "$c" -c '' 2>/dev/null && { py=$c; break; }; done
+fi
+
+if [ "$mode" != "--port-only" ]; then
+    if [ -n "$ST_WSL_DISTRO" ]; then
+        wsl_here=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$here")" | tr -d '\r')
+        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" \
+            bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
+    else
+        "$here/run_redux.sh" "$r" "$schedule" "$frames" "$full"
+    fi
+fi
+sync=$(sed -n 's/^sync \([0-9]*\)$/\1/p' "$r/drive.log")
+[ -n "$sync" ] || { echo "the PCSX-Redux run never reached a main-loop frame ($r/drive.log)"; exit 1; }
+
+# the port stops at the frames PCSX-Redux captured (a schedule can quit early or end in a menu)
+captured=$(grep -c '^F ' "$r/state.txt")
+[ "$captured" -lt "$frames" ] && frames=$captured
+rm -rf "$p"; mkdir -p "$p"
+args=(--disc "$ST_DISC" --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED" --state-out "$p/state.txt"
+      --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY")
+[ -n "$full" ] && args+=(--state-full "$full")
+# the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing
+[ "${ST_TIMING:-1}" = 1 ] && [ -s "$r/timing.txt" ] && args+=(--timing "$r/timing.txt")
+"$ST_PORT" "${args[@]}" > "$p/stdout.log" 2>&1
+echo "port: $(grep '\[port\] exit' "$p/stdout.log")"
+"$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"

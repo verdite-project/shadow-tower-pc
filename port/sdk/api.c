@@ -6,6 +6,7 @@
  */
 #include <kf/lib/null.h>
 #include <psyq/kernel.h>
+#include <port/replay.h>
 #include <port/stubs.h>
 #include "sdk.h"
 
@@ -102,7 +103,11 @@ void port_event_deliver(unsigned long desc, long spec) {
 }
 
 void port_events_vblank(void) {
-    port_event_deliver(RCntCNT3, EvSpINT);
+    int n = port_timing_handler_runs(); /* the PS1 sometimes misses one (port/sdk/timing.c) */
+
+    while (n-- > 0) {
+        port_event_deliver(RCntCNT3, EvSpINT);
+    }
 }
 
 long SetRCnt(unsigned long spec, unsigned short target, long mode) {

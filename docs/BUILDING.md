@@ -39,6 +39,23 @@ out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max
 | `--frames N` | exit 0 after N main-loop frames (the area's frame hook) |
 | `--max-vblanks N` | exit 2 if N simulated vertical blanks pass first |
 | `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
+| `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS starts at 0) |
+
+The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) is test-only. It
+is compiled only with `-DST_STATE_COMPARE=ON`, which the `windows-clang-compare` and
+`linux-clang-compare` presets set (output in `out/<preset>-compare`). That build compiles ST.EXE's
+units with `-finstrument-functions` (the timing replay counts the main loop's stages) and adds the
+input replay, the state capture and the timing replay. A normal build has none of them: no
+`-finstrument-functions`, no `__cyg_profile_*` symbols, and the options below are rejected. They are:
+
+| Option | Meaning |
+| --- | --- |
+| `--input FILE` | press pad 1's buttons from a PCSX-Redux schedule (`<frame> press <BUTTON> <frames>` lines) |
+| `--input-sync F`, `--input-delay D` | the schedule frame of the first main-loop frame; a shift in vblanks |
+| `--state-out FILE` | write each main-loop frame's state hashes (one per watched entity) |
+| `--state-full A:B` | also write every watched value of frames A..B to `FILE.full` |
+| `--timing FILE` | replay the PS1's timing from a PCSX-Redux trace (`timing.txt`) |
+| `--timing-log` | log each replayed timing event (twice: also each main-loop stage) |
 
 M0 is headless and silent: no window and no audio. At exit the program
 prints the SDK stubs the run called, with counts. A crash prints the

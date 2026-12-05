@@ -5,6 +5,8 @@
  */
 #include <kf/lib/null.h>
 #include <LIBPAD.H>
+#include <port/host.h>
+#include <port/replay.h>
 #include <port/stubs.h>
 #include "sdk.h"
 
@@ -12,6 +14,8 @@ static unsigned char *pad_buffers[2];
 static int pad_running;
 
 void PadInitDirect(unsigned char *pad1, unsigned char *pad2) {
+    /* timing replay: OpenBIOS's _bu_init, called just before, takes about 150 vblanks */
+    port_timing_main('K', "PadInitDirect", 0);
     pad_buffers[0] = pad1;
     pad_buffers[1] = pad2;
 }
@@ -29,10 +33,13 @@ void port_pad_vblank(void) {
         return;
     }
     if (pad_buffers[0] != NULL) {
+        /* buttons, active low: none, or what --input replays */
+        unsigned int held = port_input_buttons(port_vblank_count);
+
         pad_buffers[0][0] = 0x00; /* status: read */
         pad_buffers[0][1] = 0x41; /* a digital pad, one halfword of buttons */
-        pad_buffers[0][2] = 0xff; /* buttons, active low: none */
-        pad_buffers[0][3] = 0xff;
+        pad_buffers[0][2] = (unsigned char)~held;
+        pad_buffers[0][3] = (unsigned char)(~held >> 8);
     }
     if (pad_buffers[1] != NULL) {
         pad_buffers[1][0] = 0xff; /* status: nothing connected */

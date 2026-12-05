@@ -1,0 +1,8 @@
+5 load ${ST_STATES}/r_optxt_end.sstate
+1800 press UP 90
+1950 press RIGHT 60
+2050 press UP 60
+2150 press LEFT 30
+2200 press R1 60
+2300 press L1 60
+2400 quit

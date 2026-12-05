@@ -1,0 +1,5 @@
+5 load ${ST_STATES}/r_title.sstate
+60 press START 10
+160 press START 10
+3000 save optxt_end
+8400 quit

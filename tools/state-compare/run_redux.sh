@@ -1,0 +1,26 @@
+#!/bin/bash
+# Runs the retail game in PCSX-Redux (headless, silent) under state.lua.
+# usage: run_redux.sh <out dir> <schedule> [frames] [full A:B]
+# Environment: PCSX_REDUX_BIN, PCSX_REDUX_BIOS (default: the decomp's pinned build, see README.md),
+#              ST_DISC_CUE (the retail disc's .cue), ST_TIMEOUT (seconds, default 1800),
+#              ST_SPEED (PCSX-Redux's speed limit, default 1: real time)
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+out=$1; schedule=$2; frames=${3:-0}; full=${4:-}
+: "${PCSX_REDUX_BIN:=/nix/store/9y1x0b68hl6wl2iamjjz5y0fnpai90ra-pcsx-redux-6d083a39/bin/pcsx-redux}"
+: "${PCSX_REDUX_BIOS:=/nix/store/p7c7axh3mddmg4akbizkyhaw2f6p1y2q-pcsx-redux-6d083a39-extracted/usr/share/pcsx-redux/resources/openbios.bin}"
+: "${ST_DISC_CUE:=/mnt/e/roms/psx/Shadow Tower (USA).cue}"
+rm -rf "$out"; mkdir -p "$out"
+out=$(cd "$out" && pwd)
+schedule=$(cd "$(dirname "$schedule")" && pwd)/$(basename "$schedule")
+export ST_OUT="$out" ST_SCHEDULE="$schedule" ST_SC_DIR="$here" ST_FRAMES="$frames" ST_FULL="$full"
+# headless and silent: no display, the dummy SDL audio driver
+export SDL_AUDIODRIVER=dummy
+unset DISPLAY WAYLAND_DISPLAY
+cd "$out"
+start=$(date +%s)
+timeout "${ST_TIMEOUT:-1800}" "$PCSX_REDUX_BIN" -run -bios "$PCSX_REDUX_BIOS" -iso "$ST_DISC_CUE" \
+    -no-ui -safe -testmode -noupdate -softgpu -no-softgputhreaded -interpreter -debugger \
+    -dofile "$here/state.lua" > "$out/stdout.log" 2>&1
+code=$?
+echo "exit=$code secs=$(( $(date +%s) - start ))" | tee -a "$out/drive.log"

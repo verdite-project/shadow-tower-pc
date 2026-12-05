@@ -1,0 +1,8 @@
+1600 press START 30
+2250 save title
+2300 press START 10
+2500 press DOWN 6
+2600 press DOWN 6
+2700 press DOWN 6
+2800 press UP 6
+2900 quit
