@@ -75,7 +75,7 @@ variable.
 | `s_soak` | power-on | title, new game, lift, fight, pickup, menus, lift back, death, game over, a second new game (15,000 vblanks) |
 | `s_card` | `r_optxt_end` | the menu's LOAD DATA with `ST_CARD` (a blank card in slot 1, slot 2 empty) |
 | `s_equip_info` | `r_optxt_end` | the pause menu's EQUIP INFO page: CROSS on a weapon slot (the reported crash: its list), then out |
-| `s_menus` | `r_optxt_end` | s_items' fight and pickup, then every menu screen it reaches: use item, area info, equip (an item list), arrange items (list and icons), creature book, EQUIP INFO's list for every slot kind (equipping a weapon) |
+| `s_menus` | `r_optxt_end` | each menu screen from a freshly opened menu: use item, area info, equip (two item lists, equipping), arrange items (list, then icons with R1), creature book, EQUIP INFO's list for every slot kind (equipping a weapon, the ring magic grid), options (8,600 frames) |
 | `s_menu`, `s_new_x2` | power-on, `r_title` | make the save states |
 
 Some schedules were written by `planner.lua` (`run_plan.sh`), which plays a goal-driven plan
