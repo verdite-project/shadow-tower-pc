@@ -66,4 +66,12 @@ void port_busy_wait(void);
 #define KF_PAST_END_RECORD(table, i, n) \
     (*((unsigned)(i) < (unsigned)(n) ? &(table)[i] : (__typeof__(&(table)[0]))(void *)port_null_page))
 
+/* the address of a record retail forms past its table's end and never reads through (effects_run's
+ * effects.def for the effect kinds from 176 up: on the PS1 inside effects.slots, which are laid out
+ * differently here): a record nothing may read, poisoned in the ASan builds (port/platform/memory.c;
+ * at most 64-byte records) */
+extern unsigned char port_unread_record[64];
+#define KF_PAST_END_ADDRESS(table, i, n) \
+    ((unsigned)(i) < (unsigned)(n) ? &(table)[i] : (__typeof__(&(table)[0]))(void *)port_unread_record)
+
 #endif

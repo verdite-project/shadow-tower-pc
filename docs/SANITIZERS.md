@@ -112,10 +112,19 @@ These were known before and did not show up here: `KF_NULL_READ`, `KF_PAST_END_R
   its reserve. That is 2.8 MB past the table. On the PS1 the address wraps in RAM's mirror to
   0x8008780a, a zero byte of library .data. Fixed by decomp PR #27 (`KF_PAST_END_RECORD`: a zeroed
   record; the port's macro is ready).
-- **K3:** `effects_run` computes `&effects.defs[kind]` for kinds 214..242, past the 176
-  definitions and into `effects.slots` (retail). Still open. It matters only if such an effect
-  emits damage through `effects.def`. The port's `StEffect` is larger (64-bit pointers), so the
-  bytes read there would differ from retail.
+
+Fixed in the decomp pin of this branch:
+
+- **`effects_run`** formed `&effects.defs[kind]` for kinds 214..242 (UBSan bounds, 9 legs: creature
+  spells in areas 3, 12, 13, 18, 21, 23 and 24). The kinds from 176 up are the drawn parts of
+  creature spells and the drain/wound timers, and they have no definition. The common data fills
+  `defs[0..169]`. On the PS1 their address lands in `effects.slots` (slot 10 +0x20 to slot 18).
+  Nothing reads it: `effect_emit` is the only reader of `effects.def`, and `effect_update` reaches
+  it for kinds below 176 only. The port's `StEffect` is 112 bytes instead of 88, so the same index
+  lands elsewhere (slot 8 +0x10 to slot 14 +0x10). That address is unread too, so the game played
+  the same on both. Decomp PR #28 (`KF_PAST_END_ADDRESS`) gives the port `port_unread_record`
+  there. The ASan builds poison it, so a read through it would be reported. The 9 legs run
+  clean with it.
 
 ## The tour
 

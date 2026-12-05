@@ -146,6 +146,9 @@ static void describe_report(const char *report) {
     } else if (port_main_ram != NULL && a >= port_main_ram && a < port_main_ram + PORT_MAIN_RAM_BYTES) {
         fprintf(stderr, "[port] %p is main RAM offset 0x%06zx, outside any allocation\n", addr,
             (size_t)(a - port_main_ram));
+    } else if (a >= port_unread_record && a < port_unread_record + sizeof(port_unread_record)) {
+        fprintf(stderr, "[port] %p is port_unread_record: a read through a KF_PAST_END_ADDRESS record, which "
+            "retail never reads (kf/lib/abi.h)\n", addr);
     } else if (a >= port_scratchpad && a < port_scratchpad + PORT_SCRATCHPAD_BYTES) {
         fprintf(stderr, "[port] %p is scratchpad offset 0x%04zx, past every scratch layout\n", addr,
             (size_t)(a - port_scratchpad));
@@ -162,4 +165,5 @@ void port_asan_resync(void) {
 void port_asan_init(void) {
     __asan_set_error_report_callback(describe_report);
     port_scratch_asan_init();
+    port_asan_poison(port_unread_record, sizeof(port_unread_record));
 }
