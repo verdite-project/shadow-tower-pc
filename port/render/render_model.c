@@ -10,9 +10,10 @@
  *   near/far OT cut, back faces culled in 3D (a quad is kept if either half faces the camera). The
  *   light is retail's (the GTE's integer NCCS/NCCT per face or corner); the depth cue and the tints
  *   are applied per pixel (R_PRIM_FOG) to every part, as for the world, so a model no longer
- *   switches between the fogged and unfogged drawers with its distance. Shadows are pulled a few
- *   units toward the eye (along the view ray: the picture does not move) so they do not fight the
- *   floor they lie on. The hands are their own layer (depth cleared first).
+ *   switches between the fogged and unfogged drawers with its distance. Shadows and decals (flat
+ *   object and item parts: writing, markings laid on a wall or floor) are pulled a few units toward
+ *   the eye (along the view ray: the picture does not move) so they do not fight the surface they
+ *   lie on (part_is_decal). The hands are their own layer (depth cleared first).
  *
  * - PS1 look (--ps1-look, and the comparison with the oracle): a replay of the part drawers in
  *   integer arithmetic on the vertices as the face loops read them (screen x/y, z, p): NCLIP, the
@@ -455,6 +456,68 @@ int render_model_pose(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *pr
     return 1;
 }
 
+/* A decal: an area object's or ground item's part whose vertices all lie in one plane (within a unit), such as
+ * the painted writing of area 4, a flat quad set on a wall. Retail draws it over the wall by the OT alone: the
+ * world's key is a face's farthest corner, a model's its mean depth, so a part lying in the wall's plane always
+ * comes after the wall. The depth buffer has no such order: the part's pose comes from the GTE's 12-bit matrices
+ * and wobbles by a unit around the wall's plane (-0.3 .. +0.9 units at 3,300 in area 4), and the wall won the
+ * depth test whenever it was behind (decal-zfight, docs/M2_MODELS.md section 4). Solid parts and creatures are
+ * not decals: only something flat can lie in a surface. */
+static int part_is_decal(const Part *o) {
+    const RModelPart *m = o->m;
+    const RWorldVec *a, *b;
+    double n[3], len, d, far2 = 0.0;
+    int k, ib = 0, ic = -1;
+
+    if ((o->kind != R_KIND_OBJECT && o->kind != R_KIND_ITEM) || m->n_vertices < 3) {
+        return 0;
+    }
+    /* the plane through the first vertex, the one farthest from it and the one farthest off that line */
+    a = part_vertex(o, 0);
+    for (k = 1; k < m->n_vertices; k++) {
+        const RWorldVec *v = part_vertex(o, (unsigned)k * 8u);
+        double dx = v->x - a->x, dy = v->y - a->y, dz = v->z - a->z, d2 = dx * dx + dy * dy + dz * dz;
+
+        if (d2 > far2) {
+            far2 = d2;
+            ib = k;
+        }
+    }
+    if (far2 < 1.0) {
+        return 0;
+    }
+    b = part_vertex(o, (unsigned)ib * 8u);
+    len = 0.0;
+    for (k = 1; k < m->n_vertices; k++) {
+        const RWorldVec *v = part_vertex(o, (unsigned)k * 8u);
+        double ux = b->x - a->x, uy = b->y - a->y, uz = b->z - a->z;
+        double wx = v->x - a->x, wy = v->y - a->y, wz = v->z - a->z;
+        double cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx, l2 = cx * cx + cy * cy + cz * cz;
+
+        if (l2 > len) {
+            len = l2;
+            ic = k;
+            n[0] = cx;
+            n[1] = cy;
+            n[2] = cz;
+        }
+    }
+    /* (|n| = |ab| times the third vertex's distance off the line ab: under a unit, a line, no plane) */
+    if (ic < 0 || len < far2) {
+        return 0;
+    }
+    len = sqrt(len);
+    for (k = 0; k < m->n_vertices; k++) {
+        const RWorldVec *v = part_vertex(o, (unsigned)k * 8u);
+
+        d = (n[0] * (v->x - a->x) + n[1] * (v->y - a->y) + n[2] * (v->z - a->z)) / len;
+        if (d > 1.0 || d < -1.0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, double s, RDrawList *out) {
     const RModelPart *m = o->m;
     int n = m->n_vertices, k, j, semi = part_semi(m), div = m->drawer == R_MODEL_DIV;
@@ -475,9 +538,11 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
         m_verts = p;
         m_cap = n;
     }
-    /* shadows lie on the floor: pulled toward the eye along the view ray (the picture does not move) so
-     * the depth test keeps them over it */
-    if (o->kind == R_KIND_SHADOW) {
+    /* shadows lie on the floor and decals on a wall or floor: pulled toward the eye along the view ray (the
+     * picture does not move) so the depth test keeps them over it. 4 + z/512 units: several times the GTE
+     * pose's wobble (a unit at 3,300; it grows with the distance, as the depth buffer's step does), far less
+     * than a wall's thickness, so nothing shows through a wall */
+    if (o->kind == R_KIND_SHADOW || part_is_decal(o)) {
         pull = 1.0;
     }
     for (k = 0; k < n; k++) {
