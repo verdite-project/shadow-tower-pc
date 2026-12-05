@@ -38,11 +38,9 @@ Without input a run never reaches ST on its own, as on the PS1: the title
 times out to the attract movie and back.
 
 END.EXE writes one PS1 address by number (`STAFF_ROLL_WORD`, 0x8002fd7c, a
-word of its own `.sbss` nothing reads). The pinned decomp spells it as the
-number, so `game/st_retail_page.c` maps 64 KiB of memory at 0x80020000
-before END runs. A decomp change (below) spells it through `kf/lib/abi.h`'s
-new `KF_FIXED_ADDRESS`, which the port's override already defines as the
-variable's address; when the pin moves past it, `st_retail_page.c` goes.
+word of its own `.sbss` nothing reads). The decomp spells it through
+`kf/lib/abi.h`'s `KF_FIXED_ADDRESS`, which the port's override defines as the
+variable's address.
 
 END.EXE's staff roll also reads a row past the end of its table:
 `play_staff_roll` keeps testing `staff_page_frames[staff_page]` after the
@@ -51,11 +49,8 @@ the PS1 the next 8 bytes of END.EXE's `.data`: LIBCD's register pointers
 0x1f801800 and 0x1f801801, which no frame count reaches, so the screen stays
 faded out to the end of STAFF.STR. In the port those bytes were the next
 global (a pointer), and the roll faded back in over the last 18 seconds. The
-port gives the table that eighth row: `CMakeLists.txt`
-(`ST_UNIT_PORT_PATCH_end.main`) copies the unit's source into the build tree
-with the row added, and stops the build if the text it replaces changes. The
-decomp change below spells it as `KF_PAST_END_ROW`, empty on the PS1 and a
-row in the port's `kf/lib/abi.h`; when the pin moves past it, the patch goes.
+decomp spells the row as `KF_PAST_END_ROW`, empty on the PS1; the port's
+`kf/lib/abi.h` makes it the table's eighth row with the retail values.
 
 `CdSearchFile` now clears all 16 bytes of the `CdlFILE`'s name before
 writing it, as LIBCD's copy from its directory cache does: STR.EXE searches
@@ -63,12 +58,20 @@ AGETEC, OPEN and DEMO into one `CdlFILE`, and a shorter name left the end of
 the longer one behind.
 
 SDK calls only the front-end programs make: `SetPolyF4`, `LoadImage2`,
-`StoreImage2`, `ClearImage2` (`port/sdk/gpu_frontend.c`, the immediate
-transfers as the queued ones), LIBETC's `PadInit`/`PadRead`/`PadStop`
-(END.EXE; `port/sdk/pad_etc.c`, over LIBPAD's direct mode), and TITLE's
-`SsStart`, `SsVabOpenHead`, `SsVabTransBody`, `SsUtSetVVol`
-(`port/sdk/snd_frontend.c`: silent stubs owned by the sound work, to be
-deleted when LIBSND has them).
+`StoreImage2`, `ClearImage2` (`port/sdk/gpu.c`, the immediate transfers as
+the queued ones), LIBETC's `PadInit`/`PadRead`/`PadStop` (END.EXE;
+`port/sdk/pad_etc.c`, over LIBPAD's direct mode). TITLE's and OPTXT's LIBSND
+calls (`SsStart`, `SsVabOpenHead`, `SsVabTransBody`, `SsUtSetVVol`,
+`SsSetSerialVol`, ...) are the port's LIBSND (`port/sdk/snd.c`, docs/AUDIO.md).
+
+The movies are 24-bit: the players set `isrgb24` and convert the display
+width themselves (`SetDefDispEnv(..., 480, 240)`, then `disp.w * 2 / 3`, the
+480 halfwords of a 320-pixel row), so `PutDispEnv` takes `disp.w` as pixels
+in either depth, and the reference renderer (port/gpu) reads 3 bytes a pixel
+from VRAM's byte stream for the window and `--dump-frames` alike. Checked
+against PCSX-Redux: the port's dumped frames of AGETEC.STR match the MDEC
+output captured in PCSX-Redux to within 1 in over 99% of colour bytes, and
+never by more than 5 (the IDCT rounding below).
 
 LIBPAD now reports port 1's digital pad as PCSX-Redux does: disconnected until
 the first exchange after `PadStartCom`, then `PadStateFindCTP1` (a pad that
@@ -139,10 +142,9 @@ per psx-spx (4- and 8-bit, mono and stereo, 37.8 and 18.9 kHz, the four
 filters, per-channel history across sectors); `st_xa_test` checks values
 worked by hand. `xa_out.c` pushes each sector's frames to an audio stream of
 its rate and channel count (`audio_stream_open`/`audio_stream_push`, the
-contract with port/audio, which resamples and mixes it with the SPU). Until
-the sound branch lands, port/audio is a no-op stub (`/* STUB: owned by B */`).
-The SPU's CD input volume (`SsSetSerialVol`, `SsSetSerialAttr`) is LIBSND's:
-it is not applied to the XA stream here. `ST_DUMP_XA=<file>` appends the
+contract with port/audio, which resamples it and sums it into the SPU's CD
+input, as the PS1's drive feeds the SPU), so the game's CD volume and mix
+(`SsSetSerialVol`, `SsSetSerialAttr`) apply to it. `ST_DUMP_XA=<file>` appends the
 decoded audio to a raw 16-bit stereo 37,800 Hz file, to check it without
 playing it. ST.EXE's own XA (music and voices, `src/game/sound/xa.c`) goes
 the same way.
@@ -172,13 +174,12 @@ transfer. Results at M1 (Windows and Linux alike):
   The port follows psx-spx; PCSX-Redux's MDEC is not bit-exact either, so
   neither side is the hardware's reference.
 
-## Decomp-side changes (not pushed)
+## Decomp-side changes
 
-`port/m1-frontend` in the decomp (local, from 8e969514), both with every
-retail image byte-identical and `tools/format.py --check` clean:
+Merged upstream (decomp PR #20, db134618, the submodule's pin), both with
+every retail image byte-identical:
 
 - 43d19b72: `KF_FIXED_ADDRESS` in `include/kf/lib/abi.h`, used by END.EXE's
-  `STAFF_ROLL_WORD` (retires `game/st_retail_page.c`).
+  `STAFF_ROLL_WORD`.
 - 43f79912: `KF_PAST_END_ROW` in `include/kf/lib/abi.h`, the row END.EXE's
-  staff roll reads past `staff_page_frames` (retires
-  `ST_UNIT_PORT_PATCH_end.main`).
+  staff roll reads past `staff_page_frames`.
