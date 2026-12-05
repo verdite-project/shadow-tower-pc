@@ -1,0 +1,3 @@
+5 load ${ST_STATES}/r_optxt_end.sstate
+6 copy32 0x8001035c 0x80010360
+10000 quit

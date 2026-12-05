@@ -49,4 +49,8 @@ extern const unsigned char port_null_page[64];
 void port_busy_wait(void);
 #define KF_BUSY_WAIT() port_busy_wait()
 
+/* a variable retail reaches by its PS1 address (END.EXE's staff_roll_word): by name. Until the
+ * pinned decomp spells it through this macro, game/st_retail_page.c maps the address instead. */
+#define KF_FIXED_ADDRESS(type, address, name) (&(name))
+
 #endif

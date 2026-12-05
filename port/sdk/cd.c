@@ -454,10 +454,14 @@ static CdlFILE *search_file(CdlFILE *fp, char *name) {
             base = p + 1;
         }
     }
+    /* LIBCD copies the whole zero-padded 16-byte entry from its directory cache: no bytes of an
+       earlier, longer name stay behind (STR.EXE reuses one CdlFILE for AGETEC, OPEN and DEMO) */
+    for (i = 0; i < 16; i++) {
+        fp->name[i] = '\0';
+    }
     for (i = 0; i < 15 && base[i] != '\0'; i++) {
         fp->name[i] = base[i];
     }
-    fp->name[i] = '\0';
     return fp;
 }
 

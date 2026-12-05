@@ -109,9 +109,42 @@ been reached by a schedule yet: s_card covers LOAD DATA with a blank card and an
   the line's frame, `v0` being the port's vblank at frame 0. state.lua sets a pad override in the
   vblank event, after that vblank's controller poll, so the game sees it one vblank later: the
   delay is -1 (`ST_INPUT_DELAY`; s_move_x diverges at its first press with 0, -2 or -3).
-  Presses before the sync point are dropped: the port does not run the title or the opening.
+  Presses before an ST.EXE session's sync point drive the front-end programs, each run of which
+  syncs on its own ("Front-end programs" below).
 - **rand()**: ST's `rand` is the BIOS's (A(2Fh)). OpenBIOS keeps its seed at 0x8424, 0 when ST.EXE
   starts; the port starts it at the same value (`--rand-seed 0`) and the seed is watched.
+
+## Front-end programs
+
+Since M1 the port runs STR.EXE, TITLE.EXE, OPTXT.EXE and END.EXE (`docs/FRONTEND_AND_MOVIES.md`).
+A schedule from power-on (s_main, s_walk, s_soak) goes through STR, TITLE and OPTXT before ST, and a
+game over (s_death, s_soak) through TITLE and OPTXT, on both sides. A schedule that starts from
+`r_optxt_end` starts the port at ST.EXE (`--start st`, run_case.sh does it when the first command is
+`load`).
+
+- **Runs and frames**: a front-end run starts at the program's `main` (state.lua: a breakpoint on
+  each program's `main`, while PSX.EXE's `program_index` at 0x80010394 names it); a front-end frame
+  is each `VSync(0)` the program calls (state.lua: a breakpoint on the program's own LIBETC
+  `VSync` with a0 = 0; the port: `port_frontend_vsync` in VSync). The runs are numbered from 0 on
+  both sides; the tail of OPTXT.EXE after loading `r_optxt_end` is not a run (its `main` was not
+  seen).
+- **Input**: a run's first frame is its sync point (`fe <run> <program> <frame>` in `drive.log`;
+  the port's `--input-fe F0,F1,...`): its presses land on the port's run frame for frame from there,
+  whatever its loads took on either side. ST.EXE sessions keep their own sync (`--input-st`).
+- **What is watched** (`frontend_spec.py` generates `game/st_frontend_watch.inc` and
+  `frontend_watch.lua`; rerun it from the repository root after changing it): per program the
+  mailbox word, the display buffers' settings (not LIBGPU's packet), the pad's receive word and
+  the pad state, and each program's own globals (TITLE's menu state, OPTXT's `opening_state`,
+  STR's and END's movie size, END's staff roll counters and polygons). The programs' file-static
+  variables are local symbols in the port and are not watched. Output: `fe_<run>_<program>.txt`
+  in both run directories, an F line of group hashes and a V line of every watched word per frame.
+- **Movies**: each MDEC transfer (one column of macroblocks) is hashed on both sides, state.lua at
+  the players' `strCallback` (the DECENV's `imgbuf[imgid]`, `slice.w * slice.h / 2` words), the
+  port in `DecDCTout` (`--movie-dump`), into `movie.txt`; the first 600 transfers (30 frames;
+  `ST_MOVIE_SLICES`) are kept whole in `movie.bin`.
+- `frontend_compare.py <retail run> <port run>` (run_case.sh calls it after compare.py; it does not
+  change the exit code) prints per run the frames that match and the first difference by group and
+  word, and for the movies how many transfers match and how the kept pixels differ.
 
 ## The watch list
 
