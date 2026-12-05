@@ -43,8 +43,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+      # SDL3 is built from source with the build (cmake/sdl3.cmake): its video and audio drivers need these
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc clang llvm ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc clang llvm ccache libx11-dev libxext-dev libxrandr-dev libxcursor-dev \n            libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdecor-0-dev \n            libasound2-dev libpulse-dev libudev-dev
       - name: Restore ccache
         uses: actions/cache/restore@v4
         with:
@@ -145,8 +148,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+      # SDL3 is built from source with the build (cmake/sdl3.cmake): its video and audio drivers need these
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang llvm ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang llvm ccache libx11-dev libxext-dev libxrandr-dev libxcursor-dev \n            libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdecor-0-dev \n            libasound2-dev libpulse-dev libudev-dev
       - name: Restore ccache
         uses: actions/cache/restore@v4
         with:
