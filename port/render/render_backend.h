@@ -66,8 +66,10 @@ enum {
     RF_NEAREST = 0,
     RF_BILINEAR = 1,
     RF_3POINT = 2,           /* M2g: the N64's three-tap filter (3D) */
-    RF_SHARP = 3,            /* M2g: sharp bilinear (pictures shown from VRAM: integer-scaled texels, blended
-                                only at their edges) */
+    RF_SHARP = 3,            /* sharp bilinear: pictures shown from VRAM (M2g: integer-scaled texels, blended
+                                only at their edges) and the 3D (texture sharpness: each texel flat, blended
+                                with its neighbour across the last pixel of its edge) */
+    RF_BICUBIC = 4,          /* texture sharpness: Catmull-Rom (3D) */
 };
 
 typedef struct {
@@ -75,6 +77,9 @@ typedef struct {
     RProjection proj;
     int ps1_look;             /* snap to the logical pixel grid, affine texturing, 15-bit colour, dither */
     int filter;               /* RF_* for textured faces */
+    int aniso;                /* texture AA: the most filtered samples over a 3D pixel's footprint (0, 1: off) */
+    float soft;               /* RF_SHARP's blend across a texel's edge, in texels: 0 one pixel (crispest) .. 1
+                                 (bilinear) */
     float near_z, far_z;      /* the depth range of R_SPACE_VIEW (GTE units) */
     RFog fog;                 /* R_PRIM_FOG's depth cue (far_z already scaled by the draw distance) */
     float wide;               /* M2g: the picture's width over a 4:3 one's (Hor+); 0 or 1: 4:3 */

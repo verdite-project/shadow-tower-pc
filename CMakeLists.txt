@@ -715,7 +715,19 @@ if(ST_TEST_DISC)
         --frames 60 --max-vblanks 20000 --render-settings ${CMAKE_SOURCE_DIR}/tools/state_tests/render_settings.ini
         --msaa 2)
     set_tests_properties(render_settings_file PROPERTIES PASS_REGULAR_EXPRESSION
-        "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, draw distance 2")
+        "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, sharpness 60, texture aa 8, draw distance 2")
+    # texture sharpness (docs/M2_TEXTURES.md): play at 16:9 with the sharp filter and 16 texture AA samples; the
+    # defaults' line (bicubic, texture AA 4)
+    add_test(NAME render_native_dump_texture COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 30:1 --frames 200 --max-vblanks 20000 --renderer native --window 1280x720
+        --render-filter sharp --sharpness 75 --texture-aa 16
+        --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_texture --dump-every 100)
+    set_tests_properties(render_native_dump_texture PROPERTIES PASS_REGULAR_EXPRESSION
+        "filter sharp / 2d nearest / picture bilinear, sharpness 75, texture aa 16.*main-loop frames")
+    add_test(NAME render_native_texture_defaults COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --frames 30 --max-vblanks 20000 --renderer native)
+    set_tests_properties(render_native_texture_defaults PROPERTIES PASS_REGULAR_EXPRESSION
+        "filter bicubic / 2d nearest / picture bilinear, sharpness 100, texture aa 4")
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
     add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
