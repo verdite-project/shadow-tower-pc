@@ -88,6 +88,7 @@ int port_card_file_write(unsigned int offset, const unsigned char *data, unsigne
 }
 
 int main(int argc, char **argv) {
+    audio_scan_args(argc, argv); /* --headless (port/platform) also means no audio device */
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
 

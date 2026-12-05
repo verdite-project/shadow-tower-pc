@@ -47,6 +47,9 @@ void audio_stream_close(int handle);
  *   --dump-audio FILE   write the output to a 16-bit stereo 44,100 Hz WAV file
  *   --spu-trace FILE    write the SPU event trace (key on/off with each voice's registers) */
 int audio_parse_option(int argc, char **argv, int *i);
+/* before the options are parsed: --headless (port/platform's offscreen mode) or ST_NO_AUDIO=1 in the
+ * environment also mean --no-audio, so headless runs and tests stay silent */
+void audio_scan_args(int argc, char **argv);
 /* the usage lines of those options */
 const char *audio_usage(void);
 /* one simulated vertical blank: renders the samples of the vblank that ends now (port_vblank) */

@@ -70,8 +70,22 @@ int audio_parse_option(int argc, char **argv, int *i) {
     return 0;
 }
 
+void audio_scan_args(int argc, char **argv) {
+    const char *env = getenv("ST_NO_AUDIO");
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--headless") == 0 || strcmp(argv[i], "--no-audio") == 0) {
+            au.no_audio = 1;
+        }
+    }
+    if (env != NULL && env[0] != '\0' && strcmp(env, "0") != 0) {
+        au.no_audio = 1;
+    }
+}
+
 const char *audio_usage(void) {
-    return "  --no-audio        no audio device (tests)\n"
+    return "  --no-audio        no audio device (also with --headless or ST_NO_AUDIO=1; tests)\n"
            "  --dump-audio FILE write the sound to a WAV file (44,100 Hz stereo, in step with the frames)\n"
            "  --spu-trace FILE  write the SPU event trace (key on/off and the voices' registers)\n";
 }
