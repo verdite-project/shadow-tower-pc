@@ -82,7 +82,8 @@ enum {
 typedef enum {
     R_EMIT_PRIM = 0,   /* M2b: one ready primitive (RPrim below): tests, debug, and any phase whose
                           items need no per-picture work */
-    /* M2c: R_EMIT_WORLD_BLOCK, ...; M2d: R_EMIT_MODEL_PART, ...; M2e: R_EMIT_ITEM_2D, ... */
+    R_EMIT_WORLD,      /* M2c: the map blocks of one tick (port/render_world.h; port/render/render_world.c) */
+    /* M2d: R_EMIT_MODEL_PART, ...; M2e: R_EMIT_ITEM_2D, ... */
     R_EMIT_COUNT
 } RenderEmitterId;
 
@@ -116,6 +117,8 @@ enum {
     R_PRIM_SEMI = 1 << 4,       /* semi-transparent: abr is the mode; textured: only where STP is set */
     R_PRIM_IMMEDIATE = 1 << 5,  /* drawn in call order (DrawPrim), not the OT's reverse insertion */
     R_PRIM_NO_DEPTH = 1 << 6,   /* (scene layers) neither test nor write depth */
+    R_PRIM_FOG = 1 << 7,        /* (R_SPACE_VIEW, modern) the record's depth cue (RFog) per pixel from the
+                                   camera z, then its tint: the colours are the lit ones, before the cue */
 };
 
 typedef struct {
@@ -145,6 +148,18 @@ typedef struct {
     float ofs_x, ofs_y;    /* the screen centre in logical pixels (160,120) */
 } RProjection;
 
+/* the depth cue of R_PRIM_FOG primitives (per record; the world hook fills it from the drawers'
+ * inputs). Retail's formula (src/game/world/world_draw_near.c, world_project_parts, then the GTE's
+ * DPCS): p = (z - near) * 4096 / (far - near), at least 0 and not capped above, and the colour is
+ * c + p * (far_rgb - c) / 4096, each channel clamped to 0..255; then the tint (the near drawers'
+ * world_*_tint_a/b). docs/M2_WORLD.md */
+typedef struct {
+    int on;                /* 0: no depth cue this record */
+    float near_z, far_z;   /* camera z where p is 0 and 4096 (near == far: p is 0) */
+    float rgb[3];          /* the far colour, 0..255 */
+    int tint;              /* 0 none, 1 MESH_TINT_A (r = 3b, g = 2b, b <= 85), 2 MESH_TINT_B (b = g = 3r, r <= 85) */
+} RFog;
+
 /* ---- recording (callable from game-side hooks) -----------------------------------------------
  * Between port_hook_frame_begin and port_hook_frame_draw (the decomp's gfx_begin_frame and
  * gfx_draw_ot) a record is open. render_rec_alloc appends a chunk and returns its payload
@@ -157,6 +172,8 @@ void render_rec_prim(RId id, const RPrim *p);
 /* the record's view: logical screen size and projection (default 320x240, H 300 at 160,120) */
 void render_rec_screen(int w, int h);
 void render_rec_projection(const RProjection *p);
+/* the record's depth cue (RFog; off at frame_begin) */
+void render_rec_fog(const RFog *f);
 /* a monotonically increasing number per chunk in the open record (insertion order) */
 r_u32 render_rec_seq(void);
 

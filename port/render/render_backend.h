@@ -12,7 +12,7 @@
 #include <port/render_record.h>
 #include "vram_store.h"
 
-/* one vertex as the GPU sees it: 32 bytes */
+/* one vertex as the GPU sees it: 36 bytes */
 typedef struct {
     float x, y, z;
     float u, v;
@@ -20,6 +20,7 @@ typedef struct {
     r_u16 tpage, clut;
     r_u16 flags; /* RGV_* */
     r_u16 pad;
+    r_u8 uv_min[2], uv_max[2]; /* the primitive's texel rectangle (its corners' UVs): filtering stays inside */
 } RGpuVertex;
 
 /* RGpuVertex.flags */
@@ -30,6 +31,7 @@ enum {
     RGV_SEMI = 1 << 3,
     RGV_ABR_SHIFT = 4,       /* bits 4-5: the semi-transparency mode */
     RGV_DITHER = 1 << 6,     /* gouraud or texture-blended: the PS1 dithers it (PS1 look) */
+    RGV_FOG = 1 << 7,        /* R_PRIM_FOG: the depth cue and tint per pixel (RUniforms.fog; modern) */
 };
 
 /* fixed-function state of a batch */
@@ -64,6 +66,7 @@ typedef struct {
     int ps1_look;             /* snap to the logical pixel grid, affine texturing, 15-bit colour, dither */
     int filter;               /* RF_* for textured faces */
     float near_z, far_z;      /* the depth range of R_SPACE_VIEW (GTE units) */
+    RFog fog;                 /* R_PRIM_FOG's depth cue (far_z already scaled by the draw distance) */
 } RUniforms;
 
 typedef struct RenderBackend {

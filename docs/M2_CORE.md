@@ -5,8 +5,9 @@ M2f (front end, movies), M2g (picture features) and M2h (high frame rate) on top
 design and its reasons are in [M2_RENDERER_PLAN.md](M2_RENDERER_PLAN.md); this file says what
 exists, where, and how to plug into it.
 
-**Status:** the core is in. `--renderer native` shows black plus the OSD (no game paths are native
-yet), `--render-debug vram` shows the VRAM store live, and the oracle stays the default. The
+**Status:** the core is in, and M2c's world on top of it ([M2_WORLD.md](M2_WORLD.md)):
+`--renderer native` shows the world plus the OSD (models, effects and 2D are M2d/M2e),
+`--render-debug vram` shows the VRAM store live, and the oracle stays the default. The
 synthetic comparison (`st_render_test`) matches the oracle at 1x in the PS1 look on every case it
 draws (coverage exact on axis-aligned edges, colours within one 5-bit step).
 
@@ -25,6 +26,7 @@ draws (coverage exact on axis-aligned edges, colours within one 5-bit step).
 | `port/render/render.c` | Settings and options, presentation, native `--dump-frames`, the in-game comparison |
 | `port/render/render_compare.c` | Picture comparison at 5-bit precision |
 | `port/render/render_png.c` | PNG writer (moved from `port/gpu/dump.c`) |
+| `port/render/render_world.c`, `port/include/port/render_world.h`, `game/render/st_render_world.c` | M2c: the world emitter, its payload, its hooks ([M2_WORLD.md](M2_WORLD.md)) |
 | `port/render/tests/test_render.c` | `st_render_test`: core unit tests, then native vs oracle on synthetic records |
 
 ## 2. How a picture is made
@@ -93,7 +95,13 @@ The GNU `args...` form is required: the retail preprocessors (GCC 2.5.7 to 2.7.2
 
 Per record (`RFrame`): `index`, `vblank_open/close`, `tick_ns`, the logical screen (`screen_w/h`,
 from `PutDrawEnv`'s drawing area: 320x240 or 640x240), the projection (`RProjection`: H and the
-offset; set it from the world hook with `render_rec_projection`), the display area, the chunks.
+offset; the world hook sets it with `render_rec_projection`), the depth cue (`RFog`: on, near and
+far camera z, the far colour, the tint; the world hook sets it with `render_rec_fog`), the display
+area, the drawing offset the tick was drawn with (`draw_ofs_x/y`), the chunks.
+
+**Which record is on screen:** the game flips (`PutDispEnv`) before `DrawOTag`, so the picture
+displayed at a vblank is the *previous* tick's. `render_displayed()` returns the record whose
+picture is on screen (noted at `PutDispEnv`); the comparison draws that one.
 
 **Identity** (`RId`, `R_ID(kind, slot, model, part)`): what a chunk is in the game, stable across
 ticks while it is the same thing. Kinds are listed in `render_record.h` with their slot tables
@@ -114,7 +122,13 @@ Emitters produce `RPrim`s: a triangle or quad (`R_PRIM_QUAD`; vertices 0,1,2 and
   and `clut` (PS1 CLUT halfword), `R_PRIM_RAW`, `R_PRIM_GOURAUD` (else vertex 0's colour),
   `R_PRIM_SEMI` with `abr` 0..3; colours are the PS1's (0x80 = 1.0 when modulating);
 - `ot_key`: the game's OT index (higher = farther = drawn first); `R_PRIM_IMMEDIATE` for DrawPrim
-  items (call order); `R_PRIM_NO_DEPTH` for scene items that must not test depth.
+  items (call order); `R_PRIM_NO_DEPTH` for scene items that must not test depth;
+- `R_PRIM_FOG` (with `R_SPACE_VIEW`, modern): the colours are the lit ones before the depth cue;
+  the fragment shader applies the record's `RFog` per pixel from the camera z, then its tint.
+
+Texture sampling (bilinear and the modern nearest) is clamped to the primitive's texel rectangle
+(the min/max of its corners' UVs, `RGpuVertex.uv_min/max`), so a face never bleeds into its
+neighbour in the texture page.
 
 Order (`render_order`), per layer:
 
@@ -157,7 +171,8 @@ per-picture work (most 2D).
 | `--ps1-look` | off | 1x, snapped, affine, OT order, 15-bit with dither, nearest (the one switch of the plan, section 3) |
 | `--render-filter nearest\|bilinear` | bilinear | 3D texture filtering (2D stays nearest: `filter_2d`, wired for M2e) |
 | `--render-debug vram` | off | the VRAM store over the picture |
-| `--render-settings FILE` | none | stub: `key = value` lines (`renderer`, `scale`, `ps1_look`, `filter`, `filter_2d`, `debug`); M2g grows it into the config file |
+| `--render-settings FILE` | none | stub: `key = value` lines (`renderer`, `scale`, `ps1_look`, `filter`, `filter_2d`, `debug`, `draw_distance`); M2g grows it into the config file |
+| `draw_distance` (settings file) | 1 | 1..16: scales the modern depth-cue far distance (M2c plumbing; drawing past retail's range is M2e's, [M2_WORLD.md](M2_WORLD.md) section 5) |
 | `--draw-only PATHS` | all | `world,model,effect,2d,frontend,other,all,none` |
 | `--render-compare DIR` | off | see below |
 
@@ -214,10 +229,13 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
 
 ## 10. Known gaps (for M2c and later)
 
-- No game path is native yet: native mode is black plus the OSD.
-- The world hook must set `render_rec_projection` (H and offset); until it does the record carries
-  the default 300 at (160,120). Records are only opened by `gfx_begin_frame`: the front-end
-  programs (M2f) need their own begin/draw hooks or a LIBGPU-side record bracket.
+- Native draws the world only (M2c); models, effects and 2D are black until M2d/M2e.
+- The world hook sets `render_rec_projection` and `render_rec_fog` each tick (before it, the record
+  carries the default 300 at (160,120) and no fog). Records are only opened by `gfx_begin_frame`:
+  the front-end programs (M2f) need their own begin/draw hooks or a LIBGPU-side record bracket.
+- A record is drawn with VRAM as it is at the picture, not as it was at `DrawOTag`: on the arrival
+  picture of a warp the next area's textures are already loaded (one picture per warp in the
+  comparison; M2e can hold the picture or snapshot the pages).
 - Interpolation is plumbed (`ctx->t`, `prev`, real tick timestamps) but no emitter uses it (M2h).
 - Depth is a 24-bit buffer with a standard projection (near 16, far 2^20 GTE units); reversed-Z
   float depth (`ARB_clip_control`) is an M2g option. No MSAA, supersampling or widescreen yet

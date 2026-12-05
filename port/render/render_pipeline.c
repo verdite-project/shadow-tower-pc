@@ -134,7 +134,8 @@ static int grow(void **p, int *cap, int need, size_t size) {
     return 1;
 }
 
-static void put_vertex(RGpuVertex *o, const RPrim *p, const RVertex *v, const RVertex *colour, r_u16 flags) {
+static void put_vertex(RGpuVertex *o, const RPrim *p, const RVertex *v, const RVertex *colour, r_u16 flags,
+    const r_u8 rect[4]) {
     o->x = v->x;
     o->y = v->y;
     o->z = v->z;
@@ -148,6 +149,10 @@ static void put_vertex(RGpuVertex *o, const RPrim *p, const RVertex *v, const RV
     o->clut = p->clut;
     o->flags = flags;
     o->pad = 0;
+    o->uv_min[0] = rect[0];
+    o->uv_min[1] = rect[1];
+    o->uv_max[0] = rect[2];
+    o->uv_max[1] = rect[3];
 }
 
 static void add_batch(RDrawOut *out, int first, int count, int blend, int test, int write, int pass, int merge) {
@@ -214,6 +219,7 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
         r_u16 flags = 0;
         static const int tri[2][3] = { { 0, 1, 2 }, { 1, 2, 3 } };
         int t, j;
+        r_u8 rect[4] = { 255, 255, 0, 0 };
 
         /* a new layer starts a new batch (the backend clears depth between some) */
         while (layer < R_LAYER_COUNT - 1 && k >= layer_first[layer + 1]) {
@@ -222,6 +228,9 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
             merge = 0;
         }
         depth = depth_layer(layer, ctx->settings->ps1_look);
+        if ((p->flags & R_PRIM_FOG) && p->space == R_SPACE_VIEW) {
+            flags |= RGV_FOG;
+        }
         if (p->space == R_SPACE_VIEW) {
             flags |= RGV_VIEW;
         }
@@ -238,11 +247,23 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
         if ((p->flags & R_PRIM_GOURAUD) || ((p->flags & R_PRIM_TEXTURED) && !(p->flags & R_PRIM_RAW))) {
             flags |= RGV_DITHER;
         }
+        /* the texel rectangle the corners span (bilinear and the modern nearest stay inside it, so a face
+         * never picks up its texture page neighbour) */
+        for (j = 0; j < (quad ? 4 : 3); j++) {
+            int u = (int)p->v[j].u, w = (int)p->v[j].v;
+
+            u = u < 0 ? 0 : u > 255 ? 255 : u;
+            w = w < 0 ? 0 : w > 255 ? 255 : w;
+            rect[0] = u < rect[0] ? (r_u8)u : rect[0];
+            rect[1] = w < rect[1] ? (r_u8)w : rect[1];
+            rect[2] = u > rect[2] ? (r_u8)u : rect[2];
+            rect[3] = w > rect[3] ? (r_u8)w : rect[3];
+        }
         for (t = 0; t < (quad ? 2 : 1); t++) {
             for (j = 0; j < 3; j++) {
                 const RVertex *v = &p->v[tri[t][j]];
 
-                put_vertex(&out->verts[out->nverts++], p, v, (p->flags & R_PRIM_GOURAUD) ? v : &p->v[0], flags);
+                put_vertex(&out->verts[out->nverts++], p, v, (p->flags & R_PRIM_GOURAUD) ? v : &p->v[0], flags, rect);
             }
         }
         count = out->nverts - first;

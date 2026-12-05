@@ -35,6 +35,7 @@ typedef struct {
     int compare_every;
     double compare_limit; /* the share of pixels allowed over one 5-bit step (default 0.03) */
     const char *settings_path; /* --render-settings FILE (a stub: key = value lines) */
+    float draw_distance;  /* scales the depth cue's far term (1: retail; the M2e option plugs in here) */
 } RenderSettings;
 
 extern RenderSettings render_settings;
@@ -67,7 +68,10 @@ typedef struct {
     uint64_t tick_ns;     /* the host time of the vblank that closed it (0 until stamped) */
     int screen_w, screen_h;
     RProjection proj;
+    RFog fog;             /* the depth cue of R_PRIM_FOG primitives (render_rec_fog) */
     int disp_x, disp_y, disp_w, disp_h, disp_rgb24; /* the display area when it closed */
+    int draw_ofs_x, draw_ofs_y; /* the drawing offset when it closed: the PS1 adds it to every vertex and wraps
+                                   the sum to 11 bits (the PS1 look reproduces that for its screen-space faces) */
     r_u32 chunk_count;
     r_u32 dropped;        /* chunks that did not fit */
     r_u32 used;           /* arena bytes */
@@ -91,6 +95,9 @@ void render_records_init(void);
 /* the newest closed record and the one before (NULL when there is none) */
 const RFrame *render_latest(void);
 const RFrame *render_previous(void);
+/* the record LIBGPU's display shows (the comparison draws it): the latest closed when PutDispEnv was last
+ * called, if still in the ring, else the latest */
+const RFrame *render_displayed(void);
 /* the chunk of `f` with this emitter and identity (NULL: none, or id 0) */
 const RChunk *render_find_pair(const RFrame *f, int emitter, RId id);
 /* forget every record (a save state was loaded, the program changed): the next picture snaps */
@@ -135,6 +142,9 @@ typedef struct {
      * ctx->prev (NULL: none, or not paired) */
     void (*draw)(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 } RenderEmitter;
+
+/* the emitters' draw functions, one file each (render_world.c: R_EMIT_WORLD, M2c) */
+void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 
 /* render_emitters.c: indexed by RenderEmitterId */
 extern const RenderEmitter render_emitters[R_EMIT_COUNT];

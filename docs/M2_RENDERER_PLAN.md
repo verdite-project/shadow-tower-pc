@@ -1,7 +1,8 @@
 # M2: the native renderer (plan, for review)
 
-> **Status: M2b (render core) implemented**: [M2_CORE.md](M2_CORE.md) is what exists and how the
-> next phases plug in. The game paths (M2c onwards) are not native yet. Also built: the draw census
+> **Status: M2b (render core) and M2c (world) implemented**: [M2_CORE.md](M2_CORE.md) is what
+> exists and how the next phases plug in; [M2_WORLD.md](M2_WORLD.md) is the native world. Models,
+> effects, 2D and the front end (M2d onwards) are not native yet. Also built: the draw census
 > ([tools/draw-census](../tools/draw-census/README.md)). The open questions were decided by the
 > owner, with Fatalis's input, on PR #14; the decisions are recorded in
 > [section 6](#6-decisions-and-remaining-risks) and folded into the sections they affect.

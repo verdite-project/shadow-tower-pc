@@ -26,6 +26,11 @@ static int need_stamp;       /* records closed since the last stamp */
 static int screen_w = 320, screen_h = 240;
 static RProjection proj = { 300.0f, 160.0f, 120.0f };
 static int disp_x, disp_y, disp_w, disp_h, disp_rgb24;
+static int draw_ofs_x, draw_ofs_y; /* the drawing offset (the buffer drawn into) */
+/* the record whose picture LIBGPU's display shows: the latest closed one when PutDispEnv was called (the
+ * game flips before it draws the next tick: gfx_end_frame) */
+static r_u32 shown_index;
+static int shown_valid;
 
 static RFrame *frame_new(void) {
     RFrame *f = calloc(1, sizeof *f);
@@ -71,6 +76,7 @@ void port_hook_frame_begin(void) {
     f->screen_w = screen_w;
     f->screen_h = screen_h;
     f->proj = proj;
+    f->fog.on = 0;
     f->chunk_count = 0;
     f->dropped = 0;
     f->used = 0;
@@ -92,6 +98,8 @@ void port_hook_frame_draw(void) {
     f->disp_w = disp_w;
     f->disp_h = disp_h;
     f->disp_rgb24 = disp_rgb24;
+    f->draw_ofs_x = draw_ofs_x; /* gfx_flip put the environment of the buffer this tick is drawn into */
+    f->draw_ofs_y = draw_ofs_y;
     previous = latest;
     latest = building;
     building = -1;
@@ -149,6 +157,12 @@ void render_rec_projection(const RProjection *p) {
     }
 }
 
+void render_rec_fog(const RFog *f) {
+    if (building >= 0) {
+        ring[building]->fog = *f;
+    }
+}
+
 r_u32 render_rec_seq(void) {
     return building >= 0 ? ring[building]->chunk_count : 0;
 }
@@ -158,8 +172,8 @@ r_u32 render_rec_seq(void) {
 void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int ofs_x, int ofs_y) {
     (void)clip_x;
     (void)clip_y;
-    (void)ofs_x;
-    (void)ofs_y;
+    draw_ofs_x = ofs_x;
+    draw_ofs_y = ofs_y;
     if (clip_w > 0 && clip_h > 0) {
         screen_w = clip_w;
         screen_h = clip_h;
@@ -172,6 +186,10 @@ void render_note_display(int x, int y, int w, int h, int rgb24) {
     disp_w = w;
     disp_h = h;
     disp_rgb24 = rgb24;
+    if (latest >= 0) {
+        shown_index = ring[latest]->index;
+        shown_valid = 1;
+    }
 }
 
 /* ---- host side -------------------------------------------------------------------------------- */
@@ -184,6 +202,18 @@ const RFrame *render_previous(void) {
     return previous >= 0 ? ring[previous] : NULL;
 }
 
+const RFrame *render_displayed(void) {
+    if (shown_valid) {
+        if (latest >= 0 && ring[latest]->index == shown_index) {
+            return ring[latest];
+        }
+        if (previous >= 0 && ring[previous]->index == shown_index) {
+            return ring[previous];
+        }
+    }
+    return render_latest();
+}
+
 r_u32 render_records_closed(void) {
     return closed_count;
 }
@@ -191,6 +221,7 @@ r_u32 render_records_closed(void) {
 void render_records_reset(void) {
     latest = previous = -1;
     building = -1;
+    shown_valid = 0;
     need_stamp = 0;
 }
 

@@ -158,6 +158,7 @@ static const char *scene_vs =
     "layout(location = 1) in vec2 a_uv;\n"
     "layout(location = 2) in vec4 a_color;\n"
     "layout(location = 3) in uvec4 a_info; /* tpage, clut, flags */\n"
+    "layout(location = 4) in uvec4 a_uvrect; /* the primitive's texel rectangle: u0, v0, u1, v1 */\n"
     "uniform vec2 u_screen;   /* the logical screen */\n"
     "uniform vec3 u_proj;     /* H, ofs_x, ofs_y */\n"
     "uniform vec2 u_depth;    /* near, far (camera-space z) */\n"
@@ -169,9 +170,12 @@ static const char *scene_vs =
     "const float PIX = 0.5 - 1.0 / 256.0;\n"
     "out vec4 v_color;\n"
     "out vec3 v_uvq;\n"
+    "out float v_z;   /* camera z (R_SPACE_VIEW): the depth cue's input */\n"
     "flat out uvec4 v_info;\n"
+    "flat out uvec4 v_uvrect;\n"
     "void main() {\n"
     "    uint flags = a_info.z;\n"
+    "    v_z = a_pos.z;\n"
     "    vec4 clip;\n"
     "    if ((flags & 1u) != 0u) {\n"
     "        /* the GTE's projection: sx = ofs + H * x / z, in homogeneous form (w = z) so the GPU\n"
@@ -201,13 +205,18 @@ static const char *scene_vs =
     "    v_uvq = vec3(a_uv * q, q);\n"
     "    v_color = a_color * q;\n"
     "    v_info = a_info;\n"
+    "    v_uvrect = a_uvrect;\n"
     "}\n";
 
 static const char *scene_fs =
     "in vec4 v_color;\n"
     "in vec3 v_uvq;\n"
+    "in float v_z;\n"
     "flat in uvec4 v_info;\n"
+    "flat in uvec4 v_uvrect;\n"
     "uniform usampler2D u_vram;\n"
+    "uniform vec4 u_fog;     /* near z, far z, on, tint (0 none, 1 A, 2 B) */\n"
+    "uniform vec3 u_fog_rgb; /* the far colour, 0..255 */\n"
     "uniform int u_ps1;\n"
     "uniform int u_filter;  /* 0 nearest, 1 bilinear */\n"
     "uniform int u_pass;    /* 0 all, 1 texels without STP only, 2 STP texels only */\n"
@@ -238,6 +247,15 @@ static const char *scene_fs =
     "    bool textured = (flags & 2u) != 0u, raw = (flags & 4u) != 0u, semi = (flags & 8u) != 0u;\n"
     "    int abr = int((flags >> 4) & 3u);\n"
     "    vec3 colour = v_color.rgb / v_uvq.z;\n"
+    "    if ((flags & 128u) != 0u && u_fog.z != 0.0) {\n"
+    "        /* retail's depth cue per pixel (RFog): p = (z - near) / (far - near), not capped above;\n"
+    "         * c + p * (far colour - c), clamped; then the near drawers' tint */\n"
+    "        float p = u_fog.y != u_fog.x ? max((v_z - u_fog.x) / (u_fog.y - u_fog.x), 0.0) : 0.0;\n"
+    "        vec3 c = clamp(colour * 255.0 + p * (u_fog_rgb - colour * 255.0), 0.0, 255.0);\n"
+    "        if (u_fog.w == 1.0) { c.b = min(c.b, 85.0); c.r = c.b * 3.0; c.g = c.b * 2.0; }\n"
+    "        else if (u_fog.w == 2.0) { c.r = min(c.r, 85.0); c.b = c.r * 3.0; c.g = c.r * 3.0; }\n"
+    "        colour = c / 255.0;\n"
+    "    }\n"
     "    vec3 rgb = colour;\n"
     "    bool stp = true;\n"
     "    if (textured) {\n"
@@ -248,18 +266,25 @@ static const char *scene_fs =
     "            vec2 p = uv - 0.5;\n"
     "            ivec2 i = ivec2(floor(p));\n"
     "            vec2 f = p - floor(p);\n"
-    "            uint t00 = texel(i), t10 = texel(i + ivec2(1, 0)), t01 = texel(i + ivec2(0, 1)), t11 = texel(i + ivec2(1, 1));\n"
+    "            /* the taps stay inside the texel rectangle the primitive's corners span: a face never\n"
+    "             * blends in its neighbour on the texture page (seams along tile edges) */\n"
+    "            ivec2 lo = ivec2(v_uvrect.xy), hi = max(ivec2(v_uvrect.zw), lo);\n"
+    "            ivec2 i0 = clamp(i, lo, hi), i1 = clamp(i + 1, lo, hi);\n"
+    "            uint t00 = texel(i0), t10 = texel(ivec2(i1.x, i0.y)), t01 = texel(ivec2(i0.x, i1.y)), t11 = texel(i1);\n"
     "            vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);\n"
     "            vec4 a = vec4(t00 != 0u, t10 != 0u, t01 != 0u, t11 != 0u) * w;\n"
     "            float sum = a.x + a.y + a.z + a.w;\n"
     "            if (sum < 0.5) discard;\n"
     "            rgb = (rgb15(t00) * a.x + rgb15(t10) * a.y + rgb15(t01) * a.z + rgb15(t11) * a.w) / sum;\n"
-    "            c = texel(ivec2(floor(uv)));\n"
+    "            c = texel(clamp(ivec2(floor(uv)), lo, hi));\n"
     "            if (c == 0u) c = (t00 | t10 | t01 | t11) & 0x8000u; /* (its STP from a neighbour) */\n"
     "        } else {\n"
     "            /* the PS1 rounds the coordinate interpolated at the pixel's corner (+0.5); modern\n"
-    "             * nearest takes the texel under the pixel, so 1:1 sprites stay crisp at any scale */\n"
-    "            c = texel(ivec2(floor(uv + (u_ps1 != 0 ? 0.5 : 1.0 / 512.0))));\n"
+    "             * nearest takes the texel under the pixel, so 1:1 sprites stay crisp at any scale,\n"
+    "             * inside the primitive's texel rectangle (perspective can overshoot it by a hair) */\n"
+    "            ivec2 t = ivec2(floor(uv + (u_ps1 != 0 ? 0.5 : 1.0 / 512.0)));\n"
+    "            if (u_ps1 == 0) t = clamp(t, ivec2(v_uvrect.xy), max(ivec2(v_uvrect.zw), ivec2(v_uvrect.xy)));\n"
+    "            c = texel(t);\n"
     "            if (c == 0u) discard;\n"
     "            rgb = rgb15(c);\n"
     "        }\n"
@@ -335,7 +360,7 @@ static int overlay_w, overlay_h;
 static Target targets[2];
 static int bound = -1;
 static struct {
-    GLint screen, proj, depth, ps1, vram, filter, pass, target_h;
+    GLint screen, proj, depth, ps1, vram, filter, pass, target_h, fog, fog_rgb;
 } us;
 static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram;
 
@@ -417,6 +442,8 @@ static int gl_init(int es) {
     us.filter = glGetUniformLocation(scene_prog, "u_filter");
     us.pass = glGetUniformLocation(scene_prog, "u_pass");
     us.target_h = glGetUniformLocation(scene_prog, "u_target_h");
+    us.fog = glGetUniformLocation(scene_prog, "u_fog");
+    us.fog_rgb = glGetUniformLocation(scene_prog, "u_fog_rgb");
     uq_rect = glGetUniformLocation(quad_prog, "u_rect");
     uq_image = glGetUniformLocation(quad_prog, "u_image");
     uq_flip = glGetUniformLocation(quad_prog, "u_flip");
@@ -449,6 +476,8 @@ static int gl_init(int es) {
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, r));
     glEnableVertexAttribArray(3);
     glVertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, tpage));
+    glEnableVertexAttribArray(4);
+    glVertexAttribIPointer(4, 4, GL_UNSIGNED_BYTE, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, uv_min));
     glBindVertexArray(0);
     ready = 1;
     return 0;
@@ -568,6 +597,8 @@ static void gl_draw(const RGpuVertex *v, int nverts, const RBatch *batches, int 
     glUniform1i(us.ps1, u->ps1_look);
     glUniform1i(us.filter, u->filter);
     glUniform1f(us.target_h, (float)targets[bound].h);
+    glUniform4f(us.fog, u->fog.near_z, u->fog.far_z, u->fog.on ? 1.0f : 0.0f, (float)u->fog.tint);
+    glUniform3f(us.fog_rgb, u->fog.rgb[0], u->fog.rgb[1], u->fog.rgb[2]);
     glUniform1i(us.vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);

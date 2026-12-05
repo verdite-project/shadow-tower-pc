@@ -24,7 +24,16 @@ void port_hook_frame_begin(void);
  * frame record (it becomes the newest tick). */
 void port_hook_frame_draw(void);
 
-/* M2c adds the world_draw hooks here, M2d the model hooks, M2e the 2D and frame hooks. */
+/* M2c, the world (game/render/st_render_world.c; docs/M2_WORLD.md):
+ * world/world_draw_far.c world_draw, after vis_build_visible: the potentially visible blocks, before
+ * the view wedge and the range cut (kept for the extended draw distance). */
+void port_hook_world_draw_pvs(void);
+/* world/world_draw_far.c world_draw, after the last drawer: the visible blocks, the camera, the
+ * lighting and `trans` (VECTOR[n_visible], world_transform_parts' camera translations); records
+ * the tick's R_EMIT_WORLD chunk, the projection and the depth cue. */
+void port_hook_world_draw(const void *trans);
+
+/* M2d adds the model hooks here, M2e the 2D and frame hooks. */
 
 #ifdef __cplusplus
 }

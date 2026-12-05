@@ -1,0 +1,17 @@
+# The input of the world comparison test (CMakeLists.txt, render_compare_world_stairs; docs/M2_WORLD.md):
+# the sanitizer tour's walk, turn, attack and look in play, from area 0's first arrival point, where
+# looking down the stairwell puts more than 128 blocks in vis_lists. Frames from 300000, the first
+# main-loop frame of ST.EXE (--input-sync 300000).
+300420 press UP 60
+300500 press R2 20
+300540 press TRIANGLE 4
+300600 press L2 20
+300640 press SQUARE 4
+300700 press RIGHT 30
+300760 press UP 40
+300820 press TRIANGLE 4
+300880 press L1 20
+300920 press R1 20
+300960 press LEFT 30
+301000 press DOWN 40
+301080 press SQUARE 4

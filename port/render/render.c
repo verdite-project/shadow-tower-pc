@@ -40,6 +40,7 @@ RenderSettings render_settings = {
     R_PATH_ALL,    /* draw_only */
     NULL, 1, 0.03, /* compare_dir, compare_every, compare_limit */
     NULL,          /* settings_path */
+    1.0f,          /* draw_distance: retail */
 };
 
 static const RenderBackend *backend;
@@ -121,6 +122,13 @@ static int set_option(const char *key, const char *value) {
         } else {
             render_settings.filter_3d = f;
         }
+    } else if (strcmp(key, "draw_distance") == 0) {
+        double d = atof(value);
+
+        if (!(d >= 1.0 && d <= 16.0)) {
+            return -1;
+        }
+        render_settings.draw_distance = (float)d; /* (the depth cue only, until M2e) */
     } else if (strcmp(key, "debug") == 0) {
         render_settings.debug = strcmp(value, "vram") == 0 ? RENDER_DEBUG_VRAM : RENDER_DEBUG_NONE;
     } else {
@@ -291,12 +299,12 @@ static void upload_vram(void) {
 }
 
 /* the newest record into target `slot` at w x h */
-static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_only, uint64_t now_ns) {
+static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_only, uint64_t now_ns, const RFrame *which) {
     static const float black[3] = { 0.0f, 0.0f, 0.0f };
     RenderSettings s = render_settings;
     RDrawCtx ctx;
     RUniforms u;
-    const RFrame *cur = render_latest(), *prev = render_previous();
+    const RFrame *cur = which != NULL ? which : render_latest(), *prev = which != NULL ? NULL : render_previous();
 
     s.ps1_look = ps1_look;
     s.draw_only = draw_only;
@@ -324,6 +332,10 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     u.filter = ps1_look ? RF_NEAREST : s.filter_3d;
     u.near_z = 16.0f;
     u.far_z = 1048576.0f;
+    if (cur != NULL && cur->fog.on) {
+        u.fog = cur->fog;
+        u.fog.far_z = u.fog.near_z + (u.fog.far_z - u.fog.near_z) * s.draw_distance;
+    }
     render_draw_out(backend, &out, &u);
     if (slot == 0 && s.debug == RENDER_DEBUG_VRAM) {
         backend->vram_view();
@@ -377,7 +389,7 @@ void render_present(unsigned int fbo, int target_w, int target_h, uint64_t now_n
         w = vw;
         h = vh;
     }
-    if (draw_picture(0, w, h, render_settings.ps1_look, render_settings.draw_only, now_ns) != 0) {
+    if (draw_picture(0, w, h, render_settings.ps1_look, render_settings.draw_only, now_ns, NULL) != 0) {
         return;
     }
     osd = osd_overlay(&ow, &oh);
@@ -398,7 +410,7 @@ static void compare_picture(unsigned int n) {
         cmp.skipped++;
         return;
     }
-    if (draw_picture(1, ow, oh, 1, render_settings.draw_only, 0) != 0 || backend->read_rgba(1, pixels, PIXELS_MAX, &nw, &nh) != 0) {
+    if (draw_picture(1, ow, oh, 1, render_settings.draw_only, 0, render_displayed()) != 0 || backend->read_rgba(1, pixels, PIXELS_MAX, &nw, &nh) != 0) {
         cmp.skipped++;
         return;
     }
