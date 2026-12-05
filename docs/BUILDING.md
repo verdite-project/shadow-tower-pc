@@ -65,6 +65,7 @@ software at its own resolution, scaled 4:3 to the window
 | `--no-audio` | no audio device (also implied by `--headless` and `ST_NO_AUDIO=1`); tests use it |
 | `--dump-audio FILE` | write the sound as a 44,100 Hz stereo WAV, in step with the game's vblanks (docs/AUDIO.md) |
 | `--spu-trace FILE` | write the SPU event trace (docs/AUDIO.md) |
+| `--spu-oracle-clock` | render 735 SPU samples a vblank, PCSX-Redux's clock, instead of the PS1's 737.24 (tools/state-compare passes it; docs/AUDIO.md) |
 | `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS, the comparison's reference BIOS, starts at 0) |
 | `--headless` | no window and no real-time pacing; a hidden offscreen GL context when there is one (tests, dumps; the comparison options imply it) |
 | `--dump-frames DIR` | write each frame the game shows (each `PutDispEnv`) as `DIR/frame_NNNNNN.png`, the display area at 1x |
