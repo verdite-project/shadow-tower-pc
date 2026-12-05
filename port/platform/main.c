@@ -22,6 +22,7 @@ int port_quick_parse_option(int argc, char **argv, int *i); /* port/platform/qui
 const char *port_quick_usage(void);
 
 #ifdef PORT_STATE_COMPARE
+#include <port/draw_census.h>
 int port_input_load(const char *path);
 int port_timing_load(const char *path);
 #endif
@@ -221,6 +222,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 #ifdef PORT_STATE_COMPARE
+    port_census_init(); /* ST_DRAW_CENSUS (tools/draw-census) */
     if (port_options.input != NULL && port_input_load(port_options.input) != 0) {
         return 1;
     }

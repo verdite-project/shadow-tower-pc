@@ -47,6 +47,10 @@ void gpu_draw_prim(const void *prim);
  * links are 24 bits, as setaddr() and the game's own OT macros store them: the low 24 bits
  * of the host address. gpu_link.c finds the host address they belong to. */
 void gpu_draw_otag(const void *start);
+/* the draw census (comparison build only, port/include/port/draw_census.h): called for each
+ * primitive packet drawn (from_drawprim 0: an OT walk) and at the start of each OT walk */
+extern void (*gpu_census_prim_hook)(const void *prim, int from_drawprim);
+extern void (*gpu_census_walk_hook)(void);
 
 /* the display (GP1(05h)..(08h)): the VRAM area shown, its size, 480-line interlace and
  * 24-bit colour; and GP1(03h) */

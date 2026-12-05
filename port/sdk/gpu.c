@@ -11,10 +11,17 @@
 #include <MEMORY.H>
 #include <port/stubs.h>
 #include "../gpu/gpu.h"
+#ifdef PORT_DRAW_CENSUS /* the comparison build (tools/draw-census) */
+#include <port/draw_census.h>
+#define CENSUS_VRAM(kind, r) port_census_vram(kind, (r)->x, (r)->y, (r)->w, (r)->h)
+#else
+#define CENSUS_VRAM(kind, r) ((void)0)
+#endif
 
 typedef __typeof__(sizeof(0)) usize; /* size_t, without the host headers */
 
 int LoadImage(RECT *rect, u_long *p) {
+    CENSUS_VRAM(CENSUS_LOAD, rect);
     if (rect->w > 0 && rect->h > 0) {
         gpu_load_image(rect->x, rect->y, rect->w, rect->h, (const unsigned short *)p);
     }
@@ -22,6 +29,7 @@ int LoadImage(RECT *rect, u_long *p) {
 }
 
 int StoreImage(RECT *rect, u_long *p) {
+    CENSUS_VRAM(CENSUS_STORE, rect);
     if (rect->w > 0 && rect->h > 0) {
         gpu_store_image(rect->x, rect->y, rect->w, rect->h, (unsigned short *)p);
     }
@@ -29,6 +37,7 @@ int StoreImage(RECT *rect, u_long *p) {
 }
 
 int MoveImage(RECT *rect, int dx, int dy) {
+    CENSUS_VRAM(CENSUS_MOVE, rect);
     if (rect->w > 0 && rect->h > 0) {
         gpu_move_image(rect->x, rect->y, rect->w, rect->h, dx, dy);
     }
@@ -81,6 +90,7 @@ static void clear_image(const RECT *rect, u_long color) {
 }
 
 int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
+    CENSUS_VRAM(CENSUS_CLEAR, rect);
     clear_image(rect, (u_long)r | (u_long)g << 8 | (u_long)b << 16);
     return 0;
 }
@@ -96,6 +106,7 @@ int StoreImage2(RECT *rect, u_long *p) {
 }
 
 int ClearImage2(RECT *rect, u_char r, u_char g, u_char b) {
+    CENSUS_VRAM(CENSUS_CLEAR2, rect);
     clear_image(rect, 0x80000000u | (u_long)r | (u_long)g << 8 | (u_long)b << 16);
     return 0;
 }

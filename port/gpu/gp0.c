@@ -397,8 +397,16 @@ void gpu_gp0(const unsigned int *words, int count) {
     }
 }
 
+/* the draw census (comparison build, port/platform/draw_census.c): NULL unless it is on */
+void (*gpu_census_prim_hook)(const void *prim, int from_drawprim);
+void (*gpu_census_walk_hook)(void);
+
 void gpu_draw_prim(const void *prim) {
     const uint32_t *p = (const uint32_t *)prim;
+
+    if (gpu_census_prim_hook && (p[0] >> 24)) {
+        gpu_census_prim_hook(prim, 1);
+    }
 
     gpu_gp0(p + 1, (int)(p[0] >> 24));
 }
@@ -410,11 +418,17 @@ void gpu_draw_otag(const void *start) {
 
     gpu_link_begin((const void *)&marker);
     gpu_stats.otags++;
+    if (gpu_census_walk_hook) {
+        gpu_census_walk_hook();
+    }
     while (p != NULL) {
         uint32_t tag = p[0];
         uint32_t link = tag & 0xffffff;
 
         if (tag >> 24) {
+            if (gpu_census_prim_hook) {
+                gpu_census_prim_hook(p, 0);
+            }
             gpu_gp0(p + 1, (int)(tag >> 24));
         }
         if (link == 0xffffff) {

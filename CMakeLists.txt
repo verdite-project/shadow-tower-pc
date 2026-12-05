@@ -77,6 +77,8 @@ endif()
 option(ST_STATE_COMPARE "Build the comparison with the retail game (input/timing replay, state capture)" OFF)
 if(ST_STATE_COMPARE)
     add_compile_definitions(PORT_STATE_COMPARE=1)
+    # the draw census (tools/draw-census): LIBGPU's addPrim and VRAM transfers report to it
+    add_compile_definitions(PORT_DRAW_CENSUS=1)
 endif()
 
 set(ST_SANITIZE "" CACHE STRING "Build with these sanitizers (-fsanitize=...), e.g. address,undefined")
@@ -365,7 +367,8 @@ add_library(st_sdk STATIC
     game/st_teleport.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
 if(ST_STATE_COMPARE)
-    target_sources(st_sdk PRIVATE port/sdk/timing.c game/st_state_watch.c game/st_timing_stages.c)
+    target_sources(st_sdk PRIVATE port/sdk/timing.c game/st_state_watch.c game/st_timing_stages.c
+        game/st_draw_census_cursor.c)
 endif()
 st_game_target(st_sdk)
 
@@ -385,6 +388,9 @@ add_library(st_libgpu_test_sdk OBJECT port/sdk/gpu.c)
 st_game_target(st_libgpu_test_sdk)
 add_executable(st_libgpu_test port/sdk/tests/test_libgpu.c $<TARGET_OBJECTS:st_libgpu_test_sdk>
     $<TARGET_OBJECTS:st_gpu>)
+if(ST_STATE_COMPARE)
+    target_sources(st_libgpu_test PRIVATE port/sdk/tests/census_stub.c)
+endif()
 target_include_directories(st_libgpu_test PRIVATE port/include)
 target_link_libraries(st_libgpu_test PRIVATE st_gte)
 if(NOT WIN32)
@@ -440,7 +446,8 @@ else()
     target_sources(st_platform PRIVATE port/platform/platform_none.c)
 endif()
 if(ST_STATE_COMPARE)
-    target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c)
+    target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c
+        port/platform/draw_census.c)
     # the front-end programs' frames and the movies' MDEC output (host code reading their globals)
     target_sources(st_platform PRIVATE game/st_frontend_watch.c)
 endif()
