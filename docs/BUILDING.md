@@ -11,13 +11,13 @@ disc is built in.
   `llvm-objcopy`; Linux: clang or gcc with `nm`/`objcopy` or their LLVM
   versions).
 - git, for the submodule.
-- SDL3 (the window, OpenGL, input). An installed SDL3 is used when CMake finds
+- SDL3 (the window, OpenGL, input, sound). An installed SDL3 is used when CMake finds
   it; otherwise the build fetches the pinned release (3.2.30, checked by
   SHA-256): on Windows SDL's MinGW development package, whose `SDL3.dll` is
   copied beside the program; on Linux SDL's source, built static with the
   program (install the X11/Wayland/EGL development packages first for a
-  window; without them SDL has only its offscreen driver, enough for
-  `--headless`). `-DST_SDL3_ARCHIVE=<file>` uses a local copy of the archive;
+  window, and PipeWire/PulseAudio/ALSA's for sound; without them SDL has
+  only its offscreen driver, enough for `--headless`). `-DST_SDL3_ARCHIVE=<file>` uses a local copy of the archive;
   `-DST_SDL3=OFF` builds without SDL3, headless only.
 - OpenGL 3.3 or OpenGL ES 3.0 for the window.
 
@@ -57,6 +57,9 @@ software at its own resolution, scaled 4:3 to the window
 | `--frames N` | exit 0 after N main-loop frames (the area's frame hook) |
 | `--max-vblanks N` | exit 2 if N simulated vertical blanks pass first |
 | `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
+| `--no-audio` | no audio device (also implied by `--headless` and `ST_NO_AUDIO=1`); tests use it |
+| `--dump-audio FILE` | write the sound as a 44,100 Hz stereo WAV, in step with the game's vblanks (docs/AUDIO.md) |
+| `--spu-trace FILE` | write the SPU event trace (docs/AUDIO.md) |
 | `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS, the comparison's reference BIOS, starts at 0) |
 | `--headless` | no window and no real-time pacing; a hidden offscreen GL context when there is one (tests, dumps; the comparison options imply it) |
 | `--dump-frames DIR` | write each frame the game shows (each `PutDispEnv`) as `DIR/frame_NNNNNN.png`, the display area at 1x |

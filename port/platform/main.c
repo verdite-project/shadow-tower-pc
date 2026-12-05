@@ -14,6 +14,7 @@
 #include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
+#include <audio.h>
 
 #ifdef PORT_STATE_COMPARE
 int port_input_load(const char *path);
@@ -48,6 +49,7 @@ static void usage(void) {
         "  --vram-at-vblank  write it at the vblank after the frame's capture\n"
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
+    fputs(audio_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -93,6 +95,7 @@ int port_card_file_write(unsigned int offset, const unsigned char *data, unsigne
 }
 
 int main(int argc, char **argv) {
+    audio_scan_args(argc, argv); /* --headless (port/platform) also means no audio device */
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
 
@@ -143,6 +146,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (audio_parse_option(argc, argv, &i)) {
+            /* port/audio: --no-audio, --dump-audio, --spu-trace */
         } else {
             usage();
             return strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ? 0 : 1;
@@ -180,5 +185,10 @@ int main(int argc, char **argv) {
     if (platform_init(port_options.headless ? PLATFORM_HEADLESS : 0) != 0) {
         return 1;
     }
+    /* SDL's audio subsystem beside the platform's SDL; none headless (--dump-audio still works) */
+    if (port_options.headless) {
+        audio_no_device();
+    }
+    audio_init(0);
     port_programs_run();
 }

@@ -21,6 +21,7 @@
 #   ST_INPUT_DELAY vblanks added to the input mapping (default -1: state.lua presses a button in the
 #                  vblank event, after that vblank's controller poll, so the game sees it a vblank later)
 #   PYTHON         the Python 3 that runs compare.py (default: python3 or python, whichever runs)
+#   ST_SPU_TRACE   1: also write the SPU event trace on both sides (spu.trace; spu_compare.py)
 #   ST_TIMING      1 (default): replay the retail run's timing trace; 0: the port's own timing
 #   ST_VRAM_EVERY  both sides write the whole VRAM every Nth captured frame (tools/frame-compare);
 #                  ST_VRAM_AT=vblank: at the vblank after the frame's capture
@@ -47,7 +48,7 @@ if [ "$mode" != "--port-only" ]; then
         wsl_here=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$here")" | tr -d '\r')
         wsl_card=
         [ -n "${ST_CARD:-}" ] && wsl_card=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$ST_CARD")" | tr -d '\r')
-        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" \
+        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" ST_SPU_TRACE="${ST_SPU_TRACE:-}" ST_REDUX_AUDIO="${ST_REDUX_AUDIO:-}" \
             ST_CARD="$wsl_card" ST_VRAM_EVERY="${ST_VRAM_EVERY:-}" ST_VRAM_AT="${ST_VRAM_AT:-}" \
             bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
     else
@@ -62,7 +63,7 @@ sync=$(sed -n 's/^sync \([0-9]*\)$/\1/p' "$r/drive.log" | paste -sd, -)
 captured=$(grep -c '^F ' "$r/state.txt")
 [ "$captured" -lt "$frames" ] && frames=$captured
 rm -rf "$p"; mkdir -p "$p"
-args=(--disc "$ST_DISC" --headless --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED" --state-out "$p/state.txt"
+args=(--disc "$ST_DISC" --headless --no-audio --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED" --state-out "$p/state.txt"
       --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY")
 [ -n "$full" ] && args+=(--state-full "$full")
 # the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing.
@@ -79,6 +80,8 @@ if [ -n "${ST_CARD:-}" ]; then
     cp "$ST_CARD" "$p/card.mcd"
     args+=(--card "$p/card.mcd")
 fi
+# ST_SPU_TRACE=1: the SPU event trace on both sides (spu_trace.lua; compare with spu_compare.py)
+[ -n "${ST_SPU_TRACE:-}" ] && args+=(--spu-trace "$p/spu.trace")
 # ST_VRAM_EVERY: both sides write the whole VRAM every Nth captured frame (tools/frame-compare)
 if [ -n "${ST_VRAM_EVERY:-}" ]; then
     mkdir -p "$p/vram"

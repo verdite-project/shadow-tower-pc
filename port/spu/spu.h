@@ -1,0 +1,107 @@
+/*
+ * port/spu: the PS1 SPU, written from psx-spx ("Sound Processing Unit").
+ *
+ * The SPU is driven at its register level, as the PS1's LIBSPU drives it: port/sdk/snd.c (LIBSND and
+ * LIBSPU) writes the same registers at the same moments the retail libraries do, and port/audio
+ * renders its output, 44,100 stereo samples a second, one vertical blank's worth at a time.
+ *
+ * What it models: 512 KiB of sound RAM; 24 voices with ADPCM decoding and its loop flags, the ADSR
+ * envelope, the volume sweeps, pitch with pitch modulation, Gaussian interpolation (the hardware's
+ * table) and the noise generator; ENDX; the CD audio input (fed by port/audio's streams) with its
+ * volume, mix and reverb switches; the reverb unit (psx-spx's algorithm at 22,050 Hz with the
+ * half-band resampling filter) in its work area; the capture buffers (CD left/right, voices 1 and
+ * 3) at the start of sound RAM; manual and DMA transfers. The IRQ address is stored but raises
+ * nothing: Shadow Tower never enables the SPU interrupt.
+ *
+ * Safe to include from game-side code (no host headers, no `long`).
+ */
+#ifndef PORT_SPU_H
+#define PORT_SPU_H
+
+#if defined(STGTE_NO_HOST_HEADERS) || defined(long)
+typedef __INT16_TYPE__ spu_s16;
+typedef __UINT16_TYPE__ spu_u16;
+typedef __UINT32_TYPE__ spu_u32;
+#else
+#include <stdint.h>
+typedef int16_t spu_s16;
+typedef uint16_t spu_u16;
+typedef uint32_t spu_u32;
+#endif
+
+#define SPU_RAM_SIZE 0x80000
+#define SPU_VOICES 24
+#define SPU_RATE 44100
+
+/* register offsets from 0x1F801C00 (psx-spx); voice v's registers are at v * 16 */
+#define SPU_V_VOLL 0x0
+#define SPU_V_VOLR 0x2
+#define SPU_V_PITCH 0x4
+#define SPU_V_START 0x6
+#define SPU_V_ADSR1 0x8
+#define SPU_V_ADSR2 0xa
+#define SPU_V_ENVX 0xc
+#define SPU_V_REPEAT 0xe
+#define SPU_MVOLL 0x180
+#define SPU_MVOLR 0x182
+#define SPU_RVOLL 0x184 /* reverb output volume (vLOUT), LIBSPU's reverb depth */
+#define SPU_RVOLR 0x186
+#define SPU_KON 0x188 /* and 0x18a */
+#define SPU_KOFF 0x18c /* and 0x18e */
+#define SPU_PMON 0x190
+#define SPU_NON 0x194
+#define SPU_EON 0x198
+#define SPU_ENDX 0x19c
+#define SPU_MBASE 0x1a2
+#define SPU_IRQ_ADDR 0x1a4
+#define SPU_TRANSFER_ADDR 0x1a6
+#define SPU_FIFO 0x1a8
+#define SPU_CNT 0x1aa
+#define SPU_TRANSFER_CTRL 0x1ac
+#define SPU_STAT 0x1ae
+#define SPU_CDVOLL 0x1b0
+#define SPU_CDVOLR 0x1b2
+#define SPU_EXTVOLL 0x1b4
+#define SPU_EXTVOLR 0x1b6
+#define SPU_REVERB 0x1c0 /* 32 reverb registers, dAPF1 .. vRIN */
+
+/* the power-on state: all registers and sound RAM zero */
+void spu_reset(void);
+/* a 16-bit register write or read (offset from 0x1F801C00, even). Writing KON or KOFF starts or
+ * releases the voices at once; writing the FIFO stores at the transfer address and advances it. */
+void spu_write(spu_u32 offset, spu_u16 value);
+spu_u16 spu_read(spu_u32 offset);
+/* a DMA transfer to or from sound RAM at byte address `addr` (wraps at 512 KiB) */
+void spu_dma_write(spu_u32 addr, const void *data, spu_u32 size);
+void spu_dma_read(spu_u32 addr, void *data, spu_u32 size);
+/* sound RAM itself (tests, debugging) */
+unsigned char *spu_ram(void);
+
+/* renders `frames` stereo samples (L, R interleaved) at 44,100 Hz, advancing the SPU */
+void spu_render(spu_s16 *out, int frames);
+
+/* the CD audio input, one stereo sample per SPU sample: spu_render calls this source for each
+ * sample it renders (port/audio sums its streams there); NULL: silence */
+typedef void (*SpuCdSource)(spu_s16 *left, spu_s16 *right);
+void spu_set_cd_source(SpuCdSource source);
+
+/* a voice's state for traces and tests */
+typedef struct {
+    int phase; /* 0 off, 1 attack, 2 decay, 3 sustain, 4 release */
+    int level; /* the envelope (ENVX) */
+    spu_u32 addr; /* the byte address being played */
+    spu_u16 repeat; /* the repeat address register (>> 3) */
+} SpuVoiceState;
+void spu_voice_state(int voice, SpuVoiceState *state);
+
+/* ---- the pieces, exposed for the unit tests (port/spu/tests) ---- */
+/* decodes one 16-byte ADPCM block into 28 samples; `hist` holds the two previous samples
+ * (hist[0] the newest) and is updated */
+void spu_adpcm_decode(const unsigned char *block, spu_s16 *out, int hist[2]);
+/* one envelope step at the 7-bit rate (shift << 2 | step) of psx-spx's ADSR description:
+ * advances *counter and returns the new level */
+int spu_envelope_tick(int level, spu_u32 *counter, int rate, int exponential, int decrease);
+/* Gaussian interpolation of four samples (oldest first) at the 8-bit phase `i` */
+int spu_gauss_interpolate(int i, int s0, int s1, int s2, int s3);
+
+#endif

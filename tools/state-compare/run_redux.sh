@@ -4,6 +4,7 @@
 # Environment: PCSX_REDUX_BIN, PCSX_REDUX_BIOS (default: the decomp's pinned build, see README.md),
 #              ST_DISC_CUE (the retail disc's .cue), ST_TIMEOUT (seconds, default 1800),
 #              ST_SPEED (PCSX-Redux's speed limit, default 1: real time),
+#              ST_REDUX_AUDIO (1: record the sound output, below), ST_SPU_TRACE (1: spu_trace.lua)
 #              ST_VRAM_EVERY (write the VRAM every Nth captured frame, tools/frame-compare)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +29,12 @@ if [ -n "${ST_CARD:-}" ]; then
     export HOME="$out/home" XDG_CONFIG_HOME="$out/home/.config"
 fi
 export SDL_AUDIODRIVER=dummy
+# ST_REDUX_AUDIO=1: PCSX-Redux's sound output into $out/sdlaudio.raw through SDL's disk driver (still
+# silent; 32-bit float stereo at 44,100 Hz as PCSX-Redux sends it, paced by the host; docs/AUDIO.md).
+# Never commit a dump.
+if [ -n "${ST_REDUX_AUDIO:-}" ]; then
+    export SDL_AUDIODRIVER=disk
+fi
 unset DISPLAY WAYLAND_DISPLAY
 cd "$out"
 start=$(date +%s)

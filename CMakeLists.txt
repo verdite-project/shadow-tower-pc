@@ -326,6 +326,11 @@ if(ST_SDL3)
     include(cmake/sdl3.cmake)
 endif()
 
+# port/spu (the SPU) and port/audio (the output, the mixer and the streams; SDL3's audio when ST_SDL3)
+add_subdirectory(port/spu)
+add_subdirectory(port/audio)
+target_include_directories(st_sdk PRIVATE port/spu port/audio)
+
 add_library(st_platform STATIC
     port/platform/disc.c
     port/platform/host.c
@@ -344,10 +349,11 @@ if(ST_STATE_COMPARE)
     target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c)
 endif()
 target_include_directories(st_platform PUBLIC port/include)
+target_include_directories(st_platform PRIVATE port/audio)
 target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(shadowtower port/platform/main.c ${ST_LINK_OBJECTS})
-target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_platform st_sdk)
+target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_platform st_audio st_spu st_sdk)
 # Two ST.EXE objects each define a variable retail's linker merged as COMMON (cmake/check_duplicates.cmake):
 # the first definition takes every reference. The st_duplicates test allows only those.
 set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
@@ -377,5 +383,5 @@ add_test(NAME st_duplicates
 # boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
 set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
 if(ST_TEST_DISC)
-    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --frames 300 --max-vblanks 20000)
+    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --frames 300 --max-vblanks 20000 --no-audio)
 endif()

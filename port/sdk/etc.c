@@ -6,6 +6,8 @@
  * the platform layer waits for real time at each one (port/platform).
  */
 #include <LIBETC.H>
+#include <LIBSND.H>
+#include <audio.h>
 #include <port/host.h>
 #include <port/overlays.h>
 #include <port/platform.h>
@@ -15,6 +17,9 @@
 void port_vblank(void) {
     port_state_vblank(); /* tools/frame-compare (comparison build) */
     port_vblank_count++;
+    /* the sound of the vblank that ended, then LIBSND's tick (its VSyncCallback) */
+    audio_vblank();
+    port_snd_vblank();
     /* the game's handler, then the controller interrupt; each can miss a vblank on the PS1
      * (the timing trace's H 0 and J 0), not always together (README.md, "Timing replay") */
     port_events_vblank();
