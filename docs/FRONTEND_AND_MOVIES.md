@@ -184,3 +184,9 @@ every retail image byte-identical:
   `STAFF_ROLL_WORD`.
 - 43f79912: `KF_PAST_END_ROW` in `include/kf/lib/abi.h`, the row END.EXE's
   staff roll reads past `staff_page_frames`.
+
+Pinned from decomp PR #21 (30bf8b03, every retail image byte-identical; merge it
+before this port change): `menu_use_item_draw` reads the USE ITEM rows' icon
+positions from `page_list.icons` instead of the `MenuState.icons[1..5]` alias,
+which with 8-byte pointers read `page_list.messages`' high half and the wrong
+slots (the icons were drawn from the wrong VRAM).

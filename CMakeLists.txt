@@ -374,6 +374,16 @@ target_include_directories(st_gpu PUBLIC port/include)
 target_compile_options(st_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_executable(st_gpu_test port/gpu/tests/test_raster.c $<TARGET_OBJECTS:st_gpu>)
 target_include_directories(st_gpu_test PRIVATE port/include)
+# LIBGPU's VRAM clears (port/sdk/gpu.c, compiled like the game) on the reference renderer
+add_library(st_libgpu_test_sdk OBJECT port/sdk/gpu.c)
+st_game_target(st_libgpu_test_sdk)
+add_executable(st_libgpu_test port/sdk/tests/test_libgpu.c $<TARGET_OBJECTS:st_libgpu_test_sdk>
+    $<TARGET_OBJECTS:st_gpu>)
+target_include_directories(st_libgpu_test PRIVATE port/include)
+target_link_libraries(st_libgpu_test PRIVATE st_gte)
+if(NOT WIN32)
+    target_link_options(st_libgpu_test PRIVATE -no-pie) # gpu.c is compiled like the game: -fno-pie
+endif()
 
 # port/platform: SDL3 (cmake/sdl3.cmake), the window and GL context, input, the frame shown. Without SDL3
 # (-DST_SDL3=OFF) the program is headless only.
@@ -445,6 +455,8 @@ endif()
 # checks LIBGTE's generated tables against ST_RETAIL_EXE/ST_RETAIL_VS_EXE when they are set)
 # the reference renderer's rasteriser and command processor (port/gpu/tests)
 add_test(NAME st_gpu_test COMMAND st_gpu_test)
+# LIBGPU's ClearImage/ClearImage2 as Psy-Q's _clr (port/sdk/tests): a whole-VRAM clear clears it
+add_test(NAME st_libgpu_test COMMAND st_libgpu_test)
 # every overlay's and ST's .data/.bss symbols lie between their image's markers
 add_test(NAME image_layout
     COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DEXE=$<TARGET_FILE:shadowtower> "-DIMAGES=${ST_IMAGES}"

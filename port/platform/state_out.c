@@ -10,6 +10,7 @@
  *   V <frame> <value>...         (hex)
  */
 #include <stdio.h>
+#include <stdlib.h>
 
 #include <port/host.h>
 #include <port/replay.h>
@@ -24,6 +25,21 @@ static void vram_dump(unsigned int frame) {
     char path[1024];
 
     snprintf(path, sizeof path, "%s/vram_%06u.bin", port_options.vram_out, frame);
+    if (gpu_dump_vram(path) != 0) {
+        port_log("[state] cannot write %s\n", path);
+    }
+}
+
+/* --fe-vram-out: the whole VRAM at every --fe-vram-every'th front-end frame, as state.lua writes it
+ * with ST_FE_VRAM_EVERY (tools/state-compare/frontend_compare.py compares them) */
+void port_fe_vram_dump(int run, const char *program, unsigned int frame) {
+    char path[1024];
+    unsigned int every = port_options.fe_vram_every > 0 ? (unsigned int)port_options.fe_vram_every : 10;
+
+    if (port_options.fe_vram_out == NULL || frame % every != 0) {
+        return;
+    }
+    snprintf(path, sizeof path, "%s/fe_%d_%s_%06u.bin", port_options.fe_vram_out, run, program, frame);
     if (gpu_dump_vram(path) != 0) {
         port_log("[state] cannot write %s\n", path);
     }
@@ -88,8 +104,42 @@ void port_state_write(unsigned int frame, unsigned int vblank_rel, const unsigne
     }
 }
 
-/* the vblank's start (port/sdk/etc.c): a --vram-at-vblank dump that waits for it */
+/* --vram-frames: whether script frame `frame` is listed */
+static int vram_frame_listed(long frame) {
+    const char *s = port_options.vram_frames;
+
+    while (s != NULL && *s != '\0') {
+        char *end;
+        long f = strtol(s, &end, 10);
+
+        if (end == s) {
+            break;
+        }
+        if (f == frame) {
+            return 1;
+        }
+        s = *end == ',' ? end + 1 : end;
+    }
+    return 0;
+}
+
+/* the vblank's start (port/sdk/etc.c): a --vram-at-vblank dump that waits for it, and the
+ * --vram-frames dumps (state.lua writes them in its vblank event, ST_VRAM_FRAMES) */
 void port_state_vblank(void) {
+    const char *dir = port_options.vram_frames_out;
+
+    if (port_options.vram_frames != NULL && dir != NULL) {
+        long frame = port_input_script_frame(port_vblank_count);
+
+        if (frame >= 0 && vram_frame_listed(frame)) {
+            char path[1024];
+
+            snprintf(path, sizeof path, "%s/at_%06ld.bin", dir, frame);
+            if (gpu_dump_vram(path) != 0) {
+                port_log("[state] cannot write %s\n", path);
+            }
+        }
+    }
     if (vram_pending >= 0) {
         vram_dump((unsigned int)vram_pending);
         vram_pending = -1;

@@ -103,6 +103,25 @@ void gpu_fill(int x, int y, int w, int h, unsigned int rgb24) {
     }
 }
 
+unsigned int gpu_info(int index) {
+    switch (index) {
+    case 2:
+        return gpu_ds.window;
+    case 3:
+        return (unsigned int)gpu_ds.area_x1 | (unsigned int)gpu_ds.area_y1 << 10;
+    case 4:
+        return (unsigned int)gpu_ds.area_x2 | (unsigned int)gpu_ds.area_y2 << 10;
+    case 5:
+        return ((unsigned int)gpu_ds.ofs_x & 0x7ff) | ((unsigned int)gpu_ds.ofs_y & 0x7ff) << 11;
+    default:
+        return 0;
+    }
+}
+
+unsigned int gpu_status_mode(void) {
+    return gpu_ds.mode & 0x7ff;
+}
+
 /* ---- GP0 ------------------------------------------------------------------------------------ */
 
 static void vertex_xy(GpuVertex *v, uint32_t word) {

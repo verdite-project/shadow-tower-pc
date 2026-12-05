@@ -30,6 +30,8 @@ typedef struct {
 unsigned int port_input_buttons(unsigned int vblank);
 /* the first main-loop frame: --input-sync's script frame is this vblank */
 void port_input_sync(unsigned int vblank);
+/* the script frame vblank `vblank` stands for, as the presses are mapped; -1 before a sync point */
+long port_input_script_frame(unsigned int vblank);
 
 /* --- state capture (game/st_state_watch.c, port/platform/state_out.c) --- */
 
@@ -90,6 +92,8 @@ void port_input_frontend_start(void);
 void port_input_frontend_sync(int run, unsigned int vblank);
 /* one DecDCTout transfer's pixels (--movie-dump) */
 void port_movie_slice(const unsigned int *words, int count);
+/* --fe-vram-out (port/platform/state_out.c): the whole VRAM at a front-end frame */
+void port_fe_vram_dump(int run, const char *program, unsigned int frame);
 
 #else /* a normal build: the hooks do nothing */
 

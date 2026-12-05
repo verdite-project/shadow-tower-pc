@@ -144,6 +144,17 @@ game over (s_death, s_soak) through TITLE and OPTXT, on both sides. A schedule t
   the players' `strCallback` (the DECENV's `imgbuf[imgid]`, `slice.w * slice.h / 2` words), the
   port in `DecDCTout` (`--movie-dump`), into `movie.txt`; the first 600 transfers (30 frames;
   `ST_MOVIE_SLICES`) are kept whole in `movie.bin`.
+- **VRAM**: `ST_FE_VRAM_EVERY=N` has both sides write the whole VRAM every Nth front-end frame
+  (`vram/fe_<run>_<program>_NNNNNN.bin`; state.lua at the program's `VSync(0)`, the port with
+  `--fe-vram-out`), and `ST_VRAM_FRAMES=F1,F2,...` at those schedule frames (`vram/at_NNNNNN.bin`;
+  state.lua in its vblank event, the port with `--vram-frames`): screens no capture point reaches,
+  such as a menu page's own loop. frontend_compare.py compares them: TITLE's, OPTXT's and the
+  `at_` dumps must match outside the draw buffers exactly, and inside them hold at most 64 pixels
+  a dump more than 3 steps off (a texture drawn from the wrong VRAM is hundreds). Regression
+  cases: `ST_FE_VRAM_EVERY=10 run_case.sh s_death 425` (the title after a game over: PUSH START's
+  transparent margin showed ST.EXE's textures while `ClearImage` cleared nothing) and
+  `ST_VRAM_FRAMES=4190,4200 run_case.sh s_items 1007` (the USE ITEM page: its row icons were read
+  through a 64-bit-unsafe alias in the menu scratch, fixed in the decomp).
 - `frontend_compare.py <retail run> <port run>` (run_case.sh calls it after compare.py; it does not
   change the exit code) prints per run the frames that match and the first difference by group and
   word, and for the movies how many transfers match and how the kept pixels differ.

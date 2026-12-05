@@ -13,7 +13,7 @@ LIBGPU (`port/sdk/gpu.c`) keeps its M0 interface and passes the work to `port/gp
 | LIBGPU | oracle |
 | --- | --- |
 | `LoadImage`, `StoreImage`, `MoveImage` | `gpu_load_image`, `gpu_store_image`, `gpu_move_image` (wrap at the VRAM edges, honour the mask bits; MoveImage copies a row at a time, bottom-up when the destination is below the source) |
-| `ClearImage` | `gpu_fill` (GP0 02h) |
+| `ClearImage`, `ClearImage2` | Psy-Q's `_clr`: the size clipped to 1023x511, then a fill (02h) when x and w are multiples of 64, else a TILE with the drawing area opened and no offset, the area and offset put back (`gpu_info`, GP1(10h)) |
 | `PutDrawEnv` | E3h/E4h/E5h (area, offset), E1h (page, dither, draw-to-display), E2h (texture window), plus the `isbg` clear: a 02h fill when x and w are multiples of 64, otherwise a TILE drawn back through the offset, as LIBGPU does |
 | `PutDispEnv` | the display area (24-bit mode: w * 2 / 3), then `gpu_frame_shown` (the `--dump-frames` hook) |
 | `DrawOTag`, `DrawPrim` | the OT walk / one primitive, drawn **synchronously**: `DrawSync` has nothing to wait for |
@@ -118,10 +118,12 @@ the same game state. In s_combat and s_items most of what differs is the full-sc
 overlays (the item-pickup and menu backdrops), large quads where UV rounding shows. The
 s_items menu frames themselves are 99.1-99.7% the same.
 
-The rest of VRAM (textures, CLUTs) is 99.74-99.77% the same. The only difference there is
-one constant block at x 920-927, y 256-375 that the retail TITLE/OPTXT programs leave
-behind and the port skips (program flow, not drawing). That block is also why no whole VRAM
-matches exactly.
+The rest of VRAM (textures, CLUTs) was 99.74-99.77% the same at first: `ClearImage` passed
+TITLE's and OPTXT's whole-VRAM clear (1024x512) to GP0(02h) as it was, where the sizes are 10
+and 9 bits, so it cleared nothing and the port's ST.EXE started on what the front-end programs
+had left. Since `ClearImage` follows LIBGPU's `_clr` (above) the rest of VRAM is identical on
+s_soak (182 dumps, power-on to a second game) and in the front-end programs' dumps
+(`tools/state-compare`, `ST_FE_VRAM_EVERY`). `st_libgpu_test` checks the clear.
 
 ### What the differences are
 
