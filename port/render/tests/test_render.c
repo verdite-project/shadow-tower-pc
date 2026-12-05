@@ -736,6 +736,11 @@ static int gl_tests(void) {
         return 77;
     }
     if (render_backend_gl.init(es) != 0) {
+        if (getenv("ST_GL_OPTIONAL") != NULL) { /* CI's Windows runner: a GL context without 3.3 */
+            fprintf(stderr, "the GL backend does not start (ST_GL_OPTIONAL): GL tests skipped\n");
+            SDL_Quit();
+            return 77;
+        }
         CHECK(0, "the GL backend does not start");
         return 1;
     }
