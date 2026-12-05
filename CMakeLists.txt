@@ -69,6 +69,14 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
         -Wno-pointer-bool-conversion -Wno-format-security)
 endif()
 
+# The M0 comparison with the retail game (tools/state-compare): input replay, per-frame state capture and
+# the replay of a PCSX-Redux timing trace, with ST.EXE's units compiled with -finstrument-functions to count
+# the main loop's stages. Test-only: a normal build has none of it (port/include/port/replay.h's stand-ins).
+option(ST_STATE_COMPARE "Build the comparison with the retail game (input/timing replay, state capture)" OFF)
+if(ST_STATE_COMPARE)
+    add_compile_definitions(PORT_STATE_COMPARE=1)
+endif()
+
 set(ST_SANITIZE "" CACHE STRING "Build with these sanitizers (-fsanitize=...), e.g. address,undefined")
 if(ST_SANITIZE)
     add_compile_options(-fsanitize=${ST_SANITIZE} -fno-omit-frame-pointer -g)
@@ -162,7 +170,9 @@ list(APPEND ST_GAME_SOURCES game/units/st/rdata_bss_bounds.c)
 add_library(st_game OBJECT ${ST_GAME_SOURCES})
 st_game_target(st_game)
 # the timing replay counts the main loop's stages as the main thread enters them (port/sdk/timing.c)
-target_compile_options(st_game PRIVATE -finstrument-functions)
+if(ST_STATE_COMPARE)
+    target_compile_options(st_game PRIVATE -finstrument-functions)
+endif()
 # ST's main is called by the program state machine (port/platform/programs.c)
 set_source_files_properties(${ST_TU_DIR}/st_main.c PROPERTIES COMPILE_DEFINITIONS "main=st_main")
 
@@ -299,25 +309,25 @@ add_library(st_sdk STATIC
     port/sdk/pad.c
     port/sdk/press.c
     port/sdk/snd.c
-    port/sdk/timing.c
     game/st_creature_types.c
     game/st_overlay.c
     game/st_programs.c
-    game/st_state_watch.c
-    game/st_timing_stages.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
+if(ST_STATE_COMPARE)
+    target_sources(st_sdk PRIVATE port/sdk/timing.c game/st_state_watch.c game/st_timing_stages.c)
+endif()
 st_game_target(st_sdk)
 
 add_library(st_platform STATIC
     port/platform/disc.c
     port/platform/host.c
     port/platform/images.c
-    port/platform/input.c
     port/platform/memory.c
-    port/platform/state_out.c
-    port/platform/timing_load.c
     port/platform/stubs.c
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
+if(ST_STATE_COMPARE)
+    target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c)
+endif()
 target_include_directories(st_platform PUBLIC port/include)
 target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
 

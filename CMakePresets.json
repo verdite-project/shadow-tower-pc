@@ -21,6 +21,18 @@
       "cacheVariables": { "CMAKE_C_COMPILER": "clang" }
     },
     {
+      "name": "windows-clang-compare",
+      "displayName": "Windows, clang, with the retail comparison (tools/state-compare)",
+      "inherits": "windows-clang",
+      "cacheVariables": { "ST_STATE_COMPARE": "ON" }
+    },
+    {
+      "name": "linux-clang-compare",
+      "displayName": "Linux, clang, with the retail comparison (tools/state-compare)",
+      "inherits": "linux-clang",
+      "cacheVariables": { "ST_STATE_COMPARE": "ON" }
+    },
+    {
       "name": "linux-gcc",
       "displayName": "Linux, gcc",
       "inherits": "base",
@@ -30,6 +42,8 @@
   "buildPresets": [
     { "name": "windows-clang", "configurePreset": "windows-clang" },
     { "name": "linux-clang", "configurePreset": "linux-clang" },
+    { "name": "windows-clang-compare", "configurePreset": "windows-clang-compare" },
+    { "name": "linux-clang-compare", "configurePreset": "linux-clang-compare" },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" }
   ]
 }

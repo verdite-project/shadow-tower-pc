@@ -14,8 +14,10 @@
 #include <port/programs.h>
 #include <port/replay.h>
 
+#ifdef PORT_STATE_COMPARE
 int port_input_load(const char *path);
 int port_timing_load(const char *path);
+#endif
 
 static void usage(void) {
     fprintf(stderr,
@@ -23,14 +25,17 @@ static void usage(void) {
         "  --frames N        stop after N main-loop frames (default 0: run on)\n"
         "  --max-vblanks N   stop with exit code 2 if N vblanks pass first (default 0: never)\n"
         "  -v, --verbose     log each SDK stub's first call and the images\n"
-        "  --input FILE      replay pad 1 from a PCSX-Redux drive script (tools/state-compare)\n"
+        "  --rand-seed N     the BIOS rand() seed at start (default 1)\n"
+#ifdef PORT_STATE_COMPARE
+        "comparison with the retail game (tools/state-compare; built with ST_STATE_COMPARE):\n"
+        "  --input FILE      replay pad 1 from a PCSX-Redux drive script\n"
         "  --input-sync F    the script frame of the first main-loop frame\n"
         "  --input-delay D   shift the replay by D vblanks (default 0)\n"
-        "  --state-out FILE  write each main-loop frame's state hashes (tools/state-compare)\n"
+        "  --state-out FILE  write each main-loop frame's state hashes\n"
         "  --state-full A:B  also write every watched value of frames A..B to FILE.full\n"
-        "  --rand-seed N     the BIOS rand() seed at start (default 1)\n"
-        "  --timing FILE     replay the PS1's vblank timing from a PCSX-Redux trace (tools/state-compare)\n"
+        "  --timing FILE     replay the PS1's vblank timing from a PCSX-Redux trace\n"
         "  --timing-log      log each replayed timing event (twice: also each main-loop stage)\n"
+#endif
         "The disc may also be given as the ST_DISC environment variable.\n");
 }
 
@@ -44,6 +49,7 @@ int main(int argc, char **argv) {
             port_options.frames = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(arg, "--max-vblanks") == 0 && i + 1 < argc) {
             port_options.max_vblanks = (int)strtol(argv[++i], NULL, 10);
+#ifdef PORT_STATE_COMPARE
         } else if (strcmp(arg, "--input") == 0 && i + 1 < argc) {
             port_options.input = argv[++i];
         } else if (strcmp(arg, "--input-sync") == 0 && i + 1 < argc) {
@@ -61,6 +67,7 @@ int main(int argc, char **argv) {
             port_options.timing = argv[++i];
         } else if (strcmp(arg, "--timing-log") == 0) {
             port_options.timing_log++; /* twice: also each main-loop stage */
+#endif
         } else if (strcmp(arg, "--rand-seed") == 0 && i + 1 < argc) {
             port_options.has_rand_seed = 1;
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
@@ -85,12 +92,14 @@ int main(int argc, char **argv) {
     if (port_disc_open(port_options.disc) != 0) {
         return 1;
     }
+#ifdef PORT_STATE_COMPARE
     if (port_options.input != NULL && port_input_load(port_options.input) != 0) {
         return 1;
     }
     if (port_options.timing != NULL && port_timing_load(port_options.timing) != 0) {
         return 1;
     }
+#endif
     if (port_options.has_rand_seed) {
         port_rand_seed(port_options.rand_seed);
     }

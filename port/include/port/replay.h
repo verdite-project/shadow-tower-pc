@@ -2,9 +2,25 @@
  * Input replay and state capture for the M0 comparison with PCSX-Redux
  * (tools/state-compare/README.md). Shared by game-side and host code: no host
  * headers, no `long`.
+ *
+ * All of it is built only with -DST_STATE_COMPARE=ON (PORT_STATE_COMPARE; the
+ * *-compare presets). A normal build gets the inline stand-ins at the end:
+ * no input or timing replay, no state capture, no instrumented game code.
  */
 #ifndef PORT_REPLAY_H
 #define PORT_REPLAY_H
+
+/* one event of a timing trace (port/platform/timing_load.c) */
+typedef struct {
+    char kind; /* V C c E K P Q R S D X H (timing_load.c) */
+    char name[15]; /* C/c/E/K: the SDK function */
+    int clock; /* vblanks since ST.EXE's main was entered */
+    int a; /* V: mode; C: command; P/Q: result; R/S/D/X: status; H: handler runs */
+    int b; /* R/S/D/X: the main-loop stage the interrupt came at (-1: in a wait) */
+    int main_before; /* main-thread events (V C E K P Q) before it */
+} PortTimingEvent;
+
+#ifdef PORT_STATE_COMPARE
 
 /* --- input (port/platform/input.c) --- */
 
@@ -29,14 +45,6 @@ void port_state_write(unsigned int frame, unsigned int vblank_rel, const unsigne
 
 /* --- timing replay (port/platform/timing_load.c, port/sdk/timing.c) --- */
 
-typedef struct {
-    char kind; /* V C c E K P Q R S D X H (timing_load.c) */
-    char name[15]; /* C/c/E/K: the SDK function */
-    int clock; /* vblanks since ST.EXE's main was entered */
-    int a; /* V: mode; C: command; P/Q: result; R/S/D/X: status; H: handler runs */
-    int b; /* R/S/D/X: the main-loop stage the interrupt came at (-1: in a wait) */
-    int main_before; /* main-thread events (V C E K P Q) before it */
-} PortTimingEvent;
 
 extern PortTimingEvent *port_timing_events;
 extern int port_timing_count;
@@ -57,6 +65,42 @@ int port_timing_callback_due(char kind);
 /* callbacks run inside these (main-thread events are not consumed there) */
 void port_timing_callback_enter(void);
 void port_timing_callback_leave(void);
+
+#else /* a normal build: the hooks do nothing */
+
+static inline unsigned int port_input_buttons(unsigned int vblank) {
+    (void)vblank;
+    return 0;
+}
+static inline void port_input_sync(unsigned int vblank) {
+    (void)vblank;
+}
+static inline void port_state_capture(void) {
+}
+static inline int port_timing_active(void) {
+    return 0;
+}
+static inline void port_timing_st_start(void) {
+}
+static inline void port_timing_st_end(void) {
+}
+static inline const PortTimingEvent *port_timing_main(char kind, const char *name, int a) {
+    (void)kind, (void)name, (void)a;
+    return 0;
+}
+static inline int port_timing_handler_runs(void) {
+    return 1;
+}
+static inline int port_timing_callback_due(char kind) {
+    (void)kind;
+    return 1;
+}
+static inline void port_timing_callback_enter(void) {
+}
+static inline void port_timing_callback_leave(void) {
+}
+
+#endif /* PORT_STATE_COMPARE */
 
 /* --- the BIOS rand() seed (port/sdk/libc.c) --- */
 unsigned int port_rand_state(void);
