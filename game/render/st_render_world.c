@@ -9,7 +9,6 @@
  * (this runs on the game's stack), no library calls, no allocation: plain copies into the record.
  * The GTE's registers are read through port/gte (stgte_cfc2), never by running a command.
  */
-#include <stddef.h>
 #include <kf/lib/types.h>
 #include <sys/types.h>
 #include <LIBGTE.H>
@@ -38,10 +37,12 @@ typedef char world_vecs_size[sizeof(VECTOR) == 16 ? 1 : -1];
  * area 0's stairwell, n_visible reaches 170 and the drawers walk all of them. So the hook reads the list
  * the way retail does, through a pointer, up to the 256 entries that fit before floor_push_x. */
 #define VIS_MAX 256
-typedef char vis_room[offsetof(CollisionState, floor_push_x) - offsetof(CollisionState, visible) >= VIS_MAX * 2 ? 1 : -1];
+/* (no <stddef.h> here: the game side builds with -Dlong=int) */
+typedef char vis_room[__builtin_offsetof(CollisionState, floor_push_x) - __builtin_offsetof(CollisionState, visible) >=
+                      VIS_MAX * 2 ? 1 : -1];
 
 static const u16 *vis_ids(void) {
-    return (const u16 *)((const u8 *)&vis_lists + offsetof(CollisionState, visible));
+    return (const u16 *)((const u8 *)&vis_lists + __builtin_offsetof(CollisionState, visible));
 }
 
 /* the potentially visible set of this tick (port_hook_world_draw_pvs) */
