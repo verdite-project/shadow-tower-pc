@@ -1,7 +1,10 @@
 // The F1 menu's Controls tab (port/ui/menu_rows.h, docs/F1_MENU.md): the keyboard and mouse controls
 // (port/include/port/controls.h, docs/CONTROLS.md). The mouse settings, then every action's bindings: click a
 // binding, then press the key or mouse button for it (Escape cancels). Changes save to [controls] at once.
+// A key or button bound to more than one action is highlighted (both act at each press).
 #include <cstdio>
+#include <cstring>
+#include <string>
 
 #include "imgui.h"
 
@@ -14,8 +17,12 @@ namespace menu {
 namespace {
 
 const ImVec4 colour_dim(0.62f, 0.62f, 0.62f, 1.0f);
+const ImVec4 colour_clash(0.62f, 0.22f, 0.14f, 1.0f);
+const ImVec4 colour_clash_hover(0.75f, 0.30f, 0.20f, 1.0f);
+const ImVec4 colour_warn(0.95f, 0.55f, 0.35f, 1.0f);
 
 int listen_action = -1, listen_slot = -1;
+int clashes;
 
 void save() {
     port_controls_save();
@@ -50,6 +57,24 @@ void mouse_settings() {
     ImGui::TextColored(colour_dim, "F8 lets the mouse go; a click takes it back.");
 }
 
+// the other actions `name` is also bound to (in any of their slots, the settings file's too), comma-separated
+std::string also_bound(int action, const char *name) {
+    std::string out;
+    for (int b = 0; b < port_controls_action_count(); b++) {
+        if (b == action) {
+            continue;
+        }
+        for (int s = 0; s < PORT_CONTROLS_MAX_BINDS; s++) {
+            if (std::strcmp(port_controls_binding(b, s), name) == 0) {
+                out += out.empty() ? "" : ", ";
+                out += port_controls_action_label(b);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 void bindings() {
     ImGui::SeparatorText("Keys and Buttons");
     if (listen_action >= 0 && !port_controls_listening()) {
@@ -62,6 +87,7 @@ void bindings() {
         ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 1.5f);
         ImGui::TableSetupColumn("Also", ImGuiTableColumnFlags_WidthStretch, 1.5f);
         ImGui::TableHeadersRow();
+        clashes = 0;
         for (int a = 0; a < port_controls_action_count(); a++) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -75,10 +101,20 @@ void bindings() {
                 } else {
                     std::snprintf(label, sizeof label, "%s##%d_%d", name[0] ? name : "-", a, s);
                 }
+                std::string clash = name[0] ? also_bound(a, name) : std::string();
+                if (!clash.empty()) {
+                    clashes++;
+                    ImGui::PushStyleColor(ImGuiCol_Button, colour_clash);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colour_clash_hover);
+                }
                 if (ImGui::Button(label, ImVec2(-1.0f, 0.0f)) && listen_action < 0) {
                     listen_action = a;
                     listen_slot = s;
                     port_controls_listen(a, s);
+                }
+                if (!clash.empty()) {
+                    ImGui::PopStyleColor(2);
+                    ImGui::SetItemTooltip("Also bound to: %s", clash.c_str());
                 }
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && listen_action < 0 && name[0]) {
                     port_controls_set_binding(a, s, nullptr);
@@ -88,6 +124,9 @@ void bindings() {
         }
         ImGui::EndTable();
     }
+    if (clashes > 0) {
+        ImGui::TextColored(colour_warn, "Highlighted keys are bound to more than one action: each press does both.");
+    }
     ImGui::TextColored(colour_dim, "Click a binding, then press the key or mouse button (Escape cancels). Right-click clears.");
     if (ImGui::Button("Reset to defaults")) {
         port_controls_reset_defaults();
@@ -95,6 +134,9 @@ void bindings() {
     }
     ImGui::Spacing();
     ImGui::TextColored(colour_dim, "A controller works as the PS1's pad (the left stick is the d-pad).");
+    ImGui::TextColored(colour_dim, "Tab (held): fast forward, the game as fast as it runs (not rebindable).");
+    ImGui::TextColored(colour_dim, "In menus: W/S/A/D and the arrows are the d-pad, F or a click confirms, Escape goes back, Space is TRIANGLE.");
+    ImGui::TextColored(colour_dim, "On two-page screens (Space in the main menu, a creature's entry) A/D flip the pages.");
 }
 
 } // namespace

@@ -950,6 +950,14 @@ st_disc_test(kbm_headless
 st_state_test(kbm 280 700 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt")
 st_state_test(kbm_highfps 280 700
     "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt;--renderer;native;--display-hz;240")
+# the keys in the menus (tools/kbm/menu_events.txt): the main menu's d-pad, and on its area list page (a two-page
+# screen, menu_page_flip) D and A flip the pages (R1, L1) and S scrolls; D is RIGHT again back in the main menu,
+# and W walks once it is closed. Then a save state round trip with the area list open.
+st_disc_test(kbm_menus COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/menu_events.txt --kbm-log --max-vblanks 960)
+set_tests_properties(kbm_menus PROPERTIES PASS_REGULAR_EXPRESSION
+    "vblank 401 pad 1000 menu.*vblank 501 pad 0800 menu.*vblank 541 pad 0040 menu.*vblank 621 pad 0400 menu.*vblank 661 pad 2000 menu.*vblank 701 pad 0020 menu.*vblank 741 pad 0040 menu.*vblank 787 pad 0000 play.*look yaw 3072 pitch 0 pos 262192 267712 258048 held 0010")
+st_state_test(kbm_menus 450 900 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/menu_events.txt")
 # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
 st_disc_test(state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
     --skip-frontend --max-vblanks 1002 --press 1000:F5)

@@ -44,6 +44,7 @@ static unsigned int last_shown = ~0u;
 static Uint64 pace_start;
 static unsigned int pace_vblanks;
 static int fast_forward;
+static unsigned int fast_forward_vblanks; /* the vblanks since Tab went down (pace() restarts pace_vblanks) */
 static int applied_w, applied_h; /* the window size setting last applied (a resize by hand is kept until it changes) */
 static Uint64 picture_ns;          /* the time of the picture being shown: real, or simulated headless */
 static unsigned int render_shown = ~0u; /* the frames-shown count the native renderer last saw */
@@ -267,6 +268,9 @@ void platform_pump(void) {
         }
     }
     fast_forward = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB] && !menu_holds_input();
+    if (!fast_forward) {
+        fast_forward_vblanks = 0; /* (a tap shows its first vblank's picture at once) */
+    }
 }
 
 unsigned int platform_pad_buttons(int port) {
@@ -529,9 +533,10 @@ void platform_vblank(void) {
         display_loop(shown);
     } else {
         picture_ns = SDL_GetTicksNS();
-        if (!fast_forward || (pace_vblanks & 7) == 0) {
+        if (!fast_forward || (fast_forward_vblanks++ & 7) == 0) {
             /* fast forward: a picture every 8th vblank, so the swap's wait for the display does not
-             * hold it back */
+             * hold it back (counted on its own: pace() sets pace_vblanks back to 0 at each fast vblank, so
+             * every vblank's picture was shown, held to the display's rate, and Tab barely sped anything up) */
             platform_present();
             if (headless) {
                 render_finish();
