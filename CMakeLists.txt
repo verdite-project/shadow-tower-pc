@@ -568,304 +568,323 @@ add_test(NAME image_layout
 add_test(NAME st_duplicates
     COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} "-DOBJECTS=$<TARGET_OBJECTS:st_game>"
         "-DALLOWED=${ST_ALLOWED_DUPLICATES}" -P ${CMAKE_SOURCE_DIR}/cmake/check_duplicates.cmake)
-# boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
+# The tests that need the retail disc (-DST_TEST_DISC=... or ST_DISC in the environment): a headless
+# boot, the front end, save states, the shop and tablet warps.
 set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
-if(ST_TEST_DISC)
-    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
-        --max-vblanks 20000)
-    # the renderers (docs/M2_CORE.md): the oracle and the native renderer each boot and draw; the native
-    # one also through its frame dumps and VRAM view; the comparison harness runs and reports
-    foreach(r oracle native)
-        add_test(NAME boot_headless_${r} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-            --frames 300 --max-vblanks 20000 --renderer ${r})
-    endforeach()
-    add_test(NAME render_native_dump COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-        --frames 200 --max-vblanks 20000 --renderer native --render-debug vram --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump
-        --dump-every 100)
-    # in the comparison build the oracle draws only the paths asked for (the census classifies its
-    # primitives): with none, both pictures are black and every picture matches. Later phases add
-    # their paths here (M2c: world on s_idle, s_walk, ...; docs/M2_CORE.md "Comparison")
-    add_test(NAME render_compare_none COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-        --frames 200 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_none --draw-only none
-        --render-compare-every 10)
-    if(ST_STATE_COMPARE)
-        set_tests_properties(render_compare_none PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
+# Without one (CI has no game data) they are still registered, and each reports itself skipped.
+if(ST_TEST_DISC AND EXISTS "${ST_TEST_DISC}")
+    set(ST_HAVE_DISC ON)
+else()
+    set(ST_HAVE_DISC OFF)
+endif()
+# add_test(NAME name ...) for a test that needs the disc: without it, a test that reports itself skipped
+# (the other arguments must hold no list: st_state_test registers its own)
+function(st_disc_test name)
+    if(ST_HAVE_DISC)
+        add_test(NAME ${name} ${ARGN})
     else()
-        set_tests_properties(render_compare_none PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures")
+        add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -E echo "SKIP: needs the retail disc (ST_TEST_DISC or ST_DISC)")
+        set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: needs the retail disc")
     endif()
-    if(ST_STATE_COMPARE)
-        # M2c, the world alone (docs/M2_WORLD.md "Comparison"): the native world in the PS1 look against
-        # the oracle's world primitives. Area 0 idle; then area 0's first arrival point with the tour's
-        # walk, turn, attack and look, down the stairwell where vis_lists holds more than 128 blocks
-        # (the "Now Loading" picture is an M2e frame operation: it matches too)
-        add_test(NAME render_compare_world COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-            --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_world --draw-only world)
-        set_tests_properties(render_compare_world PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
-        add_test(NAME render_compare_world_stairs COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
-            --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_world_stairs
-            --draw-only world)
-        set_tests_properties(render_compare_world_stairs PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
-        # M2d, the models alone (docs/M2_MODELS.md "Comparison"): creatures, objects, items and the
-        # hands in the PS1 look against the oracle's model primitives. Area 0 idle (the hands, the
-        # doors); area 0 with the tour's walk and attack (the swing), world and models together; the
-        # snake lady's shop in area 44 (an NPC; with M2e's frame operations the loading picture and the
-        # shop's entry, drawn with the VRAM as it was, match too)
-        add_test(NAME render_compare_model COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-            --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model --draw-only model)
-        set_tests_properties(render_compare_model PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
-        add_test(NAME render_compare_model_walk COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
-            --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_walk
-            --draw-only world,model)
-        set_tests_properties(render_compare_model_walk PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
-        add_test(NAME render_compare_model_npc COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --teleport 44:1 --frames 300 --max-vblanks 5000
-            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_npc --draw-only model)
-        set_tests_properties(render_compare_model_npc PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
-        # M2e, everything ST.EXE draws (docs/M2_2D.md "Comparison"): the HUD, text, windows, menus,
-        # fades, effects and the frame operations, with the world and the models, all paths. Area 0
-        # from the loading screen on; area 0 with the tour's walk and attack; the snake lady's shop
-        # (area 44: her dialogue, the shop's entry drawn with the VRAM as it was); area 47's arrival,
-        # a shop over the saved screen; the pause menu (SELECT) over its saved screen, then its pages
-        add_test(NAME render_compare_all COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-            --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all)
-        add_test(NAME render_compare_all_walk COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
-            --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_walk)
-        add_test(NAME render_compare_all_npc COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --teleport 44:1 --frames 300 --max-vblanks 5000
-            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_npc)
-        add_test(NAME render_compare_all_shop COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --teleport 47:1 --frames 300 --max-vblanks 3000
-            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_shop)
-        add_test(NAME render_compare_all_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
-            --frames 900 --max-vblanks 8000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_menu)
-        set_tests_properties(render_compare_all render_compare_all_walk render_compare_all_npc render_compare_all_shop
-            render_compare_all_menu PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures, 0 over the limit")
-        # M2f, the front-end programs (docs/M2_FRONTEND.md "Comparison"): STR.EXE from power-on (AGETEC.STR,
-        # the FROM SOFTWARE logo's fades, OPEN.STR: 24-bit movies); TITLE.EXE (the title, its timeout's fade,
-        # DEMO.STR with the title blended over it); OPTXT.EXE (the text pages, the picture of part 2); END.EXE
-        # (END.STR 24-bit, then STAFF.STR 16-bit under the staff roll). They end at the vblank limit (exit 2)
-        add_test(NAME render_compare_fe_boot COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --max-vblanks 1500 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_boot)
-        add_test(NAME render_compare_fe_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start title --max-vblanks 1700 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_title)
-        add_test(NAME render_compare_fe_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start optxt --max-vblanks 1700 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_optxt)
-        add_test(NAME render_compare_fe_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start end --max-vblanks 5600 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_end)
-        set_tests_properties(render_compare_fe_boot render_compare_fe_title render_compare_fe_optxt render_compare_fe_end
-            PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit.*front end: [1-9][0-9]* pictures, 0 over")
-        # M2g: the comparison is the PS1 look at 1x whatever the picture features say: with widescreen, MSAA
-        # and supersampling asked for, the pause menu's run still matches (every feature off in the PS1 look)
-        add_test(NAME render_compare_features_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
-            --frames 900 --max-vblanks 8000 --window 1280x720 --msaa 8 --supersample 2 --render-filter 3point
-            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_features_menu)
-        set_tests_properties(render_compare_features_menu PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, 0 over the limit")
-        # M2g: the pause menu and its pages shown natively at 16:9 (pillarboxed over the saved screen)
-        add_test(NAME render_native_dump_wide_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
-            --frames 900 --max-vblanks 8000 --renderer native --window 1280x720
-            --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide_menu --dump-every 100)
-    endif()
-    # M2f: the front end shown natively (movies 24-bit, the logo, the title), in modern at 3x
-    add_test(NAME render_native_dump_fe COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --max-vblanks 900 --renderer native --render-scale 3 --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_fe
-        --dump-every 100)
-    set_tests_properties(render_native_dump_fe PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
-    # M2g, the picture features (docs/M2_FEATURES.md): play at 16:9 with 4x MSAA (the HUD at the edges);
-    # the front end at 21:9 (pillarboxed) with 2x supersampling, the 3-point filter and sharp pictures; a
-    # settings file read headless, with the command line over it (and a key it does not know, ignored)
-    add_test(NAME render_native_dump_wide COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-        --frames 300 --max-vblanks 20000 --renderer native --window 1280x720 --msaa 4
-        --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide --dump-every 100)
-    set_tests_properties(render_native_dump_wide PROPERTIES PASS_REGULAR_EXPRESSION
-        "native: modern; msaa 4, supersample 1, aspect auto")
-    add_test(NAME render_native_dump_features COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --max-vblanks 900 --renderer native --window 640x360 --aspect 21:9 --supersample 2 --render-filter 3point
-        --render-filter-picture sharp --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_features --dump-every 100)
-    set_tests_properties(render_native_dump_features PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
-    # M2h, the high frame rate (docs/M2_HIGHFPS.md): play at a simulated 240 Hz display, the pictures between the
-    # 20 Hz ticks interpolated (the camera walking in; a creature in area 20) and none in the PS1 look (20 fps)
-    add_test(NAME render_highfps COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-        --frames 300 --max-vblanks 20000 --renderer native --display-hz 240)
-    set_tests_properties(render_highfps PROPERTIES PASS_REGULAR_EXPRESSION
-        "pictures: [0-9]+ presented, [1-9][0-9][0-9]+ interpolated, [0-9]+ snapped .interpolate 1.")
-    add_test(NAME render_highfps_extrapolate COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --start st --teleport 20 --frames 60 --max-vblanks 20000 --renderer native --display-hz 144
-        --extrapolate-camera 1 --window 1280x720)
-    set_tests_properties(render_highfps_extrapolate PROPERTIES PASS_REGULAR_EXPRESSION
-        "pictures: [0-9]+ presented, [1-9][0-9]+ interpolated")
-    add_test(NAME render_highfps_ps1 COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-        --frames 300 --max-vblanks 20000 --renderer native --display-hz 240 --ps1-look)
-    set_tests_properties(render_highfps_ps1 PROPERTIES PASS_REGULAR_EXPRESSION
-        "pictures: [0-9]+ presented, 0 interpolated, 0 snapped .interpolate 0, the PS1 look.")
-    add_test(NAME render_settings_file COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
-        --frames 60 --max-vblanks 20000 --render-settings ${CMAKE_SOURCE_DIR}/tools/state_tests/render_settings.ini
-        --msaa 2)
-    set_tests_properties(render_settings_file PROPERTIES PASS_REGULAR_EXPRESSION
-        "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, draw distance 2")
-    # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
-    # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
-    add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
-    add_test(NAME frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title --until-program str
-        --max-vblanks 3000)
-    add_test(NAME frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start optxt --until-program st
-        --max-vblanks 4000)
-    add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
-        --max-vblanks 12000)
-    # their sound (docs/AUDIO.md, "Clocks"): the boot movies are heard (CdInit's CD_initvol; PCSX-Redux
-    # plays them with either BIOS), at the CD volume CD_initvol sets, and the movies, the title music
-    # and the opening text's XA have no click (a gap or drop in the XA stream). Each run writes a WAV
-    # that st_wav_check reads; the times are in the dump's own (simulated) seconds.
-    set(audio_dir ${CMAKE_BINARY_DIR}/test_audio)
-    file(MAKE_DIRECTORY ${audio_dir})
-    add_test(NAME frontend_str_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --until-program title --max-vblanks 12000 --dump-audio ${audio_dir}/str.wav)
-    add_test(NAME frontend_str_audio COMMAND st_wav_check ${audio_dir}/str.wav 12 80 2000 6000)
-    add_test(NAME frontend_title_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --start title --until-program str --max-vblanks 3000 --dump-audio ${audio_dir}/title.wav)
-    add_test(NAME frontend_title_audio COMMAND st_wav_check ${audio_dir}/title.wav 0.1 12 1500 6000)
-    add_test(NAME frontend_optxt_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --start optxt --until-program st --max-vblanks 4000 --dump-audio ${audio_dir}/optxt.wav)
-    add_test(NAME frontend_optxt_audio COMMAND st_wav_check ${audio_dir}/optxt.wav 0.1 40 1500 6000)
-    foreach(t str title optxt)
-        set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
-        set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
-    endforeach()
+endfunction()
+st_disc_test(boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
+    --max-vblanks 20000)
+# the renderers (docs/M2_CORE.md): the oracle and the native renderer each boot and draw; the native
+# one also through its frame dumps and VRAM view; the comparison harness runs and reports
+foreach(r oracle native)
+    st_disc_test(boot_headless_${r} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 300 --max-vblanks 20000 --renderer ${r})
+endforeach()
+st_disc_test(render_native_dump COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --frames 200 --max-vblanks 20000 --renderer native --render-debug vram --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump
+    --dump-every 100)
+# in the comparison build the oracle draws only the paths asked for (the census classifies its
+# primitives): with none, both pictures are black and every picture matches. Later phases add
+# their paths here (M2c: world on s_idle, s_walk, ...; docs/M2_CORE.md "Comparison")
+st_disc_test(render_compare_none COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --frames 200 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_none --draw-only none
+    --render-compare-every 10)
+if(ST_STATE_COMPARE)
+    set_tests_properties(render_compare_none PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+else()
+    set_tests_properties(render_compare_none PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures")
+endif()
+if(ST_STATE_COMPARE)
+    # M2c, the world alone (docs/M2_WORLD.md "Comparison"): the native world in the PS1 look against
+    # the oracle's world primitives. Area 0 idle; then area 0's first arrival point with the tour's
+    # walk, turn, attack and look, down the stairwell where vis_lists holds more than 128 blocks
+    # (the "Now Loading" picture is an M2e frame operation: it matches too)
+    st_disc_test(render_compare_world COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_world --draw-only world)
+    set_tests_properties(render_compare_world PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+    st_disc_test(render_compare_world_stairs COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
+        --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_world_stairs
+        --draw-only world)
+    set_tests_properties(render_compare_world_stairs PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+    # M2d, the models alone (docs/M2_MODELS.md "Comparison"): creatures, objects, items and the
+    # hands in the PS1 look against the oracle's model primitives. Area 0 idle (the hands, the
+    # doors); area 0 with the tour's walk and attack (the swing), world and models together; the
+    # snake lady's shop in area 44 (an NPC; with M2e's frame operations the loading picture and the
+    # shop's entry, drawn with the VRAM as it was, match too)
+    st_disc_test(render_compare_model COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model --draw-only model)
+    set_tests_properties(render_compare_model PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+    st_disc_test(render_compare_model_walk COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
+        --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_walk
+        --draw-only world,model)
+    set_tests_properties(render_compare_model_walk PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+    st_disc_test(render_compare_model_npc COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 44:1 --frames 300 --max-vblanks 5000
+        --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_npc --draw-only model)
+    set_tests_properties(render_compare_model_npc PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+    # M2e, everything ST.EXE draws (docs/M2_2D.md "Comparison"): the HUD, text, windows, menus,
+    # fades, effects and the frame operations, with the world and the models, all paths. Area 0
+    # from the loading screen on; area 0 with the tour's walk and attack; the snake lady's shop
+    # (area 44: her dialogue, the shop's entry drawn with the VRAM as it was); area 47's arrival,
+    # a shop over the saved screen; the pause menu (SELECT) over its saved screen, then its pages
+    st_disc_test(render_compare_all COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all)
+    st_disc_test(render_compare_all_walk COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
+        --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_walk)
+    st_disc_test(render_compare_all_npc COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 44:1 --frames 300 --max-vblanks 5000
+        --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_npc)
+    st_disc_test(render_compare_all_shop COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 47:1 --frames 300 --max-vblanks 3000
+        --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_shop)
+    st_disc_test(render_compare_all_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
+        --frames 900 --max-vblanks 8000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_menu)
+    set_tests_properties(render_compare_all render_compare_all_walk render_compare_all_npc render_compare_all_shop
+        render_compare_all_menu PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures, 0 over the limit")
+    # M2f, the front-end programs (docs/M2_FRONTEND.md "Comparison"): STR.EXE from power-on (AGETEC.STR,
+    # the FROM SOFTWARE logo's fades, OPEN.STR: 24-bit movies); TITLE.EXE (the title, its timeout's fade,
+    # DEMO.STR with the title blended over it); OPTXT.EXE (the text pages, the picture of part 2); END.EXE
+    # (END.STR 24-bit, then STAFF.STR 16-bit under the staff roll). They end at the vblank limit (exit 2)
+    st_disc_test(render_compare_fe_boot COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --max-vblanks 1500 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_boot)
+    st_disc_test(render_compare_fe_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start title --max-vblanks 1700 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_title)
+    st_disc_test(render_compare_fe_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start optxt --max-vblanks 1700 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_optxt)
+    st_disc_test(render_compare_fe_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start end --max-vblanks 5600 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_end)
+    set_tests_properties(render_compare_fe_boot render_compare_fe_title render_compare_fe_optxt render_compare_fe_end
+        PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit.*front end: [1-9][0-9]* pictures, 0 over")
+    # M2g: the comparison is the PS1 look at 1x whatever the picture features say: with widescreen, MSAA
+    # and supersampling asked for, the pause menu's run still matches (every feature off in the PS1 look)
+    st_disc_test(render_compare_features_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
+        --frames 900 --max-vblanks 8000 --window 1280x720 --msaa 8 --supersample 2 --render-filter 3point
+        --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_features_menu)
+    set_tests_properties(render_compare_features_menu PROPERTIES PASS_REGULAR_EXPRESSION
+        "compare: [1-9][0-9]* pictures, 0 over the limit")
+    # M2g: the pause menu and its pages shown natively at 16:9 (pillarboxed over the saved screen)
+    st_disc_test(render_native_dump_wide_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
+        --frames 900 --max-vblanks 8000 --renderer native --window 1280x720
+        --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide_menu --dump-every 100)
+endif()
+# M2f: the front end shown natively (movies 24-bit, the logo, the title), in modern at 3x
+st_disc_test(render_native_dump_fe COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --max-vblanks 900 --renderer native --render-scale 3 --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_fe
+    --dump-every 100)
+set_tests_properties(render_native_dump_fe PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
+# M2g, the picture features (docs/M2_FEATURES.md): play at 16:9 with 4x MSAA (the HUD at the edges);
+# the front end at 21:9 (pillarboxed) with 2x supersampling, the 3-point filter and sharp pictures; a
+# settings file read headless, with the command line over it (and a key it does not know, ignored)
+st_disc_test(render_native_dump_wide COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --frames 300 --max-vblanks 20000 --renderer native --window 1280x720 --msaa 4
+    --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide --dump-every 100)
+set_tests_properties(render_native_dump_wide PROPERTIES PASS_REGULAR_EXPRESSION
+    "native: modern; msaa 4, supersample 1, aspect auto")
+st_disc_test(render_native_dump_features COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --max-vblanks 900 --renderer native --window 640x360 --aspect 21:9 --supersample 2 --render-filter 3point
+    --render-filter-picture sharp --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_features --dump-every 100)
+set_tests_properties(render_native_dump_features PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
+# M2h, the high frame rate (docs/M2_HIGHFPS.md): play at a simulated 240 Hz display, the pictures between the
+# 20 Hz ticks interpolated (the camera walking in; a creature in area 20) and none in the PS1 look (20 fps)
+st_disc_test(render_highfps COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --frames 300 --max-vblanks 20000 --renderer native --display-hz 240)
+set_tests_properties(render_highfps PROPERTIES PASS_REGULAR_EXPRESSION
+    "pictures: [0-9]+ presented, [1-9][0-9][0-9]+ interpolated, [0-9]+ snapped .interpolate 1.")
+st_disc_test(render_highfps_extrapolate COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start st --teleport 20 --frames 60 --max-vblanks 20000 --renderer native --display-hz 144
+    --extrapolate-camera 1 --window 1280x720)
+set_tests_properties(render_highfps_extrapolate PROPERTIES PASS_REGULAR_EXPRESSION
+    "pictures: [0-9]+ presented, [1-9][0-9]+ interpolated")
+st_disc_test(render_highfps_ps1 COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --frames 300 --max-vblanks 20000 --renderer native --display-hz 240 --ps1-look)
+set_tests_properties(render_highfps_ps1 PROPERTIES PASS_REGULAR_EXPRESSION
+    "pictures: [0-9]+ presented, 0 interpolated, 0 snapped .interpolate 0, the PS1 look.")
+st_disc_test(render_settings_file COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --frames 60 --max-vblanks 20000 --render-settings ${CMAKE_SOURCE_DIR}/tools/state_tests/render_settings.ini
+    --msaa 2)
+set_tests_properties(render_settings_file PROPERTIES PASS_REGULAR_EXPRESSION
+    "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, draw distance 2")
+# the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
+# back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
+st_disc_test(frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
+st_disc_test(frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title --until-program str
+    --max-vblanks 3000)
+st_disc_test(frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start optxt --until-program st
+    --max-vblanks 4000)
+st_disc_test(frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
+    --max-vblanks 12000)
+# their sound (docs/AUDIO.md, "Clocks"): the boot movies are heard (CdInit's CD_initvol; PCSX-Redux
+# plays them with either BIOS), at the CD volume CD_initvol sets, and the movies, the title music
+# and the opening text's XA have no click (a gap or drop in the XA stream). Each run writes a WAV
+# that st_wav_check reads; the times are in the dump's own (simulated) seconds.
+set(audio_dir ${CMAKE_BINARY_DIR}/test_audio)
+file(MAKE_DIRECTORY ${audio_dir})
+st_disc_test(frontend_str_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --until-program title --max-vblanks 12000 --dump-audio ${audio_dir}/str.wav)
+st_disc_test(frontend_str_audio COMMAND st_wav_check ${audio_dir}/str.wav 12 80 2000 6000)
+st_disc_test(frontend_title_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start title --until-program str --max-vblanks 3000 --dump-audio ${audio_dir}/title.wav)
+st_disc_test(frontend_title_audio COMMAND st_wav_check ${audio_dir}/title.wav 0.1 12 1500 6000)
+st_disc_test(frontend_optxt_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start optxt --until-program st --max-vblanks 4000 --dump-audio ${audio_dir}/optxt.wav)
+st_disc_test(frontend_optxt_audio COMMAND st_wav_check ${audio_dir}/optxt.wav 0.1 40 1500 6000)
+foreach(t str title optxt)
+    set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
+    set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
+endforeach()
 
-    # save state round trips (docs/SAVE_STATES.md, "Tests"): run, save at A and B; load A, save at B;
-    # the two B states hold the same game. NAME, then SAVE_AT, CHECK_AT, the runs' options, and
-    # optionally where the second run loads (a vblank of its own run, or start) and its own options.
-    set(state_dir ${CMAKE_BINARY_DIR}/test_states)
-    file(MAKE_DIRECTORY ${state_dir})
-    function(st_state_test name save_at check_at args)
-        set(extra "")
-        if(ARGC GREATER 4)
-            string(REPLACE ";" "\;" load_args "${ARGV5}") # (kept one argument in the list `extra`)
-            list(APPEND extra "-DLOAD_ARGS=${load_args}")
-            if(NOT ARGV4 STREQUAL "start")
-                list(APPEND extra -DLOAD_AT=${ARGV4})
-            endif()
-        endif()
-        add_test(NAME state_${name}
-            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DTOOL=$<TARGET_FILE:st_state_tool>
-                -DDIR=${state_dir} -DNAME=${name} -DDISC=${ST_TEST_DISC} "-DARGS=${args}"
-                -DSAVE_AT=${save_at} -DCHECK_AT=${check_at} ${extra}
-                -P ${CMAKE_SOURCE_DIR}/cmake/state_round_trip.cmake)
-    endfunction()
-    # area 0 standing still, loaded at the start and in a run of its own
-    st_state_test(area0 1000 2000 "--skip-frontend")
-    st_state_test(area0_mid 1000 2000 "--skip-frontend" 300 "--skip-frontend")
-    # the same with the native renderer shown (its records are host memory, never in a state)
-    st_state_test(area0_native 1000 2000 "--skip-frontend;--renderer;native")
-    st_state_test(combat_native 400 1000 "--skip-frontend;--teleport;20;--renderer;native" start
-        "--skip-frontend;--renderer;native")
-    # during an area change (its CD reads in flight) and just after it (the teleport, then none)
-    st_state_test(area_loading 235 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
-    st_state_test(area_changed 300 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
-    # a creature attacking (area 20's arrival point is in reach of one: HP falls from vblank ~300)
-    st_state_test(combat 400 1000 "--skip-frontend;--teleport;20" start "--skip-frontend")
-    # across an overlay switch: saved in area 4, loaded while area 0's overlay is in
-    st_state_test(overlay_switch 280 900 "--skip-frontend;--teleport;4" 150 "--skip-frontend")
-    # the front end: the boot movies (MDEC, XA), the title music, the opening text's XA
-    st_state_test(movies 400 900 "--start;str")
-    st_state_test(title 300 800 "--start;title")
-    st_state_test(optxt 300 900 "--start;optxt")
-    # M2f: the same with the native renderer shown (the front end's records too are host memory): in the logo's
-    # fade (STR at 300: AGETEC.STR is 314 vblanks), in a 24-bit movie, in the title, in the opening text
-    st_state_test(logo_native 340 700 "--start;str;--renderer;native")
-    st_state_test(movies_native 400 900 "--start;str;--renderer;native")
-    st_state_test(title_native 300 800 "--start;title;--renderer;native")
-    st_state_test(optxt_native 300 900 "--start;optxt;--renderer;native")
-    # M2g: the same with the picture features on (16:9, 4x MSAA, 2x supersampling: presentation only)
-    st_state_test(area0_wide 1000 2000 "--skip-frontend;--renderer;native;--window;1280x720;--supersample;2")
-    st_state_test(title_wide 300 800 "--start;title;--renderer;native;--window;1280x720;--msaa;8")
-    # M2h: the same with in-between pictures at a simulated 240 Hz display (interpolated, and extrapolated)
-    st_state_test(area0_highfps 1000 2000 "--skip-frontend;--renderer;native;--display-hz;240")
-    st_state_test(combat_highfps 400 1000 "--skip-frontend;--teleport;20;--renderer;native;--display-hz;240;--extrapolate-camera;1"
-        start "--skip-frontend;--renderer;native;--display-hz;240")
-    # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
-    # the boot movie's first frames, in the opening movie with its XA, in the title
-    st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
-    st_state_test(from_movie 1000 2000 "--skip-frontend" 1500 "")
-    st_state_test(from_title 1000 2000 "--skip-frontend" 300 "--start;title")
-    # no click where a state loads in the title music (the output cross-fades from its last sample)
-    add_test(NAME state_audio_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
-        --max-vblanks 402 --save-state-at 400:${state_dir}/title400.ststate)
-    add_test(NAME state_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
-        --max-vblanks 1000 --load-state 650:${state_dir}/title400.ststate --dump-audio ${state_dir}/title_load.wav)
-    add_test(NAME state_audio COMMAND st_wav_check ${state_dir}/title_load.wav 9 12 1500 6000)
-    # (they end at the vblank limit, exit 2)
-    set_tests_properties(state_audio_save PROPERTIES FIXTURES_SETUP state_audio_1
-        PASS_REGULAR_EXPRESSION "wrote [^ ]*title400")
-    set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
-        PASS_REGULAR_EXPRESSION "State loaded")
-    set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)
-    # nor where an in-game state loads in the opening movie's XA (25 s in), the game's sound after it
-    add_test(NAME state_audio_movie_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --skip-frontend --max-vblanks 1002 --save-state-at 1000:${state_dir}/game1000.ststate)
-    add_test(NAME state_audio_movie_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --max-vblanks 1900 --load-state 1500:${state_dir}/game1000.ststate --dump-audio ${state_dir}/movie_load.wav)
-    add_test(NAME state_audio_movie COMMAND st_wav_check ${state_dir}/movie_load.wav 21 31 1000 20000)
-    set_tests_properties(state_audio_movie_save PROPERTIES FIXTURES_SETUP state_audio_movie_1
-        PASS_REGULAR_EXPRESSION "wrote [^ ]*game1000")
-    set_tests_properties(state_audio_movie_run PROPERTIES FIXTURES_REQUIRED state_audio_movie_1
-        FIXTURES_SETUP state_audio_movie_2 PASS_REGULAR_EXPRESSION "State loaded")
-    set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_movie_2)
-    # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
-    add_test(NAME state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --skip-frontend --max-vblanks 1002 --press 1000:F5)
-    add_test(NAME state_keys_load COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --max-vblanks 1100 --press 5:F7,1050:F2)
-    set_tests_properties(state_keys_save PROPERTIES FIXTURES_SETUP state_keys
-        ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "wrote [^ ]*slot1")
-    set_tests_properties(state_keys_load PROPERTIES FIXTURES_REQUIRED state_keys
-        ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "State loaded: slot 1.*Quick saved: slot 1")
-    # quick saves: the save image loaded (not the exact state beside it) puts back the area and place
-    add_test(NAME quick_image
-        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
-            -P ${CMAKE_SOURCE_DIR}/cmake/quick_round_trip.cmake)
-    # a shop's warp back (player_warp_back): a new character has no Cunes, so the buy shop's keeper
-    # sends it away after her XA line, the potion shops after theirs. The XA leaves the drive in
-    # whole-sector mode (xa_stop_stream) and the area load back reads through the request ring:
-    # it hung there (a black screen) while the port's CdGetSector did not read the drive's FIFO.
-    foreach(area 44 45 46)
-        add_test(NAME shop_warp_back_${area} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --skip-frontend --teleport ${area} --frames 300 --max-vblanks 4000)
-        set_tests_properties(shop_warp_back_${area} PROPERTIES PASS_REGULAR_EXPRESSION
-            "Teleported: area ${area}.*FDAT_002\\.BIN \\(area 0\\).*reached 300 main-loop frames")
-    endforeach()
-    if(ST_STATE_COMPARE)
-        # the reported way in: the tablet in area 5 (Hidden Region) to area 44 and back, by the
-        # schedule s_tablet (tools/state-compare; its pokes in the port's layout: poke_map.py)
-        add_test(NAME tablet_warp COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start st
-            --input ${CMAKE_SOURCE_DIR}/tools/state-compare/scripts/s_tablet.txt --input-sync 1528
-            --poke "1700:viewer:0:628:5,1700:viewer:0:629:67,1700:viewer:0:630:63,1700:viewer:0:631:62,1700:viewer:0:632:167,1700:viewer:0:633:6,1700:viewer:0:634:192,1700:viewer:0:635:9,1700:viewer:0:636:67,1700:viewer:0:637:0,1700:viewer:0:638:0,1700:viewer:0:639:12,1701:viewer:0:43:1"
-            --frames 400 --max-vblanks 8000)
-        set_tests_properties(tablet_warp PROPERTIES PASS_REGULAR_EXPRESSION
-            "FDAT_442\\.BIN \\(area 44\\).*FDAT_052\\.BIN \\(area 5\\).*reached 400 main-loop frames")
-        # with the input replay (its state is in the comparison build's states): the menu open
-        # (SELECT), then moved in after the state was saved
-        st_state_test(menu 1000 1500
-            "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
-        # an in-game state loaded in the pause menu and on the memory card screen (LOAD DATA, no card);
-        # a state saved and loaded on the card screen
-        set(card_input "--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_card.txt;--input-sync;1528")
-        st_state_test(from_menu 2000 2500 "--start;st" 1400
-            "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
-        st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
-        st_state_test(card 1700 2200 "--start;st;${card_input}")
+# save state round trips (docs/SAVE_STATES.md, "Tests"): run, save at A and B; load A, save at B;
+# the two B states hold the same game. NAME, then SAVE_AT, CHECK_AT, the runs' options, and
+# optionally where the second run loads (a vblank of its own run, or start) and its own options.
+set(state_dir ${CMAKE_BINARY_DIR}/test_states)
+file(MAKE_DIRECTORY ${state_dir})
+function(st_state_test name save_at check_at args)
+    if(NOT ST_HAVE_DISC)
+        st_disc_test(state_${name})
+        return()
     endif()
+    set(extra "")
+    if(ARGC GREATER 4)
+        string(REPLACE ";" "\;" load_args "${ARGV5}") # (kept one argument in the list `extra`)
+        list(APPEND extra "-DLOAD_ARGS=${load_args}")
+        if(NOT ARGV4 STREQUAL "start")
+            list(APPEND extra -DLOAD_AT=${ARGV4})
+        endif()
+    endif()
+    add_test(NAME state_${name}
+        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DTOOL=$<TARGET_FILE:st_state_tool>
+            -DDIR=${state_dir} -DNAME=${name} -DDISC=${ST_TEST_DISC} "-DARGS=${args}"
+            -DSAVE_AT=${save_at} -DCHECK_AT=${check_at} ${extra}
+            -P ${CMAKE_SOURCE_DIR}/cmake/state_round_trip.cmake)
+endfunction()
+# area 0 standing still, loaded at the start and in a run of its own
+st_state_test(area0 1000 2000 "--skip-frontend")
+st_state_test(area0_mid 1000 2000 "--skip-frontend" 300 "--skip-frontend")
+# during an area change (its CD reads in flight) and just after it (the teleport, then none)
+st_state_test(area_loading 235 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
+st_state_test(area_changed 300 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
+# a creature attacking (area 20's arrival point is in reach of one: HP falls from vblank ~300)
+st_state_test(combat 400 1000 "--skip-frontend;--teleport;20" start "--skip-frontend")
+# across an overlay switch: saved in area 4, loaded while area 0's overlay is in
+st_state_test(overlay_switch 280 900 "--skip-frontend;--teleport;4" 150 "--skip-frontend")
+# the front end: the boot movies (MDEC, XA), the title music, the opening text's XA
+st_state_test(movies 400 900 "--start;str")
+st_state_test(title 300 800 "--start;title")
+st_state_test(optxt 300 900 "--start;optxt")
+# the same with the native renderer shown (its records are host memory, never in a state)
+st_state_test(area0_native 1000 2000 "--skip-frontend;--renderer;native")
+st_state_test(combat_native 400 1000 "--skip-frontend;--teleport;20;--renderer;native" start
+    "--skip-frontend;--renderer;native")
+# M2f: the same with the native renderer shown (the front end's records too are host memory): in the logo's
+# fade (STR at 300: AGETEC.STR is 314 vblanks), in a 24-bit movie, in the title, in the opening text
+st_state_test(logo_native 340 700 "--start;str;--renderer;native")
+st_state_test(movies_native 400 900 "--start;str;--renderer;native")
+st_state_test(title_native 300 800 "--start;title;--renderer;native")
+st_state_test(optxt_native 300 900 "--start;optxt;--renderer;native")
+# M2g: the same with the picture features on (16:9, 4x MSAA, 2x supersampling: presentation only)
+st_state_test(area0_wide 1000 2000 "--skip-frontend;--renderer;native;--window;1280x720;--supersample;2")
+st_state_test(title_wide 300 800 "--start;title;--renderer;native;--window;1280x720;--msaa;8")
+# M2h: the same with in-between pictures at a simulated 240 Hz display (interpolated, and extrapolated)
+st_state_test(area0_highfps 1000 2000 "--skip-frontend;--renderer;native;--display-hz;240")
+st_state_test(combat_highfps 400 1000 "--skip-frontend;--teleport;20;--renderer;native;--display-hz;240;--extrapolate-camera;1"
+    start "--skip-frontend;--renderer;native;--display-hz;240")
+# an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
+# the boot movie's first frames, in the opening movie with its XA, in the title
+st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
+st_state_test(from_movie 1000 2000 "--skip-frontend" 1500 "")
+st_state_test(from_title 1000 2000 "--skip-frontend" 300 "--start;title")
+# no click where a state loads in the title music (the output cross-fades from its last sample)
+st_disc_test(state_audio_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
+    --max-vblanks 402 --save-state-at 400:${state_dir}/title400.ststate)
+st_disc_test(state_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
+    --max-vblanks 1000 --load-state 650:${state_dir}/title400.ststate --dump-audio ${state_dir}/title_load.wav)
+st_disc_test(state_audio COMMAND st_wav_check ${state_dir}/title_load.wav 9 12 1500 6000)
+# (they end at the vblank limit, exit 2)
+set_tests_properties(state_audio_save PROPERTIES FIXTURES_SETUP state_audio_1
+    PASS_REGULAR_EXPRESSION "wrote [^ ]*title400")
+set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
+    PASS_REGULAR_EXPRESSION "State loaded")
+set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)
+# nor where an in-game state loads in the opening movie's XA (25 s in), the game's sound after it
+st_disc_test(state_audio_movie_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --skip-frontend --max-vblanks 1002 --save-state-at 1000:${state_dir}/game1000.ststate)
+st_disc_test(state_audio_movie_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --max-vblanks 1900 --load-state 1500:${state_dir}/game1000.ststate --dump-audio ${state_dir}/movie_load.wav)
+st_disc_test(state_audio_movie COMMAND st_wav_check ${state_dir}/movie_load.wav 21 31 1000 20000)
+set_tests_properties(state_audio_movie_save PROPERTIES FIXTURES_SETUP state_audio_movie_1
+    PASS_REGULAR_EXPRESSION "wrote [^ ]*game1000")
+set_tests_properties(state_audio_movie_run PROPERTIES FIXTURES_REQUIRED state_audio_movie_1
+    FIXTURES_SETUP state_audio_movie_2 PASS_REGULAR_EXPRESSION "State loaded")
+set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_movie_2)
+# the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
+st_disc_test(state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --skip-frontend --max-vblanks 1002 --press 1000:F5)
+st_disc_test(state_keys_load COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --max-vblanks 1100 --press 5:F7,1050:F2)
+set_tests_properties(state_keys_save PROPERTIES FIXTURES_SETUP state_keys
+    ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "wrote [^ ]*slot1")
+set_tests_properties(state_keys_load PROPERTIES FIXTURES_REQUIRED state_keys
+    ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "State loaded: slot 1.*Quick saved: slot 1")
+# quick saves: the save image loaded (not the exact state beside it) puts back the area and place
+st_disc_test(quick_image
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
+        -P ${CMAKE_SOURCE_DIR}/cmake/quick_round_trip.cmake)
+# a shop's warp back (player_warp_back): a new character has no Cunes, so the buy shop's keeper
+# sends it away after her XA line, the potion shops after theirs. The XA leaves the drive in
+# whole-sector mode (xa_stop_stream) and the area load back reads through the request ring:
+# it hung there (a black screen) while the port's CdGetSector did not read the drive's FIFO.
+foreach(area 44 45 46)
+    st_disc_test(shop_warp_back_${area} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --teleport ${area} --frames 300 --max-vblanks 4000)
+    set_tests_properties(shop_warp_back_${area} PROPERTIES PASS_REGULAR_EXPRESSION
+        "Teleported: area ${area}.*FDAT_002\\.BIN \\(area 0\\).*reached 300 main-loop frames")
+endforeach()
+if(ST_STATE_COMPARE)
+    # the reported way in: the tablet in area 5 (Hidden Region) to area 44 and back, by the
+    # schedule s_tablet (tools/state-compare; its pokes in the port's layout: poke_map.py)
+    st_disc_test(tablet_warp COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start st
+        --input ${CMAKE_SOURCE_DIR}/tools/state-compare/scripts/s_tablet.txt --input-sync 1528
+        --poke "1700:viewer:0:628:5,1700:viewer:0:629:67,1700:viewer:0:630:63,1700:viewer:0:631:62,1700:viewer:0:632:167,1700:viewer:0:633:6,1700:viewer:0:634:192,1700:viewer:0:635:9,1700:viewer:0:636:67,1700:viewer:0:637:0,1700:viewer:0:638:0,1700:viewer:0:639:12,1701:viewer:0:43:1"
+        --frames 400 --max-vblanks 8000)
+    set_tests_properties(tablet_warp PROPERTIES PASS_REGULAR_EXPRESSION
+        "FDAT_442\\.BIN \\(area 44\\).*FDAT_052\\.BIN \\(area 5\\).*reached 400 main-loop frames")
+    # with the input replay (its state is in the comparison build's states): the menu open
+    # (SELECT), then moved in after the state was saved
+    st_state_test(menu 1000 1500
+        "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+    # an in-game state loaded in the pause menu and on the memory card screen (LOAD DATA, no card);
+    # a state saved and loaded on the card screen
+    set(card_input "--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_card.txt;--input-sync;1528")
+    st_state_test(from_menu 2000 2500 "--start;st" 1400
+        "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+    st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
+    st_state_test(card 1700 2200 "--start;st;${card_input}")
 endif()

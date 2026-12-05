@@ -1,0 +1,185 @@
+# Builds the PC port on every pull request and on main, so a change is known to build before it merges.
+# There is no game data here: the tests that need the retail disc (ST_TEST_DISC) report themselves skipped,
+# and st_gte_test_libgte_retail skips without ST_RETAIL_EXE. The comparison with the retail game
+# (tools/state-compare) needs PCSX-Redux and the disc, so it is not run here; its build is.
+#
+# Jobs:
+#   linux:   the linux-gcc and linux-clang presets, built and tested; the normal build must hold none of
+#            the comparison build's code
+#   windows: the windows-clang preset with llvm-mingw (the release the port is developed with, clang 22)
+#            and SDL3 as cmake/sdl3.cmake fetches it (hash-checked), built and tested
+#   compare: the linux-clang-compare preset (ST_STATE_COMPARE), built and tested: the comparison
+#            machinery still compiles
+#
+# It runs on pull requests and on main (and by hand); a newer push to a pull request cancels its older run.
+# Builds go through ccache, kept in a cache that only main's runs save, so every pull request starts from
+# main's compiled files.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "1"
+  CCACHE_MAXSIZE: 500M
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-gcc, linux-clang]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      # SDL3 is built from source with the build (cmake/sdl3.cmake): its video and audio drivers need these
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc clang llvm ccache libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev libudev-dev
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: |
+          ccache -z
+          cmake --build out/${{ matrix.preset }}
+          ccache -s
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+      - name: Tests (the disc tests skip)
+        run: ctest --test-dir out/${{ matrix.preset }} --output-on-failure
+      # the comparison build's code (ST_STATE_COMPARE: -finstrument-functions' hooks, the state capture)
+      # is compiled only into that build
+      - name: No comparison code in the normal build
+        run: |
+          if nm out/${{ matrix.preset }}/shadowtower | grep -E '__cyg_profile|port_state_(capture|close|enabled|header|new_session|vblank|write)$'; then
+            echo "the normal build holds comparison code"
+            exit 1
+          fi
+
+  windows:
+    runs-on: windows-latest
+    env:
+      LLVM_MINGW: "20260616"
+      LLVM_MINGW_SHA256: b9b68a4d276e16fa25802aaba458e4638f64b3884c290aaccdc2d87083b6ca35
+      NINJA_VERSION: "1.13.2"
+      NINJA_SHA256: 07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65
+      CCACHE_VERSION: "4.13.6"
+      CCACHE_SHA256: 3d7cebb05850ad704e197b3f1d3f0f924ab6c9fdfc561578e146184fe9d89380
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Download llvm-mingw, Ninja and ccache
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          lm="llvm-mingw-$LLVM_MINGW-ucrt-x86_64"
+          curl -fsSL -o lm.zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/$lm.zip"
+          echo "$LLVM_MINGW_SHA256  lm.zip" | sha256sum -c -
+          unzip -q lm.zip
+          curl -fsSL -o ninja.zip "https://github.com/ninja-build/ninja/releases/download/v$NINJA_VERSION/ninja-win.zip"
+          echo "$NINJA_SHA256  ninja.zip" | sha256sum -c -
+          mkdir ninja && unzip -q ninja.zip -d ninja
+          cc="ccache-$CCACHE_VERSION-windows-x86_64"
+          curl -fsSL -o ccache.zip "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/$cc.zip"
+          echo "$CCACHE_SHA256  ccache.zip" | sha256sum -c -
+          unzip -q ccache.zip
+          tools="$(cygpath -m "$RUNNER_TEMP/tools")"
+          echo "$tools/$lm/bin" >> "$GITHUB_PATH"
+          echo "$tools/ninja" >> "$GITHUB_PATH"
+          echo "$tools/$cc" >> "$GITHUB_PATH"
+      - name: Tool versions
+        run: |
+          which clang cmake ninja ccache
+          clang --version
+          cmake --version
+          ccache --version | head -1
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-windows-clang-${{ env.LLVM_MINGW }}-${{ github.sha }}
+          restore-keys: ccache-windows-clang-${{ env.LLVM_MINGW }}-
+      # SDL3: cmake/sdl3.cmake fetches its pinned MinGW package and checks its SHA-256
+      - name: Configure
+        run: cmake --preset windows-clang -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: |
+          ccache -z
+          cmake --build out/windows-clang
+          ccache -s
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-windows-clang-${{ env.LLVM_MINGW }}-${{ github.sha }}
+      - name: Tests (the disc tests skip)
+        run: ctest --test-dir out/windows-clang --output-on-failure
+
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      # SDL3 is built from source with the build (cmake/sdl3.cmake): its video and audio drivers need these
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang llvm ccache libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev libudev-dev
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-linux-clang-compare-${{ github.sha }}
+          restore-keys: ccache-linux-clang-compare-
+      - name: Configure
+        run: cmake --preset linux-clang-compare -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: |
+          ccache -z
+          cmake --build out/linux-clang-compare
+          ccache -s
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-linux-clang-compare-${{ github.sha }}
+      - name: Tests (the disc tests skip)
+        run: ctest --test-dir out/linux-clang-compare --output-on-failure
+      # the check above has teeth: the comparison build does hold that code
+      - name: The comparison build holds its code
+        run: nm out/linux-clang-compare/shadowtower | grep -E '__cyg_profile_func_enter|port_state_capture$'
+
+  # TODO: an ASan job once the ASan preset (branch test/asan-tour) is on main.
