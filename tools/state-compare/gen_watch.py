@@ -12,8 +12,7 @@ Outputs (both committed; rerun after the decomp submodule moves):
   tools/state-compare/fields.tsv      one row per leaf: group, path, type, retail and port offsets
   game/st_timing_stages.inc       the main loop's stages (watch_spec.STAGES) for the timing replay
 
-Usage: gen_watch.py [--build out/windows-clang]   (needs clang on PATH and a configured build,
-whose decomp_src is the staged decomp; falls back to the decomp submodule)
+Usage: gen_watch.py   (needs clang on PATH; reads the headers of the decomp submodule)
 """
 import argparse
 import os
@@ -159,8 +158,8 @@ def leaves(node, path, out, skipped):
         out.append((p, c.off, size, t))
 
 
-def clang_flags(build, target):
-    src = build / "decomp_src" if (build / "decomp_src" / "include").is_dir() else ROOT / "decomp"
+def clang_flags(target):
+    src = ROOT / "decomp"
     flags = [f"--target={target}", "-mno-ms-bitfields", "-fsigned-char", "-fno-common",
              f"-I{ROOT/'port/override'}", f"-I{src/'include'}", f"-I{ROOT/'port/sdk/include'}",
              f"-I{ROOT/'port/include'}", "-include", str(ROOT / "port/sdk/include/MEMORY.H"),
@@ -168,12 +167,12 @@ def clang_flags(build, target):
     return flags
 
 
-def run_clang(build, target, source, extra):
+def run_clang(target, source, extra):
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "probe.c"
         c.write_text(source)
         out = Path(tmp) / "probe.s"
-        cmd = ["clang", *clang_flags(build, target), *extra, "-o", str(out), str(c)]
+        cmd = ["clang", *clang_flags(target), *extra, "-o", str(out), str(c)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.stderr.write(r.stderr)
@@ -227,15 +226,15 @@ def records_of(text, prefix, count):
     return out
 
 
-def collect(groups, build):
+def collect(groups):
     """per group: list of leaves (path, off32, off64, size, type), skipped list, base32/64, stride32/64"""
     arrays = []  # (group index, path, elem) arrays of records found in pass 1, expanded in pass 2
     for _pass in range(5):
         src = probe_source(groups, arrays)
         res = {}
         for tgt in ("i686-w64-mingw32", "x86_64-w64-mingw32"):
-            dump, _ = run_clang(build, tgt, src, ["-fsyntax-only", "-Xclang", "-fdump-record-layouts-complete"])
-            _, asm = run_clang(build, tgt, src, ["-S", "-O0"])
+            dump, _ = run_clang(tgt, src, ["-fsyntax-only", "-Xclang", "-fdump-record-layouts-complete"])
+            _, asm = run_clang(tgt, src, ["-S", "-O0"])
             res[tgt] = (dump, asm_values(asm))
         new_arrays = []
         out = []
@@ -352,13 +351,10 @@ def function_addresses():
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--build", default=str(ROOT / "out/windows-clang"))
-    args = ap.parse_args()
-    build = Path(args.build)
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args()
 
     struct_groups = [g for g in GROUPS if "symbol" in g]
-    info = collect(struct_groups, build)
+    info = collect(struct_groups)
     addr = data_addresses()
 
     rows = []  # fields.tsv

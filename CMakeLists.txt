@@ -3,10 +3,8 @@
 # docs/BUILDING.md.
 #
 # Layout:
-#   decomp/          git submodule of shadow-tower-decomp, pinned to one commit. Never edited here.
-#   patches/decomp/  PC edits to the decomp, as git diffs relative to the decomp root, applied in name order
-#                    to a copy of decomp/src and decomp/include at configure time (only while they wait to be
-#                    merged upstream).
+#   decomp/          git submodule of shadow-tower-decomp, pinned to one commit and compiled as is. Never
+#                    edited here: PC changes the decomp needs are made upstream, then the pin is moved.
 #   port/            the PS1 side: SDK replacements (port/sdk), the C GTE (port/gte), the host (port/platform)
 #                    and the headers that stand in for decomp ones (port/override).
 #   game/            PC-only game code compiled like the decomp's: the units the port replaces.
@@ -83,21 +81,12 @@ if(ST_SANITIZE)
     add_link_options(-fsanitize=${ST_SANITIZE})
 endif()
 
-# ---- The decomp: pinned, unedited; patches applied to a copy -------------------------------------
+# ---- The decomp: pinned, unedited, compiled from the submodule -------------------------------------
 set(ST_DECOMP ${CMAKE_SOURCE_DIR}/decomp)
 if(NOT EXISTS ${ST_DECOMP}/config/units.toml)
     message(FATAL_ERROR "decomp/ is missing: run git submodule update --init")
 endif()
-file(GLOB ST_PATCHES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/patches/decomp/*.patch)
-list(SORT ST_PATCHES)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_PATCHES})
-if(ST_PATCHES)
-    include(cmake/decomp_stage.cmake)
-    st_stage_decomp(${ST_DECOMP} ${CMAKE_BINARY_DIR}/decomp_src "${ST_PATCHES}")
-    set(ST_SRC ${CMAKE_BINARY_DIR}/decomp_src)
-else()
-    set(ST_SRC ${ST_DECOMP})
-endif()
+set(ST_SRC ${ST_DECOMP})
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_SRC}/config/units.toml)
 
 include(cmake/units.cmake)

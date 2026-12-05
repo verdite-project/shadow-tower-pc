@@ -92,7 +92,7 @@ BIOS card and file call and the game's `card_wait_sw_event` / `card_wait_hw_even
 0` ... `E <function>`, and the port meets them in `card.c` and the timing hooks.
 
 The card screen's "press a button" waits spin on what the controller interrupt sets, with no
-VSync: each pass is one vblank in the port (`KF_BUSY_WAIT`, decomp patch 0004), so the trace's
+VSync: each pass is one vblank in the port (`KF_BUSY_WAIT` in the decomp), so the trace's
 vblanks pass there. The screen draws with `card_screen_draw` alone; its frames are captured as a
 loop's own. PCSX-Redux's OpenBIOS writes frame 63 in `_card_clear` from a buffer holding two
 stray bytes (0x02 at 0x60, 0xff at 0x68); the port writes it zero-filled, as psx-spx documents for Sony's BIOS, so the
@@ -122,12 +122,12 @@ exclusions, each with its reason. `gen_watch.py` pairs the leaves of the retail 
 record layouts for i686, 4-byte pointers) with the port's (x86_64) by member path and writes
 `game/st_state_watch.inc`, `watch_gen.lua` and `fields.tsv` (every leaf and its offsets on both
 sides), and the main-loop stage list `game/st_timing_stages.inc`. Rerun it from the repository
-root after the decomp moves (it needs a configured build).
+root after the decomp moves (it reads the submodule's headers with clang).
 
 Groups: the vsync clock (`cd_state`), the rand seed and play time, the player (`viewer`), the pad
 state and buffers, settings, inventory, progress, the area, the camera, render counters, the
 creature table and its 64 creatures, the object table and its 240 objects, the ground-item table
-and its 64 items, the effect slots (128), the sound listener and the lighting: 48,946 values a
+and its 64 items, the effect slots (128), the sound listener and the lighting: 48,626 values a
 frame.
 
 Kinds: a value that depends on how long the PS1 took to load rather than on the game's logic is
