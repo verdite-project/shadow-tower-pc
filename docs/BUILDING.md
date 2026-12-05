@@ -135,6 +135,11 @@ cmake -B out/windows-clang -DST_TEST_DISC="path/to/Shadow Tower (USA).cue"
 ctest --test-dir out/windows-clang --output-on-failure
 ```
 
+Without a disc (no `ST_TEST_DISC` or `ST_DISC`, or the file is missing), the tests that need it are
+still registered and report themselves skipped. CI (`.github/workflows/ci.yml`) runs this way: it
+builds linux-gcc, linux-clang, windows-clang and linux-clang-compare on every pull request and on
+main, runs ctest on each, and checks that the normal build holds none of the comparison build's code.
+
 - `image_layout`: every overlay's renamed globals lie between its image
   markers, so resetting an overlay covers all of its data.
 - `st_duplicates`: ST.EXE's objects define no global twice except the two
