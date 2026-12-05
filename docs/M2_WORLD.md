@@ -170,10 +170,11 @@ first arrival point with the tour's walk/turn/attack input), `out/m2c/state_all.
 ## 7. Tests
 
 - `render_compare_world` (comparison build): area 0 from `--skip-frontend`, 600 frames, world only;
-  passes with no picture over the limit.
+  598 pictures, at most one over the limit (the "Now Loading" picture, a frame op).
 - `render_compare_world_stairs` (comparison build): area 0's first arrival point with the tour's
   walk/turn/attack input (`tools/state_tests/world_walk.txt`): looks down the stairwell, where
-  `n_visible` passes 128 (the regression test for section 2); at most the loading picture over.
+  `n_visible` passes 128 (the regression test for section 2): 448 pictures, at most the loading
+  picture over (before the fix: 9).
 
 ## 8. Performance
 
