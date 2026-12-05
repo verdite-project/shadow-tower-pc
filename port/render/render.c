@@ -75,6 +75,7 @@ RenderSettings render_settings = {
     100,           /* ui_scale: percent */
     TEXTURE_AA_DEFAULT, /* texture_aa */
     SHARPNESS_DEFAULT, /* sharpness */
+    1,             /* message_dim: modern */
 };
 
 static const RenderBackend *backend;
@@ -275,6 +276,8 @@ static int set_option(const char *key, const char *value) {
             return -1;
         }
         render_settings.sharpness = (int)n;
+    } else if (strcmp(key, "message_dim") == 0) {
+        render_settings.message_dim = atoi(value) != 0;
     } else {
         return -1;
     }
@@ -289,6 +292,7 @@ static const char *const option_names[] = {
     "renderer", "ps1_look", "window", "fullscreen", "aspect", "scale", "msaa", "supersample", "filter", "filter_2d",
     "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
     "display_hz", "volume", "menu_pause", "show_fps", "ui_scale", "texture_aa", "sharpness",
+    "message_dim",
 };
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
 static unsigned char option_changed[OPTION_COUNT];
@@ -382,6 +386,8 @@ int render_get_option(const char *key, char *out, int size) {
         snprintf(out, (size_t)size, "%d", s->texture_aa);
     } else if (strcmp(key, "sharpness") == 0) {
         snprintf(out, (size_t)size, "%d", s->sharpness);
+    } else if (strcmp(key, "message_dim") == 0) {
+        snprintf(out, (size_t)size, "%d", s->message_dim);
     } else {
         if (size > 0) {
             out[0] = 0;
@@ -496,7 +502,7 @@ static const struct {
     { "--supersample", "supersample" }, { "--aspect", "aspect" }, { "--window", "window" },
     { "--interpolate", "interpolate" }, { "--vsync", "vsync" }, { "--frame-cap", "frame_cap" },
     { "--extrapolate-camera", "extrapolate_camera" }, { "--display-hz", "display_hz" },
-    { "--texture-aa", "texture_aa" }, { "--sharpness", "sharpness" },
+    { "--texture-aa", "texture_aa" }, { "--sharpness", "sharpness" }, { "--message-dim", "message_dim" },
 };
 
 static void cmdline_set(const char *key, const char *value) {
@@ -580,6 +586,8 @@ const char *render_usage(void) {
            "                    (default " SHARPNESS_DEFAULT_NAME ")\n"
            "  --texture-aa N    native: 3D textures averaged over a pixel's footprint where it covers several\n"
            "                    texels (distant, oblique faces): 1 (off), 2, 4, 8, 16 samples (default " TEXTURE_AA_DEFAULT_NAME ")\n"
+           "  --message-dim 0|1  native: the screen stays dimmed behind an inscription's text (default 1;\n"
+           "                    0 or the PS1 look: the PS1's, bright behind the text; docs/M2_2D.md)\n"
            "  --render-filter-2d nearest|bilinear  native: 2D (HUD, text, menus) filtering (default nearest)\n"
            "  --render-filter-picture nearest|bilinear|sharp  native: movies and pictures shown from VRAM (the title,\n"
            "                    the logos, the loading picture) scaled to the window (default bilinear)\n"
@@ -654,6 +662,9 @@ static const char settings_template[] =
     "frame_cap = 0\n"
     "# the camera a tick ahead of the interpolated picture: no latency on turns, may overshoot (0: off)\n"
     "extrapolate_camera = 0\n"
+    "# the screen stays dimmed while an inscription's text shows, as behind a spoken line (1); 0: the PS1's\n"
+    "# (bright behind the text, a dark flash as it closes). The PS1 look restores the PS1's\n"
+    "message_dim = 1\n"
     "# the sound's volume, 0..100\n"
     "volume = 100\n"
     "# the F1 menu: the game holds still while it is open (1), a pictures-a-second counter (show_fps), its size\n"
@@ -1491,6 +1502,9 @@ static void pictures_report(void) {
         port_log("[render] pictures: %lu presented, %lu interpolated, %lu snapped (interpolate %d%s)\n",
             pictures_presented, pictures_interpolated, pictures_snapped,
             render_settings.interpolate && !render_settings.ps1_look, render_settings.ps1_look ? ", the PS1 look" : "");
+        if (render_2d_message_dims() > 0) {
+            port_log("[render] message dim: %lu pictures\n", render_2d_message_dims());
+        }
     }
 }
 

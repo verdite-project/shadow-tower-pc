@@ -208,6 +208,11 @@ const Row graphics_rows[] = {
      "How far the world is drawn; the fog moves out with it. 1x is the PS1's (the fog is part of the "
      "atmosphere). Creatures and objects keep the game's own range.",
      RowKind::choice, distances, COUNT(distances), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {nullptr, "PS1 Quirks", "", RowKind::heading},
+    {"message_dim", "Dim Behind Inscriptions",
+     "The screen stays dimmed while a wall's inscription is read, as it does behind spoken lines. Off: the PS1's, "
+     "where the screen brightens behind the text and flashes dark as it closes.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
 };
 
 const Row frame_rows[] = {

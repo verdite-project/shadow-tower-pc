@@ -205,6 +205,11 @@ void render_rec_3d_end(const void *cursor);
  * decomp's StHudSprite). The ordering-table walk matches the HUD's primitives against them and anchors
  * them to the left or right edge of a widescreen picture. Called by the world hook every tick. */
 void render_rec_hud(const void *records, int count);
+/* The message dim (docs/M2_2D.md "The message dim"): the tick shows an inscription's text (talk_show_message:
+ * talk_overlay_mode 2, the card fading in, shown or fading out). Retail keeps the screen dimmed behind a spoken
+ * line's card (mode 0) but not behind an inscription's; the native renderer adds the same dim in modern when
+ * render_settings.message_dim is on. Called by the world hook every tick (0 at frame_begin). */
+void render_rec_message_dim(int on);
 
 /* LIBGPU's observations (port/sdk/gpu.c). The drawing environment (PutDrawEnv: its area, offset,
  * the E1h word it sets and the background clear) and the display area: */

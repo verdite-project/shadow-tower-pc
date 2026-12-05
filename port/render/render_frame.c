@@ -126,6 +126,7 @@ static void frame_open(int i) {
     f->vram_valid = 0;
     f->base_24 = 0;
     f->front_end = (r_u8)(port_program_current >= 0 && port_program_current != 3);
+    f->message_dim = 0;
     hud_count = 0;
     range_count = 0;
     ranges_sorted = 1;
@@ -451,6 +452,12 @@ void render_rec_hud(const void *records, int count) {
     }
     hud_count = count < HUD_RECORDS ? count : HUD_RECORDS;
     memcpy(hud_records, records, (size_t)hud_count * HUD_RECORD_BYTES);
+}
+
+void render_rec_message_dim(int on) {
+    if (building >= 0) {
+        ring[building]->message_dim = (r_u8)(on != 0);
+    }
 }
 
 const unsigned char *render_walk_hud(int *count) {

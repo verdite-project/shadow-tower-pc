@@ -191,6 +191,101 @@ static void test_records(void) {
     CHECK(render_latest() == NULL && render_previous() == NULL, "reset");
 }
 
+/* the message dim (docs/M2_2D.md): a record of an inscription's card (render_rec_message_dim) gets talk_draw_overlay's
+ * hold, a subtractive 16 over the screen, as the first of its R_LAYER_2D items, in modern with message_dim on only */
+static int message_dim_case(int flag, int option, int ps1_look, RDrawList *l) {
+    /* a scene item (a flat quad at OT entry 5), then two 2D items (flat quads: the card, the HUD) */
+    static const r_u32 quad[5] = { 0x28404040u, 0x00100010u, 0x00100020u, 0x00200010u, 0x00200020u };
+    static const r_u8 layers[3] = { R_LAYER_SCENE, R_LAYER_2D, R_LAYER_2D };
+    const r_u32 size = (r_u32)sizeof(R2DHeader) + 3u * ((r_u32)sizeof(R2DItem) + (r_u32)sizeof quad);
+    RenderSettings s;
+    RDrawCtx ctx;
+    const RFrame *f;
+    const RChunk *c;
+    unsigned char *base;
+    int i;
+
+    render_records_init();
+    port_hook_frame_begin();
+    render_rec_message_dim(flag);
+    base = render_rec_alloc(R_EMIT_2D, R_ID(R_KIND_UI, 0, 0, 0), size);
+    if (base == NULL) {
+        return -1;
+    }
+    ((R2DHeader *)(void *)base)->count = 3;
+    ((R2DHeader *)(void *)base)->words = (size - (r_u32)sizeof(R2DHeader)) / 4u;
+    for (i = 0; i < 3; i++) {
+        R2DItem *it = (R2DItem *)(void *)(base + sizeof(R2DHeader) + (size_t)i * (sizeof(R2DItem) + sizeof quad));
+
+        memset(it, 0, sizeof *it);
+        it->nwords = 5;
+        it->layer = layers[i];
+        it->mode = 0xe1000000u;
+        it->ot_key = i == 0 ? 5 : 0;
+        memcpy(it + 1, quad, sizeof quad);
+    }
+    port_hook_frame_draw();
+    f = render_latest();
+    c = f != NULL && f->chunk_count > 0 ? (const RChunk *)(const void *)(f->arena + f->offsets[0]) : NULL;
+    if (c == NULL) {
+        return -1;
+    }
+    memset(&s, 0, sizeof s);
+    s.message_dim = option;
+    s.ps1_look = ps1_look;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cur = f;
+    ctx.t = 1.0f;
+    ctx.settings = &s;
+    ctx.wide = 1.0f;
+    memset(l, 0, sizeof *l);
+    l->path_mask = R_PATH_ALL;
+    render_2d_draw(&ctx, c, NULL, l);
+    return l->count;
+}
+
+static void test_message_dim(void) {
+    RDrawList l;
+    const RPrim *p;
+    unsigned long before = render_2d_message_dims();
+    int n, k;
+
+    n = message_dim_case(1, 1, 0, &l);
+    CHECK(n == 4, "modern, an inscription's card: the dim added (%d primitives)", n);
+    if (n == 4) {
+        p = &l.prims[0];
+        CHECK(p->layer == R_LAYER_2D && (p->flags & R_PRIM_SEMI) && (p->flags & R_PRIM_QUAD) &&
+                  !(p->flags & R_PRIM_TEXTURED) && p->abr == 2,
+            "the dim: a flat semi-transparent quad, subtractive (layer %d, flags 0x%x, abr %d)", p->layer, p->flags,
+            p->abr);
+        for (k = 0; k < 4; k++) {
+            CHECK(p->v[k].r == 16 && p->v[k].g == 16 && p->v[k].b == 16, "the dim's colour: 16 (corner %d)", k);
+        }
+        CHECK(p->v[0].x == 0.0f && p->v[0].y == 0.0f && p->v[3].x == 320.0f && p->v[3].y == 240.0f,
+            "the dim covers the screen");
+        CHECK(l.prims[1].layer == R_LAYER_2D && l.prims[2].layer == R_LAYER_2D && l.prims[3].layer == R_LAYER_SCENE &&
+                  !(l.prims[1].flags & R_PRIM_SEMI),
+            "the dim comes before the card and the rest of the 2D");
+    }
+    CHECK(render_2d_message_dims() == before + 1, "counted once");
+    free(l.prims);
+    free(l.seq);
+    n = message_dim_case(1, 0, 0, &l);
+    CHECK(n == 3, "message_dim 0: the PS1's (no dim, %d primitives)", n);
+    free(l.prims);
+    free(l.seq);
+    n = message_dim_case(1, 1, 1, &l);
+    CHECK(n == 3, "the PS1 look: the PS1's (no dim, %d primitives)", n);
+    free(l.prims);
+    free(l.seq);
+    n = message_dim_case(0, 1, 0, &l);
+    CHECK(n == 3, "no inscription: no dim (%d primitives)", n);
+    free(l.prims);
+    free(l.seq);
+    CHECK(render_2d_message_dims() == before + 1, "counted only when added");
+    render_records_reset();
+}
+
 #include "test_interp.inc"
 
 static void test_order(void) {
@@ -907,6 +1002,7 @@ int main(int argc, char **argv) {
     test_tick_factor();
     test_records();
     test_order();
+    test_message_dim();
     test_interp();
 #ifdef ST_HAVE_GL
     gl = gl_tests();
