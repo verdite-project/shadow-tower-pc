@@ -1,11 +1,12 @@
 /*
- * LIBPAD: headless, port 1 holds a digital controller with nothing pressed and
- * port 2 is empty. PadInitDirect's buffers are the game's; they are written on
+ * LIBPAD: port 1 holds a digital controller (the keyboard and the first gamepad,
+ * port/platform; nothing pressed when headless) and port 2 is empty. PadInitDirect's buffers are the game's; they are written on
  * each vertical blank, as the PS1's controller interrupt did.
  */
 #include <kf/lib/null.h>
 #include <LIBPAD.H>
 #include <port/host.h>
+#include <port/platform.h>
 #include <port/replay.h>
 #include <port/stubs.h>
 #include "sdk.h"
@@ -36,13 +37,16 @@ void port_pad_vblank(void) {
     }
     pad_exchanges++;
     if (pad_buffers[0] != NULL) {
-        /* buttons, active low: none, or what --input replays. The controller interrupt stores
+        /* buttons, active low: what --input replays (the comparison), else the keyboard and
+         * gamepad (port/platform). The controller interrupt stores
          * the exchange it started the last time it ran, then starts the next one: what it writes
          * was read a run ago. After a vblank where it did not run (the timing trace's J 0,
          * port_vblank skips it) the buttons are those read at the vblank after its last run,
          * not the newer ones (s_combat frame 318). */
         static unsigned int last_poll;
-        unsigned int held = port_input_buttons(last_poll != 0 ? last_poll + 1 : port_vblank_count);
+        unsigned int held = port_options.input != NULL
+                                ? port_input_buttons(last_poll != 0 ? last_poll + 1 : port_vblank_count)
+                                : platform_pad_buttons(0);
 
         last_poll = port_vblank_count;
 

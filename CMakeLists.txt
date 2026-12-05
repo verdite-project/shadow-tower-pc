@@ -121,15 +121,6 @@ endfunction()
 # - st.xa declares LIBC's memcpy itself with an int size (src/game/sound/xa.c): it gets the port's
 #   port_memcpy_int (port/sdk/libc.c), and MEMORY.H leaves its own memcpy out of that unit.
 set(ST_UNIT_PORT_DEFINES_st.xa PORT_UNIT_DECLARES_MEMCPY "memcpy=port_memcpy_int")
-# Replacements in a unit's source (ST_UNIT_PORT_PATCH_<unit>: old new ..., no ';' in them), for a
-# retail quirk the pinned decomp spells in a way no define can redirect:
-# - end.main: play_staff_roll reads staff_page_frames[7] once the last page has faded out, a row past
-#   the table: on the PS1 the next 8 bytes of END.EXE's .data, LIBCD's register pointers 0x1f801800
-#   and 0x1f801801, so the roll never fades back in. The port gives the table that eighth row
-#   (docs/FRONTEND_AND_MOVIES.md); the decomp change that spells it (KF_PAST_END_ROW) retires this.
-set(ST_UNIT_PORT_PATCH_end.main
-    "int staff_page_frames[7][2] = {" "int staff_page_frames[8][2] = {"
-    "    { 958, 1050 },\n}" "    { 958, 1050 },\n    { 0x1f801800, 0x1f801801 }, /* retail: past the end */\n}")
 
 # Each unit is compiled as one translation unit, like kf's build/gen/tu/: a wrapper that includes its
 # sources in link order. A unit's `defines` are its wrapper's.
@@ -146,40 +137,7 @@ function(st_unit_wrapper unit out)
         endif()
     endforeach()
     foreach(src IN LISTS ST_UNIT_${unit}_SOURCES)
-        if(DEFINED ST_UNIT_PORT_PATCH_${unit})
-            # a retail quirk the pinned decomp spells in a way the port cannot redirect: the source is
-            # copied into the build tree with the listed replacements (old;new;old;new...), each of
-            # which must match, or the build stops (the decomp has changed: drop the patch)
-            file(READ ${ST_SRC}/${src} body)
-            string(REPLACE "\r\n" "\n" body "${body}")
-            set(pairs ${ST_UNIT_PORT_PATCH_${unit}})
-            list(LENGTH pairs n)
-            math(EXPR n "${n} / 2 - 1")
-            foreach(k RANGE ${n})
-                math(EXPR ko "${k} * 2")
-                math(EXPR kn "${k} * 2 + 1")
-                list(GET pairs ${ko} old)
-                list(GET pairs ${kn} new)
-                string(FIND "${body}" "${old}" at)
-                if(at EQUAL -1)
-                    message(FATAL_ERROR "the port's patch of ${src} (unit ${unit}) no longer matches: ${old}")
-                endif()
-                string(REPLACE "${old}" "${new}" body "${body}")
-            endforeach()
-            set(copy ${ST_TU_DIR}/${stem}.patched.c)
-            set(body "#line 1 \"${ST_SRC}/${src}\"\n${body}")
-            set(was "")
-            if(EXISTS ${copy})
-                file(READ ${copy} was)
-            endif()
-            if(NOT was STREQUAL body)
-                file(WRITE ${copy} "${body}")
-            endif()
-            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_SRC}/${src})
-            string(APPEND text "#include \"${copy}\"\n")
-        else()
-            string(APPEND text "#include \"${ST_SRC}/${src}\"\n")
-        endif()
+        string(APPEND text "#include \"${ST_SRC}/${src}\"\n")
     endforeach()
     file(CONFIGURE OUTPUT ${path} CONTENT "${text}" @ONLY)
     set(${out} ${path} PARENT_SCOPE)
@@ -378,14 +336,10 @@ add_subdirectory(port/mdec)
 add_library(st_movie STATIC port/movie/xa_adpcm.c port/movie/xa_out.c)
 target_include_directories(st_movie PUBLIC port/include)
 target_compile_options(st_movie PRIVATE -Wall -Wextra -Wno-unused-parameter)
-add_executable(st_xa_test port/movie/tests/test_xa.c)
-target_link_libraries(st_xa_test PRIVATE st_movie)
+# the XA streams go to port/audio's audio_stream_* (into the SPU's CD input; st_audio, below)
+target_include_directories(st_movie PRIVATE port/audio)
+add_executable(st_xa_test port/movie/tests/test_xa.c port/movie/xa_adpcm.c)
 add_test(NAME st_xa_test COMMAND st_xa_test)
-# STUB: owned by B (the sound agent's port/audio replaces it)
-if(NOT TARGET st_audio)
-    add_library(st_audio STATIC port/audio/audio_stub.c)
-endif()
-target_link_libraries(st_movie PUBLIC st_audio)
 
 add_library(st_sdk STATIC
     port/sdk/api.c
@@ -394,14 +348,12 @@ add_library(st_sdk STATIC
     port/sdk/cd_stream.c
     port/sdk/etc.c
     port/sdk/gpu.c
-    port/sdk/gpu_frontend.c
     port/sdk/heap.c
     port/sdk/libc.c
     port/sdk/pad.c
     port/sdk/pad_etc.c
     port/sdk/press.c
     port/sdk/snd.c
-    port/sdk/snd_frontend.c
     game/st_creature_types.c
     game/st_overlay.c
     game/st_programs.c
@@ -411,24 +363,55 @@ if(ST_STATE_COMPARE)
 endif()
 st_game_target(st_sdk)
 
+# port/gpu: the M1 reference renderer (TEMPORARY, port/gpu/README.md): a software PS1 GPU that LIBGPU
+# (port/sdk/gpu.c) draws into. Host code. Deleted once the M2 renderer draws everything.
+add_library(st_gpu OBJECT
+    port/gpu/dump.c
+    port/gpu/gp0.c
+    port/gpu/gpu_link.c
+    port/gpu/raster.c)
+target_include_directories(st_gpu PUBLIC port/include)
+target_compile_options(st_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
+add_executable(st_gpu_test port/gpu/tests/test_raster.c $<TARGET_OBJECTS:st_gpu>)
+target_include_directories(st_gpu_test PRIVATE port/include)
+
+# port/platform: SDL3 (cmake/sdl3.cmake), the window and GL context, input, the frame shown. Without SDL3
+# (-DST_SDL3=OFF) the program is headless only.
+option(ST_SDL3 "Build the platform layer on SDL3 (window, GL, input); OFF: headless only" ON)
+if(ST_SDL3)
+    include(cmake/sdl3.cmake)
+endif()
+
+# port/spu (the SPU) and port/audio (the output, the mixer and the streams; SDL3's audio when ST_SDL3)
+add_subdirectory(port/spu)
+add_subdirectory(port/audio)
+target_include_directories(st_sdk PRIVATE port/spu port/audio)
+
 add_library(st_platform STATIC
     port/platform/disc.c
     port/platform/host.c
     port/platform/images.c
     port/platform/memory.c
     port/platform/stubs.c
-    game/st_retail_page.c
+    $<TARGET_OBJECTS:st_gpu>
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
+if(ST_SDL3)
+    target_sources(st_platform PRIVATE port/platform/platform_sdl.c port/platform/present_gl.c)
+    target_link_libraries(st_platform PUBLIC SDL3::SDL3)
+else()
+    target_sources(st_platform PRIVATE port/platform/platform_none.c)
+endif()
 if(ST_STATE_COMPARE)
     target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c)
     # the front-end programs' frames and the movies' MDEC output (host code reading their globals)
     target_sources(st_platform PRIVATE game/st_frontend_watch.c)
 endif()
 target_include_directories(st_platform PUBLIC port/include)
+target_include_directories(st_platform PRIVATE port/audio)
 target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(shadowtower port/platform/main.c ${ST_LINK_OBJECTS})
-target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_mdec st_movie st_platform st_sdk)
+target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_mdec st_movie st_platform st_audio st_spu st_sdk)
 # Two ST.EXE objects each define a variable retail's linker merged as COMMON (cmake/check_duplicates.cmake):
 # the first definition takes every reference. The st_duplicates test allows only those.
 set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
@@ -437,10 +420,17 @@ if(NOT WIN32)
     target_link_libraries(shadowtower PRIVATE m)
     target_link_options(shadowtower PRIVATE -no-pie)
 endif()
+if(ST_SDL3 AND WIN32)
+    # the MinGW package's SDL3.dll beside the program
+    add_custom_command(TARGET shadowtower POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:shadowtower>)
+endif()
 
 # ---- Tests ---------------------------------------------------------------------------------------
 # (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last
 # checks LIBGTE's generated tables against ST_RETAIL_EXE/ST_RETAIL_VS_EXE when they are set)
+# the reference renderer's rasteriser and command processor (port/gpu/tests)
+add_test(NAME st_gpu_test COMMAND st_gpu_test)
 # every overlay's and ST's .data/.bss symbols lie between their image's markers
 add_test(NAME image_layout
     COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} -DEXE=$<TARGET_FILE:shadowtower> "-DIMAGES=${ST_IMAGES}"
@@ -451,15 +441,15 @@ add_test(NAME st_duplicates
 # boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
 set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
 if(ST_TEST_DISC)
-    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --skip-frontend --frames 300
+    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
         --max-vblanks 20000)
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
-    add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --until-program title --max-vblanks 12000)
-    add_test(NAME frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --start title --until-program str
+    add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
+    add_test(NAME frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title --until-program str
         --max-vblanks 3000)
-    add_test(NAME frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --start optxt --until-program st
+    add_test(NAME frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start optxt --until-program st
         --max-vblanks 4000)
-    add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --start end --until-program title
+    add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
         --max-vblanks 12000)
 endif()

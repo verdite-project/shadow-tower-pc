@@ -1,7 +1,7 @@
 /*
  * The program's entry: the options, the host buffers, the disc, then the
  * program state machine that stands in for PSX.EXE (game/st_programs.c).
- * M0 is headless and silent: no window, no audio.
+ * The platform layer (port/platform) opens the window, or none with --headless.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +11,10 @@
 #include <port/host.h>
 #include <port/images.h>
 #include <port/memory.h>
+#include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
+#include <audio.h>
 
 #ifdef PORT_STATE_COMPARE
 int port_input_load(const char *path);
@@ -32,6 +34,9 @@ static void usage(void) {
         "  --start PROGRAM   the first program: str (default), title, optxt, st or end\n"
         "  --until-program P exit 0 when program P (str, title, optxt, st, end, vs) starts\n"
         "  --skip-frontend   skip STR, TITLE (as a new game), OPTXT and END, as M0 did\n"
+        "  --headless        no window and no real-time pacing (tests; implied by the comparison)\n"
+        "  --dump-frames DIR write each frame shown as DIR/frame_NNNNNN.png (the display area)\n"
+        "  --dump-every N    only every Nth frame shown (default 1)\n"
 #ifdef PORT_STATE_COMPARE
         "comparison with the retail game (tools/state-compare; built with ST_STATE_COMPARE):\n"
         "  --input FILE      replay pad 1 from a PCSX-Redux drive script\n"
@@ -45,8 +50,12 @@ static void usage(void) {
         "  --input-fe F      the script frame of each front-end program run's first frame (F1,F2,...)\n"
         "  --fe-state-out P  write each front-end frame's state to P_<run>_<program>.txt\n"
         "  --movie-dump P    write each MDEC transfer's hash to P.txt, the first ones' pixels to P.bin\n"
+        "  --vram-out DIR    write the whole VRAM (raw, 1 MiB) at captured frames: DIR/vram_NNNNNN.bin\n"
+        "  --vram-every N    every Nth captured frame (default 10; tools/frame-compare)\n"
+        "  --vram-at-vblank  write it at the vblank after the frame's capture\n"
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
+    fputs(audio_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -92,6 +101,7 @@ int port_card_file_write(unsigned int offset, const unsigned char *data, unsigne
 }
 
 int main(int argc, char **argv) {
+    audio_scan_args(argc, argv); /* --headless (port/platform) also means no audio device */
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
 
@@ -128,6 +138,12 @@ int main(int argc, char **argv) {
             port_options.fe_state_out = argv[++i];
         } else if (strcmp(arg, "--movie-dump") == 0 && i + 1 < argc) {
             port_options.movie_dump = argv[++i];
+        } else if (strcmp(arg, "--vram-out") == 0 && i + 1 < argc) {
+            port_options.vram_out = argv[++i];
+        } else if (strcmp(arg, "--vram-every") == 0 && i + 1 < argc) {
+            port_options.vram_every = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(arg, "--vram-at-vblank") == 0) {
+            port_options.vram_at_vblank = 1;
 #endif
         } else if (strcmp(arg, "--start") == 0 && i + 1 < argc) {
             port_options.start_program = argv[++i];
@@ -135,6 +151,12 @@ int main(int argc, char **argv) {
             port_options.until_program = argv[++i];
         } else if (strcmp(arg, "--skip-frontend") == 0) {
             port_options.skip_frontend = 1;
+        } else if (strcmp(arg, "--headless") == 0) {
+            port_options.headless = 1;
+        } else if (strcmp(arg, "--dump-frames") == 0 && i + 1 < argc) {
+            port_options.dump_frames = argv[++i];
+        } else if (strcmp(arg, "--dump-every") == 0 && i + 1 < argc) {
+            port_options.dump_every = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(arg, "--card") == 0 && i + 1 < argc) {
             port_options.card_path = argv[++i];
         } else if (strcmp(arg, "--rand-seed") == 0 && i + 1 < argc) {
@@ -142,6 +164,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (audio_parse_option(argc, argv, &i)) {
+            /* port/audio: --no-audio, --dump-audio, --spu-trace */
         } else {
             usage();
             return strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ? 0 : 1;
@@ -172,5 +196,17 @@ int main(int argc, char **argv) {
     if (port_options.has_rand_seed) {
         port_rand_seed(port_options.rand_seed);
     }
+    /* a comparison run is a test: never a window */
+    if (port_options.input != NULL || port_options.timing != NULL || port_options.state_out != NULL) {
+        port_options.headless = 1;
+    }
+    if (platform_init(port_options.headless ? PLATFORM_HEADLESS : 0) != 0) {
+        return 1;
+    }
+    /* SDL's audio subsystem beside the platform's SDL; none headless (--dump-audio still works) */
+    if (port_options.headless) {
+        audio_no_device();
+    }
+    audio_init(0);
     port_programs_run();
 }

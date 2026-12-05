@@ -53,7 +53,6 @@ int prg_title_main(void);
 int prg_optxt_main(void);
 int prg_end_main(void);
 void port_st_bounds_init(void);
-void port_retail_page_map(void);
 
 typedef struct {
     const char *image;
@@ -96,9 +95,6 @@ static void run_st(void) {
 static void run_frontend(int program, int run) {
     port_log("[programs] running %s\n", program_names[program]);
     port_image_reset(frontend[program].image);
-    if (program == PROGRAM_END) {
-        port_retail_page_map(); /* game/st_retail_page.c */
-    }
     port_frontend_start(program, run);
     frontend[program].main();
     port_frontend_end();

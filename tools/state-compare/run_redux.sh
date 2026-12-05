@@ -3,7 +3,9 @@
 # usage: run_redux.sh <out dir> <schedule> [frames] [full A:B]
 # Environment: PCSX_REDUX_BIN, PCSX_REDUX_BIOS (default: the decomp's pinned build, see README.md),
 #              ST_DISC_CUE (the retail disc's .cue), ST_TIMEOUT (seconds, default 1800),
-#              ST_SPEED (PCSX-Redux's speed limit, default 1: real time)
+#              ST_SPEED (PCSX-Redux's speed limit, default 1: real time),
+#              ST_REDUX_AUDIO (1: record the sound output, below), ST_SPU_TRACE (1: spu_trace.lua)
+#              ST_VRAM_EVERY (write the VRAM every Nth captured frame, tools/frame-compare)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1; schedule=$2; frames=${3:-0}; full=${4:-}
@@ -14,6 +16,8 @@ rm -rf "$out"; mkdir -p "$out"
 out=$(cd "$out" && pwd)
 schedule=$(cd "$(dirname "$schedule")" && pwd)/$(basename "$schedule")
 export ST_OUT="$out" ST_SCHEDULE="$schedule" ST_SC_DIR="$here" ST_FRAMES="$frames" ST_FULL="$full"
+# tools/frame-compare: the VRAM every ST_VRAM_EVERY captured frames
+if [ -n "${ST_VRAM_EVERY:-}" ]; then mkdir -p "$out/vram"; export ST_VRAM_EVERY ST_VRAM_AT="${ST_VRAM_AT:-}"; fi
 # headless and silent: no display, the dummy SDL audio driver
 # the memory card (README.md, "Save and load"): with ST_CARD (a raw 128 KiB image, kept outside the
 # repo) the run starts from a copy of it under a home directory of its own, and leaves the card as the
@@ -25,6 +29,12 @@ if [ -n "${ST_CARD:-}" ]; then
     export HOME="$out/home" XDG_CONFIG_HOME="$out/home/.config"
 fi
 export SDL_AUDIODRIVER=dummy
+# ST_REDUX_AUDIO=1: PCSX-Redux's sound output into $out/sdlaudio.raw through SDL's disk driver (still
+# silent; 32-bit float stereo at 44,100 Hz as PCSX-Redux sends it, paced by the host; docs/AUDIO.md).
+# Never commit a dump.
+if [ -n "${ST_REDUX_AUDIO:-}" ]; then
+    export SDL_AUDIODRIVER=disk
+fi
 unset DISPLAY WAYLAND_DISPLAY
 cd "$out"
 start=$(date +%s)

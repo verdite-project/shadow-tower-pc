@@ -18,9 +18,9 @@ game's logic (see README.md, "Timing"):
         (OBJECT_KIND_NONE 255) it is left out (0): the slot keeps whatever its last kind left, a
         tick for a sound source, which cannot be told apart (s_area frees map 0's objects when the
         lift starts, and the load time makes their ticks differ).
-- sound_voice: an object's kind_data halfword, the SPU voice LIBSND gave its sound while the object
-        is a sound source: then left out (0; the M0 port is silent and has no voices, and the game
-        only hands the voice back to LIBSND), else raw.
+
+The SPU voices LIBSND gives the game's sounds (creature.voice, object kind_data.snd.voice) are
+compared raw: the port's LIBSND allocates voices as retail's does (docs/AUDIO.md).
 
 gen_watch.py turns this into game/st_state_watch.inc (the port) and watch_gen.lua (PCSX-Redux).
 """
@@ -75,13 +75,10 @@ GROUPS = [
     dict(name="creature_table", symbol="vis_table_a",
          exclude={"entries": "group creature", "types": "disc records (pointers converted by the port)",
                   "script_data": "disc bytes"}),
-    dict(name="creature", symbol="vis_table_a", path="entries", count=64,
-         exclude={"voice": "the SPU voice LIBSND gave its script sound (the M0 port is silent and has "
-                           "no voices); the game only hands it back to LIBSND and clears it when the "
-                           "voice's key status is off (world_draw_creatures)"}),
+    dict(name="creature", symbol="vis_table_a", path="entries", count=64),
     dict(name="object_table", symbol="vis_table_b", exclude={"entries": "group object"}),
     dict(name="object", symbol="vis_table_b", path="entries", count=240,
-         kinds={"kind_data.snd.next_tick": "sound_tick", "kind_data.snd.voice": "sound_voice"}),
+         kinds={"kind_data.snd.next_tick": "sound_tick"}),
     dict(name="item_table", symbol="vis_table_c", exclude={"entries": "group ground_item"}),
     dict(name="ground_item", symbol="vis_table_c", path="entries", count=64),
     dict(name="effect_state", symbol="effects", only=["index"]),

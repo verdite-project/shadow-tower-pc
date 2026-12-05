@@ -1,0 +1,54 @@
+# port/audio
+
+The sound output of the port: the SPU (`port/spu`) renders the game's sound, and this directory
+sends it to the SDL3 audio device and/or a WAV file. It also takes PCM streams (XA audio, movie
+sound) into the SPU's CD input. docs/AUDIO.md has the whole picture.
+
+## The contract (`audio.h`)
+
+| Function | Meaning |
+| --- | --- |
+| `audio_init(sample_rate)` | opens the output (the port calls it once at start; 0 = the SPU's 44,100 Hz, which SDL converts to the device's rate) |
+| `audio_stream_open(rate, channels)` | a PCM stream (16-bit, 1 or 2 channels, any rate) into the SPU's CD input; returns a handle or -1 |
+| `audio_stream_push(h, pcm, frames)` | queues interleaved frames (a stream holds about 4 s; more is dropped and logged once) |
+| `audio_stream_queued(h)` | frames still queued (to pace a producer) |
+| `audio_stream_close(h)` | ends the stream |
+
+## XA and movie audio: through the SPU's CD input
+
+**Decision (for the movies/XA work, agent C):** decode XA ADPCM to 16-bit PCM at its own rate
+(37,800 or 18,900 Hz, mono or stereo) and push it with `audio_stream_*`. Do not resample and do not
+apply volumes. Every stream is resampled to 44,100 Hz (Catmull-Rom) and summed into the **SPU's CD
+input**, as XA and STR audio reach the speakers on the PS1. So the game's own controls apply as on
+the hardware:
+
+- the CD volume, `SsSetSerialVol(SS_SERIAL_A, l, r)` (the talk screens and the shops duck it);
+- the CD mix and CD reverb switches, `SsSetSerialAttr(SS_SERIAL_A, SS_MIX/SS_REV, on)`;
+- the master volume (`SsSetMVol`) and SPU mute.
+
+The stream plays at the SPU's pace, which follows the game's vblanks (737.24 samples a vblank),
+not the wall clock. A producer that decodes ahead (the M0 CD layer reads 8 sectors a vblank) should
+keep `audio_stream_queued` around a few vblanks' worth, or push at the rate the drive delivers the
+channel's sectors on the PS1 (150 sectors a second at double speed, every Nth one the channel's).
+
+LIBCD's `CdlSetfilter`/`CdlSetmode` (which XA channel plays, XA on/off) stay in the CD layer.
+
+## Options
+
+| Option | Meaning |
+| --- | --- |
+| `--no-audio` | no audio device; tests use it (`boot_headless`, `tools/state-compare/run_case.sh`) |
+| `--dump-audio FILE` | writes the output as a 16-bit stereo 44,100 Hz WAV, rendered offline in step with the game's vblanks (works headless and with `--no-audio`). Never commit a dump |
+| `--spu-trace FILE` | the SPU event trace: SsUtKeyOn/Off calls and each key-on/key-off libsnd's flush writes, with the voice's registers (docs/AUDIO.md, "Verification") |
+
+## SDL
+
+`audio_init` initialises only SDL's audio subsystem (`SDL_InitSubSystem(SDL_INIT_AUDIO)`, which is
+reference-counted, beside port/platform's `SDL_Init`) and opens the default device through an
+`SDL_AudioStream` fed 44,100 Hz stereo. `port_exit` closes it (`audio_shutdown`) before
+`platform_shutdown` quits SDL. SDL3 is the build's (`cmake/sdl3.cmake`, target `SDL3::SDL3`); with
+`-DST_SDL3=OFF` there is no device and `--dump-audio` still works. A headless run (`--headless`,
+and every comparison run, which port/platform makes headless) never opens the device. On Linux the
+SDL built from source has the audio drivers whose development files are installed (PipeWire,
+PulseAudio, ALSA); with none, there is no device. When the game runs ahead of real time, at most
+200 ms are queued and the rest of each vblank's samples is dropped.

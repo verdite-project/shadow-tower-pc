@@ -21,9 +21,12 @@
 #   ST_INPUT_DELAY vblanks added to the input mapping (default -1: state.lua presses a button in the
 #                  vblank event, after that vblank's controller poll, so the game sees it a vblank later)
 #   PYTHON         the Python 3 that runs compare.py (default: python3 or python, whichever runs)
+#   ST_SPU_TRACE   1: also write the SPU event trace on both sides (spu.trace; spu_compare.py)
 #   ST_TIMING      1 (default): replay the retail run's timing trace; 0: the port's own timing
 #   ST_FRONTEND_ONLY 1: the schedule never reaches ST.EXE (s_end); compare only the front-end programs
 #   ST_PORT_ARGS   more port options, after run_case.sh's own (--start end --until-program title, ...)
+#   ST_VRAM_EVERY  both sides write the whole VRAM every Nth captured frame (tools/frame-compare);
+#                  ST_VRAM_AT=vblank: at the vblank after the frame's capture
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -47,8 +50,8 @@ if [ "$mode" != "--port-only" ]; then
         wsl_here=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$here")" | tr -d '\r')
         wsl_card=
         [ -n "${ST_CARD:-}" ] && wsl_card=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$ST_CARD")" | tr -d '\r')
-        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" \
-            ST_CARD="$wsl_card" \
+        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" ST_SPU_TRACE="${ST_SPU_TRACE:-}" ST_REDUX_AUDIO="${ST_REDUX_AUDIO:-}" \
+            ST_CARD="$wsl_card" ST_VRAM_EVERY="${ST_VRAM_EVERY:-}" ST_VRAM_AT="${ST_VRAM_AT:-}" \
             bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
     else
         "$here/run_redux.sh" "$r" "$schedule" "$frames" "$full"
@@ -67,8 +70,8 @@ fi
 captured=$(grep -c '^F ' "$r/state.txt")
 [ "$captured" -lt "$frames" ] && frames=$captured
 rm -rf "$p"; mkdir -p "$p"
-args=(--disc "$ST_DISC" --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED" --state-out "$p/state.txt"
-      --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY"
+args=(--disc "$ST_DISC" --headless --no-audio --frames "$frames" --max-vblanks 200000 --rand-seed "$ST_RAND_SEED"
+      --state-out "$p/state.txt" --input "$schedule" --input-sync "$sync" --input-delay "$ST_INPUT_DELAY"
       --fe-state-out "$p/fe" --movie-dump "$p/movie")
 # the front-end programs (README.md, "Front-end programs"): a schedule that starts from a save state
 # (r_optxt_end: OPTXT.EXE's last frames) starts the port at ST.EXE; each front-end run syncs its
@@ -91,6 +94,14 @@ fi
 if [ -n "${ST_CARD:-}" ]; then
     cp "$ST_CARD" "$p/card.mcd"
     args+=(--card "$p/card.mcd")
+fi
+# ST_SPU_TRACE=1: the SPU event trace on both sides (spu_trace.lua; compare with spu_compare.py)
+[ -n "${ST_SPU_TRACE:-}" ] && args+=(--spu-trace "$p/spu.trace")
+# ST_VRAM_EVERY: both sides write the whole VRAM every Nth captured frame (tools/frame-compare)
+if [ -n "${ST_VRAM_EVERY:-}" ]; then
+    mkdir -p "$p/vram"
+    args+=(--vram-out "$p/vram" --vram-every "$ST_VRAM_EVERY")
+    [ "${ST_VRAM_AT:-}" = vblank ] && args+=(--vram-at-vblank)
 fi
 # ST_PORT_ARGS: more port options (--timing-log, ...)
 # shellcheck disable=SC2086

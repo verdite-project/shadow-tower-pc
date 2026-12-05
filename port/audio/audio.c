@@ -1,0 +1,364 @@
+/*
+ * port/audio: the SPU's output to the SDL3 device and/or a WAV file, the PCM streams fed into the
+ * SPU's CD input, and the SPU event trace file (audio.h, README.md).
+ */
+#include "audio.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <port/host.h>
+#include <spu.h>
+
+#ifdef ST_AUDIO_SDL
+#include <SDL3/SDL.h>
+#endif
+
+/* The PS1's NTSC vertical blank: 263 lines of 3,413 video clocks at 53.693175 MHz (59.826 Hz), so
+ * 737.24 SPU samples a vblank: counted exactly with this fraction. */
+#define VBLANK_NUM ((unsigned long long)SPU_RATE * 263 * 3413)
+#define VBLANK_DEN 53693175ull
+
+#define STREAMS 4
+#define STREAM_CAPACITY (44100 * 4) /* source frames a stream holds */
+#define DEVICE_MAX_QUEUED_MS 200 /* past this the device is ahead: the vblank's samples are dropped */
+
+typedef struct {
+    int active;
+    int rate, channels;
+    audio_s16 *ring; /* stereo frames at the source rate */
+    unsigned int head, count; /* ring read position and frames queued */
+    unsigned long long phase; /* position between ring[head] and the next frame, 32.32 fixed */
+    unsigned long long step; /* source frames per output sample, 32.32 */
+    int warned;
+} Stream;
+
+static struct {
+    int initialised;
+    int no_audio;
+    const char *dump_path;
+    const char *trace_path;
+    FILE *dump;
+    unsigned int dump_frames;
+    FILE *trace;
+    unsigned long long frac;
+    Stream streams[STREAMS];
+#ifdef ST_AUDIO_SDL
+    SDL_AudioStream *device;
+#endif
+} au;
+
+/* ---- options ---------------------------------------------------------------------------- */
+
+int audio_parse_option(int argc, char **argv, int *i) {
+    const char *arg = argv[*i];
+
+    if (strcmp(arg, "--no-audio") == 0) {
+        au.no_audio = 1;
+        return 1;
+    }
+    if (strcmp(arg, "--dump-audio") == 0 && *i + 1 < argc) {
+        au.dump_path = argv[++*i];
+        return 1;
+    }
+    if (strcmp(arg, "--spu-trace") == 0 && *i + 1 < argc) {
+        au.trace_path = argv[++*i];
+        return 1;
+    }
+    return 0;
+}
+
+void audio_scan_args(int argc, char **argv) {
+    const char *env = getenv("ST_NO_AUDIO");
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--headless") == 0 || strcmp(argv[i], "--no-audio") == 0) {
+            au.no_audio = 1;
+        }
+    }
+    if (env != NULL && env[0] != '\0' && strcmp(env, "0") != 0) {
+        au.no_audio = 1;
+    }
+}
+
+void audio_no_device(void) {
+    au.no_audio = 1;
+}
+
+const char *audio_usage(void) {
+    return "  --no-audio        no audio device (also with --headless or ST_NO_AUDIO=1; tests)\n"
+           "  --dump-audio FILE write the sound to a WAV file (44,100 Hz stereo, in step with the frames)\n"
+           "  --spu-trace FILE  write the SPU event trace (key on/off and the voices' registers)\n";
+}
+
+/* ---- the WAV file ---------------------------------------------------------------------- */
+
+static void put32(unsigned char *p, unsigned int v) {
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+    p[2] = (unsigned char)(v >> 16);
+    p[3] = (unsigned char)(v >> 24);
+}
+
+static void wav_header(FILE *f, unsigned int frames) {
+    unsigned char h[44];
+    unsigned int bytes = frames * 4;
+
+    memcpy(h, "RIFF", 4);
+    put32(h + 4, 36 + bytes);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    put32(h + 16, 16);
+    h[20] = 1, h[21] = 0; /* PCM */
+    h[22] = 2, h[23] = 0; /* stereo */
+    put32(h + 24, SPU_RATE);
+    put32(h + 28, SPU_RATE * 4);
+    h[32] = 4, h[33] = 0;
+    h[34] = 16, h[35] = 0;
+    memcpy(h + 36, "data", 4);
+    put32(h + 40, bytes);
+    fseek(f, 0, SEEK_SET);
+    fwrite(h, 1, sizeof(h), f);
+    fseek(f, 0, SEEK_END);
+}
+
+/* ---- streams into the CD input ------------------------------------------------------------ */
+
+static void stream_frame(const Stream *s, unsigned int k, int *l, int *r) {
+    const audio_s16 *p;
+
+    if (k >= s->count) {
+        k = s->count - 1;
+    }
+    p = &s->ring[((s->head + k) % STREAM_CAPACITY) * 2];
+    *l = p[0];
+    *r = p[1];
+}
+
+/* Catmull-Rom between frames 0 and 1 of the queue (with -1 and 2 around them) */
+static int cubic(int y0, int y1, int y2, int y3, int t /* 0..65535 */) {
+    long long a = -y0 + 3LL * y1 - 3LL * y2 + y3;
+    long long b = 2LL * y0 - 5LL * y1 + 4LL * y2 - y3;
+    long long c = (long long)y2 - y0;
+    long long tt = t;
+    long long v = ((((a * tt >> 16) + b) * tt >> 16) + c) * tt >> 17;
+
+    v += y1;
+    return v < -32768 ? -32768 : v > 32767 ? 32767 : (int)v;
+}
+
+static void cd_source(audio_s16 *left, audio_s16 *right) {
+    int l = 0, r = 0;
+    int i;
+
+    for (i = 0; i < STREAMS; i++) {
+        Stream *s = &au.streams[i];
+        int l0, r0, l1, r1, l2, r2, l3, r3;
+        int t;
+
+        if (!s->active || s->count < 2) {
+            continue;
+        }
+        t = (int)((s->phase >> 16) & 0xffff);
+        stream_frame(s, 0, &l1, &r1);
+        stream_frame(s, 1, &l2, &r2);
+        stream_frame(s, 2, &l3, &r3);
+        l0 = l1, r0 = r1; /* the frame before the queue is gone: repeat the first */
+        l += cubic(l0, l1, l2, l3, t);
+        r += cubic(r0, r1, r2, r3, t);
+        s->phase += s->step;
+        while (s->phase >= (1ull << 32) && s->count > 1) {
+            s->phase -= 1ull << 32;
+            s->head = (s->head + 1) % STREAM_CAPACITY;
+            s->count--;
+        }
+    }
+    *left = (audio_s16)(l < -32768 ? -32768 : l > 32767 ? 32767 : l);
+    *right = (audio_s16)(r < -32768 ? -32768 : r > 32767 ? 32767 : r);
+}
+
+int audio_stream_open(int rate, int channels) {
+    int i;
+
+    if (rate <= 0 || (channels != 1 && channels != 2)) {
+        return -1;
+    }
+    for (i = 0; i < STREAMS; i++) {
+        Stream *s = &au.streams[i];
+
+        if (!s->active) {
+            if (s->ring == NULL) {
+                s->ring = malloc(sizeof(audio_s16) * 2 * STREAM_CAPACITY);
+                if (s->ring == NULL) {
+                    return -1;
+                }
+            }
+            s->active = 1;
+            s->rate = rate;
+            s->channels = channels;
+            s->head = s->count = 0;
+            s->phase = 0;
+            s->step = ((unsigned long long)rate << 32) / SPU_RATE;
+            s->warned = 0;
+            spu_set_cd_source(cd_source);
+            return i;
+        }
+    }
+    return -1;
+}
+
+void audio_stream_push(int handle, const audio_s16 *pcm, int frames) {
+    Stream *s;
+    int f;
+
+    if (handle < 0 || handle >= STREAMS || !au.streams[handle].active || pcm == NULL) {
+        return;
+    }
+    s = &au.streams[handle];
+    for (f = 0; f < frames; f++) {
+        audio_s16 *p;
+
+        if (s->count == STREAM_CAPACITY) {
+            if (!s->warned) {
+                port_log("[audio] stream %d is full: %d frames dropped\n", handle, frames - f);
+                s->warned = 1;
+            }
+            return;
+        }
+        p = &s->ring[((s->head + s->count) % STREAM_CAPACITY) * 2];
+        if (s->channels == 2) {
+            p[0] = pcm[f * 2];
+            p[1] = pcm[f * 2 + 1];
+        } else {
+            p[0] = p[1] = pcm[f];
+        }
+        s->count++;
+    }
+}
+
+int audio_stream_queued(int handle) {
+    if (handle < 0 || handle >= STREAMS || !au.streams[handle].active) {
+        return 0;
+    }
+    return (int)au.streams[handle].count;
+}
+
+void audio_stream_close(int handle) {
+    if (handle >= 0 && handle < STREAMS) {
+        au.streams[handle].active = 0;
+        au.streams[handle].count = 0;
+    }
+}
+
+/* ---- output --------------------------------------------------------------------------------- */
+
+int audio_init(int sample_rate) {
+    int ok = 0;
+
+    if (au.initialised) {
+        return 0;
+    }
+    au.initialised = 1;
+    atexit(audio_shutdown);
+    if (au.dump_path != NULL) {
+        au.dump = fopen(au.dump_path, "wb");
+        if (au.dump == NULL) {
+            port_log("[audio] cannot write %s\n", au.dump_path);
+        } else {
+            wav_header(au.dump, 0);
+        }
+    }
+    if (au.trace_path != NULL) {
+        au.trace = fopen(au.trace_path, "w");
+        if (au.trace == NULL) {
+            port_log("[audio] cannot write %s\n", au.trace_path);
+        }
+    }
+    if (au.no_audio) {
+        return 0;
+    }
+#ifdef ST_AUDIO_SDL
+    {
+        SDL_AudioSpec src = { SDL_AUDIO_S16, 2, SPU_RATE };
+
+        (void)sample_rate; /* SDL converts from the SPU's rate to the device's own */
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            port_log("[audio] SDL audio: %s\n", SDL_GetError());
+            return -1;
+        }
+        au.device = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &src, NULL, NULL);
+        if (au.device == NULL || !SDL_ResumeAudioStreamDevice(au.device)) {
+            port_log("[audio] no audio device: %s\n", SDL_GetError());
+            if (au.device != NULL) {
+                SDL_DestroyAudioStream(au.device);
+                au.device = NULL;
+            }
+            ok = -1;
+        }
+    }
+#else
+    (void)sample_rate;
+    port_log("[audio] built without SDL3: no audio device (--dump-audio still works)\n");
+    ok = -1;
+#endif
+    return ok;
+}
+
+void audio_vblank(void) {
+    audio_s16 buf[2 * 800];
+    unsigned int n;
+
+    au.frac += VBLANK_NUM;
+    n = (unsigned int)(au.frac / VBLANK_DEN);
+    au.frac %= VBLANK_DEN;
+    spu_render(buf, (int)n);
+    if (au.dump != NULL) {
+        fwrite(buf, 4, n, au.dump);
+        au.dump_frames += n;
+    }
+#ifdef ST_AUDIO_SDL
+    if (au.device != NULL) {
+        int queued = SDL_GetAudioStreamQueued(au.device);
+
+        if (queued >= 0 && queued < SPU_RATE * 4 * DEVICE_MAX_QUEUED_MS / 1000) {
+            SDL_PutAudioStreamData(au.device, buf, (int)n * 4);
+        }
+    }
+#endif
+}
+
+int audio_trace_enabled(void) {
+    return au.trace != NULL;
+}
+
+void audio_trace(const char *format, ...) {
+    va_list args;
+
+    if (au.trace == NULL) {
+        return;
+    }
+    va_start(args, format);
+    vfprintf(au.trace, format, args);
+    va_end(args);
+}
+
+void audio_shutdown(void) {
+    if (au.dump != NULL) {
+        wav_header(au.dump, au.dump_frames);
+        fclose(au.dump);
+        au.dump = NULL;
+    }
+    if (au.trace != NULL) {
+        fclose(au.trace);
+        au.trace = NULL;
+    }
+#ifdef ST_AUDIO_SDL
+    if (au.device != NULL) {
+        SDL_DestroyAudioStream(au.device);
+        au.device = NULL;
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    }
+#endif
+}

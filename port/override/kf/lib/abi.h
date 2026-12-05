@@ -49,12 +49,11 @@ extern const unsigned char port_null_page[64];
 void port_busy_wait(void);
 #define KF_BUSY_WAIT() port_busy_wait()
 
-/* a variable retail reaches by its PS1 address (END.EXE's staff_roll_word): by name. Until the
- * pinned decomp spells it through this macro, game/st_retail_page.c maps the address instead. */
+/* a variable retail reaches by its PS1 address (END.EXE's staff_roll_word, 0x8002fd7c): by name */
 #define KF_FIXED_ADDRESS(type, address, name) (&(name))
 
-/* a row retail reads past a table's end (END.EXE's staff_page_frames[7]: LIBCD's register pointers on
- * the PS1): the port defines it. Until the pinned decomp spells it, CMakeLists.txt patches it in. */
+/* a row retail reads past a table's end (END.EXE's staff_page_frames[7]: on the PS1 the next 8 bytes
+ * of .data, LIBCD's register pointers): the port defines it, so the staff roll ends as on the PS1 */
 #define KF_PAST_END_ROW(a, b) , { a, b }
 
 #endif

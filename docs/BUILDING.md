@@ -11,6 +11,15 @@ disc is built in.
   `llvm-objcopy`; Linux: clang or gcc with `nm`/`objcopy` or their LLVM
   versions).
 - git, for the submodule.
+- SDL3 (the window, OpenGL, input, sound). An installed SDL3 is used when CMake finds
+  it; otherwise the build fetches the pinned release (3.2.30, checked by
+  SHA-256): on Windows SDL's MinGW development package, whose `SDL3.dll` is
+  copied beside the program; on Linux SDL's source, built static with the
+  program (install the X11/Wayland/EGL development packages first for a
+  window, and PipeWire/PulseAudio/ALSA's for sound; without them SDL has
+  only its offscreen driver, enough for `--headless`). `-DST_SDL3_ARCHIVE=<file>` uses a local copy of the archive;
+  `-DST_SDL3=OFF` builds without SDL3, headless only.
+- OpenGL 3.3 or OpenGL ES 3.0 for the window.
 
 ## Steps
 
@@ -32,8 +41,15 @@ rerun `tools/state-compare/gen_watch.py` (`tools/state-compare/README.md`).
 ## Running
 
 ```sh
-out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max-vblanks 20000
+out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue"
+out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --headless --frames 300 --dump-frames shots --dump-every 30
 ```
+
+The first opens a window and plays at the PS1's speed; the second runs
+headless (no window, as fast as it goes) and writes every 30th frame shown as
+a PNG. M1 draws through a temporary reference renderer: the PS1 GPU's work in
+software at its own resolution, scaled 4:3 to the window
+([RENDERER_ORACLE.md](RENDERER_ORACLE.md)).
 
 | Option | Meaning |
 | --- | --- |
@@ -41,7 +57,27 @@ out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max
 | `--frames N` | exit 0 after N main-loop frames (the area's frame hook) |
 | `--max-vblanks N` | exit 2 if N simulated vertical blanks pass first |
 | `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
+| `--no-audio` | no audio device (also implied by `--headless` and `ST_NO_AUDIO=1`); tests use it |
+| `--dump-audio FILE` | write the sound as a 44,100 Hz stereo WAV, in step with the game's vblanks (docs/AUDIO.md) |
+| `--spu-trace FILE` | write the SPU event trace (docs/AUDIO.md) |
 | `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS, the comparison's reference BIOS, starts at 0) |
+| `--headless` | no window and no real-time pacing; a hidden offscreen GL context when there is one (tests, dumps; the comparison options imply it) |
+| `--dump-frames DIR` | write each frame the game shows (each `PutDispEnv`) as `DIR/frame_NNNNNN.png`, the display area at 1x |
+| `--dump-every N` | only every Nth frame shown (default 1) |
+
+Controls (pad 1; a gamepad in SDL's standard layout works as the PS1 pad, left
+stick as the d-pad):
+
+| PS1 | Keyboard | Gamepad |
+| --- | --- | --- |
+| d-pad | arrows, W A S D | d-pad, left stick |
+| CROSS / CIRCLE / SQUARE / TRIANGLE | K or Space / L / J / I | south / east / west / north |
+| L1 / R1 | Q / E | shoulders |
+| L2 / R2 | Z / C | triggers |
+| START / SELECT | Enter / Backspace | start / back |
+
+F11 or Alt+Enter toggles full screen; holding Tab runs as fast as it goes.
+Closing the window ends the run.
 
 The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) is test-only. It
 is compiled only with `-DST_STATE_COMPARE=ON`, which the `windows-clang-compare` and
@@ -58,9 +94,10 @@ input replay, the state capture and the timing replay. A normal build has none o
 | `--state-full A:B` | also write every watched value of frames A..B to `FILE.full` |
 | `--timing FILE` | replay the PS1's timing from a PCSX-Redux trace (`timing.txt`) |
 | `--timing-log` | log each replayed timing event (twice: also each main-loop stage) |
+| `--vram-out DIR`, `--vram-every N` | write the whole VRAM every Nth captured frame (default 10), for `tools/frame-compare` |
 
-M0 is headless and silent: no window and no audio. At exit the program
-prints the SDK stubs the run called, with counts. A crash prints the
+There is no audio yet. At exit the program prints the SDK stubs the run
+called, with counts (and with `-v` the reference renderer's primitive census). A crash prints the
 exception, the program offset and a backtrace; `tools/symbolize.sh <program>
 <offset>...` names the offsets.
 
@@ -75,7 +112,8 @@ ctest --test-dir out/windows-clang --output-on-failure
   markers, so resetting an overlay covers all of its data.
 - `st_duplicates`: ST.EXE's objects define no global twice except the two
   retail merged as COMMON symbols.
-- `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames.
+- `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames
+  with `--headless`.
   On Linux under WSL give it a copy of the disc on the Linux filesystem.
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).

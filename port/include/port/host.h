@@ -47,6 +47,17 @@ typedef struct {
     const char *input_fe_list;
     const char *fe_state_out;
     const char *movie_dump;
+    /* the platform layer (port/platform): no visible window, no pacing (tests, dumps) */
+    int headless;
+    /* the M1 reference renderer (port/gpu, TEMPORARY): a PNG of the display area per frame
+     * shown, every dump_every'th (default 1), into this directory */
+    const char *dump_frames;
+    int dump_every;
+    /* tools/frame-compare (comparison build): the whole VRAM at every vram_every'th captured
+     * frame, into this directory */
+    const char *vram_out;
+    int vram_every;
+    int vram_at_vblank; /* at the vblank after the frame's capture */
 } PortOptions;
 
 extern PortOptions port_options;

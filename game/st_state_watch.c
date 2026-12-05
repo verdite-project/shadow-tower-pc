@@ -36,7 +36,7 @@ typedef struct {
     int n;
 } WatchGroup;
 
-enum { KIND_RAW, KIND_REL, KIND_TICK, KIND_RAND, KIND_PLAY_TIME, KIND_SOUND_TICK, KIND_SOUND_VOICE };
+enum { KIND_RAW, KIND_REL, KIND_TICK, KIND_RAND, KIND_PLAY_TIME, KIND_SOUND_TICK };
 
 #include "st_state_watch.inc"
 
@@ -130,12 +130,6 @@ void port_state_capture(void) {
                     default:
                         x = read_leaf(ent + leaf->off + (u32)r * leaf->size, leaf->size);
                         break;
-                    }
-                    if (kind == KIND_SOUND_VOICE) {
-                        if (ent[5] == OBJECT_KIND_SOUND_RECT || ent[5] == OBJECT_KIND_SOUND_SOURCE) {
-                            x = 0;
-                        }
-                        kind = KIND_RAW;
                     }
                     if (kind == KIND_SOUND_TICK && ent[5] == OBJECT_KIND_NONE) {
                         x = 0;

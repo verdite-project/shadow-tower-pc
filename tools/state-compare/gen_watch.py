@@ -41,7 +41,7 @@ SCALARS = {
 SIGNED = {"s8", "char", "signed char", "int8_t", "s16", "short", "int16_t", "s32", "int", "long",
           "int32_t", "stgte_long"}
 
-KIND_CODES = {"raw": 0, "rel": 1, "tick": 2, "sound_tick": 5, "sound_voice": 6}
+KIND_CODES = {"raw": 0, "rel": 1, "tick": 2, "sound_tick": 5}
 SPECIALS = {"rand_seed": 3, "play_time": 4}
 
 
@@ -434,7 +434,7 @@ def main():
     for name, base, count, stride, first, n in lua_groups:
         lua.append(f"    {{ name = '{name}', base = 0x{base:08x}, count = {count}, stride = {stride}, first = {first}, n = {n} }},")
     lua.append("  },")
-    lua.append("  -- offset, size, kind, run length (kind 0 raw, 1 rel, 2 tick, 3 rand seed, 4 play time, 5 sound tick, 6 sound voice)")
+    lua.append("  -- offset, size, kind, run length (kind 0 raw, 1 rel, 2 tick, 3 rand seed, 4 play time, 5 sound tick)")
     lua.append("  leaves = {")
     for o, s, k, n in lua_leaves:
         lua.append(f"    {{ {o}, {s}, {k}, {n} }},")
