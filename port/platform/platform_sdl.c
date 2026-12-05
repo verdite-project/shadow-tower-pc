@@ -12,13 +12,16 @@
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
 
+#include <port/controls.h>
 #include <port/host.h>
+#include <port/menu.h>
 #include <port/platform.h>
 
 #include "../gpu/gpu.h"
 #include "keys.h"
 #include "present_gl.h"
 #include "../render/render.h"
+#include "audio.h"
 
 /* The PS1's NTSC vblank: 263 lines of 3,413 clocks at 53.693175 MHz, 59.826 Hz. It is the simulated
  * vblank the SPU renders 737.24 samples for (port/audio/audio.h, AUDIO_VBLANK_NUM/DEN), so paced at
@@ -41,6 +44,7 @@ static unsigned int last_shown = ~0u;
 static Uint64 pace_start;
 static unsigned int pace_vblanks;
 static int fast_forward;
+static int applied_w, applied_h; /* the window size setting last applied (a resize by hand is kept until it changes) */
 static Uint64 picture_ns;          /* the time of the picture being shown: real, or simulated headless */
 static unsigned int render_shown = ~0u; /* the frames-shown count the native renderer last saw */
 /* M2h, the display loop (docs/M2_HIGHFPS.md): how long a picture takes from its start until the next could start
@@ -72,24 +76,7 @@ enum {
     PAD_SQUARE = 1 << 15,
 };
 
-/* the keyboard (docs/BUILDING.md lists it) */
-static const struct {
-    SDL_Scancode key;
-    unsigned int button;
-} key_map[] = {
-    { SDL_SCANCODE_UP, PAD_UP }, { SDL_SCANCODE_W, PAD_UP },
-    { SDL_SCANCODE_DOWN, PAD_DOWN }, { SDL_SCANCODE_S, PAD_DOWN },
-    { SDL_SCANCODE_LEFT, PAD_LEFT }, { SDL_SCANCODE_A, PAD_LEFT },
-    { SDL_SCANCODE_RIGHT, PAD_RIGHT }, { SDL_SCANCODE_D, PAD_RIGHT },
-    { SDL_SCANCODE_K, PAD_CROSS }, { SDL_SCANCODE_SPACE, PAD_CROSS },
-    { SDL_SCANCODE_L, PAD_CIRCLE },
-    { SDL_SCANCODE_J, PAD_SQUARE },
-    { SDL_SCANCODE_I, PAD_TRIANGLE },
-    { SDL_SCANCODE_Q, PAD_L1 }, { SDL_SCANCODE_E, PAD_R1 },
-    { SDL_SCANCODE_Z, PAD_L2 }, { SDL_SCANCODE_C, PAD_R2 },
-    { SDL_SCANCODE_RETURN, PAD_START },
-    { SDL_SCANCODE_BACKSPACE, PAD_SELECT },
-};
+/* the keyboard and the mouse: port/platform/controls.c (docs/CONTROLS.md) */
 
 static const struct {
     SDL_GamepadButton button;
@@ -131,6 +118,8 @@ static int create_gl(int hidden) {
             /* the native renderer on the same context (port/render; it is drawn with --renderer native
              * and beside the oracle with --render-compare) */
             (void)render_init(tries[i].es);
+            /* the F1 menu (port/ui/menu.cpp) on the same context; headless only for --ui-open / --ui-shot */
+            (void)menu_init(window, gl, tries[i].es, hidden);
             return 0;
         }
         if (gl != NULL) {
@@ -180,6 +169,9 @@ int platform_init(int flags) {
         return -1;
     }
     gl_ready = 1;
+    applied_w = render_settings.window_w;
+    applied_h = render_settings.window_h;
+    port_controls_set_window(window); /* (the mouse is held in it while playing) */
     /* M2h: vsync (the default: one picture per display refresh) or not (the frame cap, or as many as it draws) */
     SDL_GL_SetSwapInterval(render_settings.vsync ? 1 : 0);
     pace_start = SDL_GetTicksNS();
@@ -232,10 +224,24 @@ static void state_key(SDL_Scancode key, int shift) {
 void platform_pump(void) {
     SDL_Event e;
 
-    if (!sdl_up || headless) {
+    if (!sdl_up || (headless && !port_controls_synthetic())) {
         return;
     }
+    port_controls_vblank(); /* (--kbm-events: the synthetic events due now, into SDL's queue) */
+    port_controls_set_blocked(menu_holds_input()); /* (the F1 menu has the input: the mouse goes free) */
     while (SDL_PollEvent(&e)) {
+        if (port_controls_listening() && port_controls_event(&e)) {
+            continue; /* (the Controls tab is rebinding: the press is the controls', not the menu's) */
+        }
+        if (menu_event(&e)) {
+            continue; /* the F1 menu's (port/ui/menu.cpp): F1, L3 + R3, and every input while it is open */
+        }
+        if (port_controls_event(&e)) {
+            continue; /* (the controls' own: a rebinding press, the click that takes the mouse back) */
+        }
+        if (headless) {
+            continue;
+        }
         switch (e.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -243,7 +249,8 @@ void platform_pump(void) {
         case SDL_EVENT_KEY_DOWN:
             if (!e.key.repeat && (e.key.scancode == SDL_SCANCODE_F11 ||
                                      (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
-                SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+                render_settings.fullscreen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+                SDL_SetWindowFullscreen(window, render_settings.fullscreen);
             }
             if (!e.key.repeat) {
                 state_key(e.key.scancode, (e.key.mod & SDL_KMOD_SHIFT) != 0);
@@ -259,25 +266,21 @@ void platform_pump(void) {
             break;
         }
     }
-    fast_forward = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB];
+    fast_forward = SDL_GetKeyboardState(NULL)[SDL_SCANCODE_TAB] && !menu_holds_input();
 }
 
 unsigned int platform_pad_buttons(int port) {
     unsigned int held = 0;
     size_t i;
 
-    if (!sdl_up || headless || port < 0 || port > 1) {
+    if (!sdl_up || port < 0 || port > 1) {
         return 0;
     }
     if (port == 0) {
-        const bool *keys = SDL_GetKeyboardState(NULL);
-        SDL_Keymod mod = SDL_GetModState();
-
-        for (i = 0; i < sizeof key_map / sizeof key_map[0]; i++) {
-            if (keys[key_map[i].key] && !(key_map[i].key == SDL_SCANCODE_RETURN && (mod & SDL_KMOD_ALT))) {
-                held |= key_map[i].button;
-            }
-        }
+        held |= port_controls_pad_buttons(); /* the keyboard and the mouse (nothing headless without --kbm-events) */
+    }
+    if (headless) {
+        return held;
     }
     if (gamepads[port] != NULL) {
         SDL_Gamepad *g = gamepads[port];
@@ -299,7 +302,7 @@ unsigned int platform_pad_buttons(int port) {
         held |= lx < -dead ? PAD_LEFT : lx > dead ? PAD_RIGHT : 0;
         held |= ly < -dead ? PAD_UP : ly > dead ? PAD_DOWN : 0;
     }
-    return held;
+    return menu_pad_filter(held); /* nothing while the F1 menu is open */
 }
 
 int platform_pad_connected(int port) {
@@ -324,17 +327,22 @@ void platform_present(void) {
             SDL_GetWindowSizeInPixels(window, &w, &h);
         }
         render_present(fbo, w, h, picture_ns);
+        menu_draw(fbo, w, h); /* the F1 menu over the picture, at the window's resolution */
         if (!headless) {
             SDL_GL_SwapWindow(window);
         }
         return;
     }
     if (headless) {
+        unsigned int fbo = present_gl_target(&w, &h);
+
         present_gl_draw(0, 0);
+        menu_draw(fbo, w, h);
         return;
     }
     SDL_GetWindowSizeInPixels(window, &w, &h);
     present_gl_draw(w, h);
+    menu_draw(0, w, h);
     SDL_GL_SwapWindow(window);
 }
 
@@ -403,6 +411,7 @@ static void display_loop(unsigned int shown) {
             start = now;
         }
         picture_ns = start;
+        port_controls_sample_mouse(); /* (the mouse's movement so far: the camera's lead) */
         platform_present();
         /* wait for the GPU (and with vsync the swap's refresh): the next picture's time is then the display's */
         render_finish();
@@ -420,6 +429,58 @@ static void display_loop(unsigned int shown) {
     }
 }
 
+/* The F1 menu holds the game still (menu_paused): pictures, with the menu, until it closes or a request in it
+ * (a save state, a quick save, a teleport) needs the game. The game's vblank is not counted meanwhile, so its
+ * ticks and its state never see the pause; the pacing starts again afterwards, and the sound device waits. */
+static void menu_pause_loop(void) {
+    audio_device_pause(1);
+    while (menu_paused()) {
+        Uint64 start = SDL_GetTicksNS();
+
+        platform_pump();
+        picture_ns = start;
+        platform_present();
+        render_finish();
+        if (!render_settings.vsync || render_settings.mode != RENDER_NATIVE) {
+            /* (no vsync to wait on: about 120 pictures a second, or the frame cap's) */
+            Uint64 period = render_settings.frame_cap > 0 ? 1000000000ull / (Uint64)render_settings.frame_cap
+                                                          : 8333333ull;
+            Uint64 spent = SDL_GetTicksNS() - start;
+
+            if (spent < period) {
+                SDL_DelayPrecise(period - spent);
+            }
+        }
+    }
+    audio_device_pause(0);
+    pace_start = SDL_GetTicksNS();
+    pace_vblanks = 0;
+    last_picture_start = 0;
+}
+
+/* The settings changed (port/ui/menu.cpp): the window, vsync and the title follow at once; the renderer's own
+ * settings are read at each picture */
+void platform_apply_settings(void) {
+    if (!sdl_up || headless || window == NULL) {
+        return;
+    }
+    SDL_GL_SetSwapInterval(render_settings.vsync ? 1 : 0);
+    SDL_SetWindowTitle(window, render_settings.mode == RENDER_NATIVE ? "Shadow Tower (native renderer)"
+                                                                     : "Shadow Tower (M1 reference renderer)");
+    if (render_settings.fullscreen != ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0)) {
+        SDL_SetWindowFullscreen(window, render_settings.fullscreen);
+    }
+    if (render_settings.window_w != applied_w || render_settings.window_h != applied_h) {
+        applied_w = render_settings.window_w;
+        applied_h = render_settings.window_h;
+        if (render_settings.fullscreen) {
+            SDL_SetWindowFullscreen(window, false); /* (a size chosen: shown as a window) */
+            render_settings.fullscreen = 0;
+        }
+        SDL_SetWindowSize(window, applied_w, applied_h);
+    }
+}
+
 void platform_vblank(void) {
     unsigned int shown;
 
@@ -427,6 +488,10 @@ void platform_vblank(void) {
         return;
     }
     platform_pump();
+    menu_vblank(); /* the F1 menu's --ui-open / --ui-shot / --ui-set due */
+    if (menu_paused()) {
+        menu_pause_loop();
+    }
     shown = gpu_frames_shown();
     if (headless && !render_settings.realtime) {
         /* the native renderer's clock: each frame record is stamped with the time of the vblank that closed it
@@ -490,6 +555,7 @@ void platform_shutdown(void) {
             (double)(loop_stats.pictures - 1) * 1e9 / (double)(loop_stats.last_ns - loop_stats.first_ns),
             loop_stats.dropped, loop_stats.late_vblanks);
     }
+    menu_shutdown();
     render_shutdown();
     if (!sdl_up) {
         return;

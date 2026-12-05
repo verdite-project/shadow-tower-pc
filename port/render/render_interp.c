@@ -232,6 +232,37 @@ void render_camera_lerp(const RCamera *a, const RCamera *b, double s, RCamera *o
     *out = c;
 }
 
+/* signs (measured: docs/CONTROLS.md, the kbm_lead test): a view_rot.vy that grows turns the view left, a vx that
+ * grows looks down */
+#define TURN_YAW_SIGN (1.0)
+#define TURN_PITCH_SIGN (1.0)
+
+void render_camera_turn(RCamera *c, double yaw, double pitch) {
+    double a = TURN_YAW_SIGN * yaw * (2.0 * 3.14159265358979323846 / 4096.0);
+    double b = TURN_PITCH_SIGN * pitch * (2.0 * 3.14159265358979323846 / 4096.0);
+    double ry[3][3] = { { cos(a), 0.0, sin(a) }, { 0.0, 1.0, 0.0 }, { -sin(a), 0.0, cos(a) } };
+    double rx[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, cos(b), -sin(b) }, { 0.0, sin(b), cos(b) } };
+    double r[3][3], turn[3][3];
+    int i, j, k;
+
+    if (!c->valid || (yaw == 0.0 && pitch == 0.0)) {
+        return;
+    }
+    mat_mul(c->r, ry, r);   /* about the world's vertical: on the world side */
+    mat_mul(rx, r, r);      /* about the camera's horizontal: on the camera side */
+    for (k = 0; k < 4; k++) {
+        mat_tmul(c->r, c->q[k], turn); /* the block's quarter turn (whole numbers) */
+        for (i = 0; i < 3; i++) {
+            for (j = 0; j < 3; j++) {
+                turn[i][j] = floor(turn[i][j] + 0.5);
+            }
+        }
+        mat_mul(r, turn, c->q[k]);
+    }
+    memcpy(c->r, r, sizeof r);
+    c->exact = 0;
+}
+
 void render_interp_setup(RInterp *ip, const RFrame *cur, const RFrame *prev, float t, float tcam) {
     double d2 = 0.0;
     int i;

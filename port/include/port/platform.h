@@ -34,6 +34,10 @@ unsigned int platform_pad_buttons(int port);
 /* whether a controller is present at `port` (port 0 always is: the keyboard) */
 int platform_pad_connected(int port);
 
+/* the settings changed (the F1 menu, port/ui/menu.cpp): the window's size and fullscreen, vsync and the title
+ * follow render_settings at once */
+void platform_apply_settings(void);
+
 /* one simulated vertical blank (port/sdk/etc.c): events, a frame shown when the game showed a
  * new one, and with a window the wait for real time (59.826 Hz, the PS1's NTSC vblank) */
 void platform_vblank(void);

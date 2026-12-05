@@ -143,6 +143,8 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
 | `filter_picture` | `--render-filter-picture` | nearest, bilinear, sharp | bilinear |
 | `draw_distance` | `--draw-distance` | 1 .. 16 | 1 (retail's fog and range) |
 | `debug` | `--render-debug` | none, vram | none |
+| `volume` | (the F1 menu) | 0..100 | 100 |
+| `menu_pause`, `show_fps`, `ui_scale` | (the F1 menu) | 0/1, 0/1, 50..300 | 1, 0, 100 |
 
 - **The file:** `settings.ini` in the port's data folder (the save states' folder): Windows
   `%APPDATA%\shadowtower\settings.ini`, Linux `$XDG_DATA_HOME/shadowtower/settings.ini` (else
@@ -155,6 +157,9 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
   with a window too.
 - **The command line wins** over the file (it is applied after it).
 - At start the native renderer logs what it runs with: `[render] native: modern; msaa 4, supersample
+  1, aspect auto, scale 0, filter bilinear / 2d nearest / picture bilinear, draw distance 1`.
+- The in-game settings menu is the F1 menu ([F1_MENU.md](F1_MENU.md)): every key below live, written into
+  this file at once; it adds `volume`, `menu_pause`, `show_fps` and `ui_scale`.
   1, aspect auto, scale 0, filter bilinear / 2d nearest / picture bilinear, draw distance 1` (since the texture-sharpness change:
   `filter bicubic / 2d nearest / picture bilinear, sharpness 100, texture aa 4, draw distance 1`).
 - The in-game settings menu is out of M2's scope (QoL, later); it would call `set_option` and write
@@ -254,7 +259,7 @@ real iGPU (Linux) is still the check the plan asks for (not possible here).
 - FXAA/SMAA: MSAA covers the 3D's edges; the 2D is pixel art drawn at the output's resolution.
 - A blurred extension of the 4:3 pictures instead of black bars; a widescreen backdrop for the menus
   (the menus would need their full-screen tints stretched; the plan's alternative).
-- The in-game settings menu (QoL).
+- The in-game settings menu (QoL): done, the F1 menu ([F1_MENU.md](F1_MENU.md)).
 
 ## 11. For M2h (high frame rate)
 

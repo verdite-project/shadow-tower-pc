@@ -69,7 +69,10 @@ static struct {
 #ifdef ST_AUDIO_SDL
     SDL_AudioStream *device;
     AudioRate rate;
+    int paused;           /* audio_device_pause: the device stopped (the F1 menu holds the game) */
 #endif
+    float gain;           /* audio_set_volume, 0..1 (set before the device opens, applied when it does) */
+    int gain_set;
 } au;
 
 /* ---- options ---------------------------------------------------------------------------- */
@@ -336,6 +339,9 @@ int audio_init(int sample_rate) {
         }
         audio_rate_init(&au.rate, SPU_RATE);
         au.device = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &src, NULL, NULL);
+        if (au.device != NULL && au.gain_set) {
+            SDL_SetAudioStreamGain(au.device, au.gain);
+        }
         if (au.device == NULL || !SDL_ResumeAudioStreamDevice(au.device)) {
             port_log("[audio] no audio device: %s\n", SDL_GetError());
             if (au.device != NULL) {
@@ -422,6 +428,32 @@ void audio_device_vblank(void) {
             }
         }
     }
+#endif
+}
+
+void audio_set_volume(int percent) {
+    au.gain = (float)(percent < 0 ? 0 : percent > 100 ? 100 : percent) / 100.0f;
+    au.gain_set = 1;
+#ifdef ST_AUDIO_SDL
+    if (au.device != NULL) {
+        SDL_SetAudioStreamGain(au.device, au.gain);
+    }
+#endif
+}
+
+void audio_device_pause(int paused) {
+#ifdef ST_AUDIO_SDL
+    if (au.device == NULL || paused == au.paused) {
+        return;
+    }
+    au.paused = paused;
+    if (paused) {
+        SDL_PauseAudioStreamDevice(au.device);
+    } else {
+        SDL_ResumeAudioStreamDevice(au.device);
+    }
+#else
+    (void)paused;
 #endif
 }
 

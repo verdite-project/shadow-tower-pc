@@ -3,6 +3,7 @@
  * (tools/state-compare/README.md). The script's lines are
  *
  *     <frame> press <BUTTON> <frames>
+ *     <frame> look <yaw> <pitch>      (the port's own: mouse look, port/include/port/controls.h)
  *
  * where <frame> counts PCSX-Redux vertical blanks from the emulator's start
  * and the button is held for <frames> of them (other commands are ignored).
@@ -60,6 +61,17 @@ static Poke *pokes;
 static int poke_count;
 static int st_synced; /* the sync point taken is an ST.EXE session's (not a front-end run's) */
 
+/* mouse look: `<frame> look <yaw> <pitch>` (port/include/port/controls.h), given at the first look hook at or
+ * after the frame */
+typedef struct {
+    long frame;
+    int yaw, pitch;
+} Look;
+
+static Look *looks;
+static int look_count;
+static long looks_given_to = -1; /* the script frame up to which the looks were given (in a save state) */
+
 static const char *const button_names[16] = {
     "SELECT", "L3", "R3", "START", "UP", "RIGHT", "DOWN", "LEFT",
     "L2", "R2", "L1", "R1", "TRIANGLE", "CIRCLE", "CROSS", "SQUARE",
@@ -79,6 +91,21 @@ int port_input_load(const char *path) {
         int fields = sscanf(line, " %ld %31s %31s %ld", &frame, cmd, button, &frames);
         int bit;
 
+        if (fields >= 3 && strcmp(cmd, "look") == 0) {
+            int yaw, pitch;
+
+            if (sscanf(line, " %ld %31s %d %d", &frame, cmd, &yaw, &pitch) != 4) {
+                port_log("[input] %s: a look line wants <frame> look <yaw> <pitch>: %s", path, line);
+                fclose(f);
+                return -1;
+            }
+            looks = realloc(looks, sizeof *looks * (size_t)(look_count + 1));
+            looks[look_count].frame = frame;
+            looks[look_count].yaw = yaw;
+            looks[look_count].pitch = pitch;
+            look_count++;
+            continue;
+        }
         if (fields < 3 || strcmp(cmd, "press") != 0) {
             continue;
         }
@@ -119,6 +146,9 @@ int port_input_load(const char *path) {
     }
     port_log("[input] %d presses from %s, sync at script frame %d (delay %d)\n", press_count, path,
         port_options.input_sync, port_options.input_delay);
+    if (look_count > 0) {
+        port_log("[input] %d mouse looks\n", look_count);
+    }
     return 0;
 }
 
@@ -275,7 +305,7 @@ void port_input_vblank(unsigned int vblank) {
 void port_input_state(PortStateIo *io) {
     /* a state saved in a run without a replay ends this run's replay when it loads: its presses
      * belong to the run they were timed for (CMakeLists.txt, state_from_menu) */
-    int replaying = press_count > 0 || poke_count > 0;
+    int replaying = press_count > 0 || poke_count > 0 || look_count > 0;
 
     PORT_STATE(io, synced);
     PORT_STATE(io, sync_vblank);
@@ -284,8 +314,28 @@ void port_input_state(PortStateIo *io) {
     PORT_STATE(io, session_synced);
     PORT_STATE(io, st_synced);
     PORT_STATE(io, replaying);
-    if (io->loading && !replaying && (press_count > 0 || poke_count > 0)) {
+    PORT_STATE(io, looks_given_to);
+    if (io->loading && !replaying && (press_count > 0 || poke_count > 0 || look_count > 0)) {
         port_log("[input] the state loaded was saved without a replay: the replay ends\n");
-        press_count = poke_count = 0;
+        press_count = poke_count = look_count = 0;
     }
+}
+
+int port_input_take_look(unsigned int vblank, int *yaw, int *pitch) {
+    long frame = port_input_script_frame(vblank);
+    int i, n = 0;
+
+    *yaw = *pitch = 0;
+    if (look_count == 0 || frame < 0) {
+        return 0;
+    }
+    for (i = 0; i < look_count; i++) {
+        if (looks[i].frame > looks_given_to && looks[i].frame <= frame) {
+            *yaw += looks[i].yaw;
+            *pitch += looks[i].pitch;
+            n++;
+        }
+    }
+    looks_given_to = frame;
+    return n;
 }

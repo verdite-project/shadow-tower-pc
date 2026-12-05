@@ -46,6 +46,7 @@
 #endif
 
 #include <port/asan.h>
+#include <port/controls.h>
 #include <port/host.h>
 #include <port/images.h>
 #include <port/platform.h>
@@ -156,6 +157,14 @@ static void slot_path(char *out, size_t size, int slot, int create) {
 
     port_data_folder(folder, sizeof(folder), "states", create);
     snprintf(out, size, "%s/slot%d.ststate", folder, slot);
+}
+
+int port_state_pending(void) {
+    return request != REQUEST_NONE;
+}
+
+void port_state_slot_file(int slot, char *out, int size) {
+    slot_path(out, (size_t)size, slot, 0);
 }
 
 static void describe(char *out, size_t size, int slot, const char *path) {
@@ -583,6 +592,7 @@ static int load(int slot, const char *file) {
     port_quick_forget();
     port_state_notify("State loaded: %s", name);
     render_records_reset(); /* the native renderer's records are not in a state: the next picture snaps */
+    port_controls_state_loaded(); /* (nothing held, no mouse movement waiting: docs/CONTROLS.md) */
     platform_present(); /* the state's picture at once */
     return 1;
 }

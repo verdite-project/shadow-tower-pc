@@ -56,6 +56,11 @@ typedef struct {
                              shown, as before) */
     int realtime;         /* headless (timing harness): paced at real time like a window, pictures capped by
                              frame_cap (no vsync offscreen), each finished on the GPU */
+    /* the F1 menu's own keys (port/ui/menu.cpp, docs/F1_MENU.md), kept in the same settings file */
+    int volume;           /* the sound's volume at the device, 0..100 (100, default); --dump-audio is not changed */
+    int menu_pause;       /* the game holds still while the F1 menu is open (1, default) */
+    int show_fps;         /* a pictures-a-second counter in the window's top right corner (0, default) */
+    int ui_scale;         /* the F1 menu's size in percent, over the display's scaling (100, default) */
     /* texture sharpness (docs/M2_TEXTURES.md); the PS1 look turns it off */
     int texture_aa;       /* the 3D's textures: at most N filtered samples over a pixel's footprint where it
                              covers more than a texel (distant and oblique faces; 1: off) */
@@ -70,6 +75,18 @@ int render_parse_option(int argc, char **argv, int *i);
 const char *render_usage(void);
 /* after the options: reads the settings file, checks combinations; 0: fine */
 int render_options_done(void);
+
+/* The F1 menu (port/ui/menu.cpp): a settings key set as the settings file sets it, and remembered as changed for
+ * render_settings_save; 0: taken, -1: not a key or not one of its values */
+int render_set_option(const char *key, const char *value);
+/* the key's current value as the settings file writes it; 0: a key */
+int render_get_option(const char *key, char *out, int size);
+/* writes the keys render_set_option changed into the settings file, keeping its other lines (comments, the keys
+ * not changed, the order); 0: written or nothing to write, -1: no settings file (headless without
+ * --render-settings, or none) or it cannot be written */
+int render_settings_save(void);
+/* the settings file's path, or NULL when there is none */
+const char *render_settings_file(void);
 
 /* ---- frame records --------------------------------------------------------------------------- */
 
@@ -134,7 +151,13 @@ typedef struct {
     int pair_built;
     r_u32 *pair_next;
     r_u16 *pair_rank;
+    /* the PC controls (port/include/port/controls.h): the mouse's turn the game had taken when this record's
+     * camera was captured (yaw and pitch units, 4096 a turn, counted from the start); the mouse lead reads them */
+    int mouse_yaw, mouse_pitch;
 } RFrame;
+
+/* (render.c sets it) called as a record closes: fills its mouse fields */
+extern void (*render_frame_close_hook)(RFrame *f);
 
 static inline const RChunk *render_chunk(const RFrame *f, r_u32 i) {
     return (const RChunk *)(const void *)(f->arena + f->offsets[i]);
@@ -234,6 +257,10 @@ void render_interp_setup(RInterp *ip, const RFrame *cur, const RFrame *prev, flo
 /* the camera between a (s = 0) and b (s = 1), extrapolated past b for s > 1: the eye and translation
  * lerped, the rotation slerped; the quarter turns are b's turned with it */
 void render_camera_lerp(const RCamera *a, const RCamera *b, double s, RCamera *out);
+/* the PC controls' mouse lead (docs/CONTROLS.md): the camera turned by `yaw` and `pitch` (the game's units, 4096 a
+ * turn, as view_rot.vy and .vx count them): the yaw about the world's vertical through the eye, the pitch about
+ * the camera's own horizontal */
+void render_camera_turn(RCamera *c, double yaw, double pitch);
 /* a pose between two (s 0..1): translation lerped, rotation slerped with its column scales lerped
  * (elementwise when the matrix is not a rotation times a scale) */
 void render_pose_lerp(const RPose *a, const RPose *b, double s, RPose *out);

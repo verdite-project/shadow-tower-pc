@@ -24,6 +24,7 @@
 #include <port/render_record.h>
 #include <port/render_world.h>
 #include <port/render_hooks.h>
+#include <port/controls.h>
 #include "st_render_mesh.h"
 
 /* the face records' layouts are the decomp's */
@@ -108,6 +109,8 @@ void port_hook_world_draw(const void *trans_arg) {
     r_u16 *pvs;
     RProjection proj;
     RFog fog;
+
+    port_controls_camera_captured(); /* (the mouse turn this camera holds: the mouse lead, docs/CONTROLS.md) */
     unsigned int reg;
 
     render_rec_3d_end(sp->prim);

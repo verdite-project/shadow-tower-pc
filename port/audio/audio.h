@@ -92,6 +92,11 @@ void audio_vblank(void);
 /* (host) sends what audio_vblank rendered to the device: port/platform/savestate.c runs it on the
  * host's stack at the end of each vblank */
 void audio_device_vblank(void);
+/* (host) the device's volume, 0..100 (the settings' volume key); the WAV file of --dump-audio keeps the full level */
+void audio_set_volume(int percent);
+/* (host) stops the device (1) while the F1 menu holds the game still, and starts it again (0): the queue is kept,
+ * so the sound goes on where it stopped */
+void audio_device_pause(int paused);
 /* the SPU event trace (--spu-trace): whether it is on, and one line of it (port/sdk/snd.c) */
 int audio_trace_enabled(void);
 /* the front-end programs' LIBSND calls stay out of the trace (game/st_programs.c): PCSX-Redux's

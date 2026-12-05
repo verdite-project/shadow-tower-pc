@@ -8,10 +8,12 @@
 #include <string.h>
 
 #include <port/asan.h>
+#include <port/controls.h>
 #include <port/disc.h>
 #include <port/host.h>
 #include <port/images.h>
 #include <port/memory.h>
+#include <port/menu.h>
 #include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
@@ -72,7 +74,9 @@ static void usage(void) {
     fputs(port_state_usage(), stderr);
     fputs(port_quick_usage(), stderr);
     fputs(port_keys_usage(), stderr);
+    fputs(port_controls_usage(), stderr);
     fputs(render_usage(), stderr);
+    fputs(menu_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -201,12 +205,16 @@ int main(int argc, char **argv) {
             /* port/render: --renderer, --render-compare, --draw-only, ... */
         } else if (port_keys_parse_option(argc, argv, &i)) {
             /* port/platform/keys.c: --press */
+        } else if (port_controls_parse_option(argc, argv, &i)) {
+            /* port/platform/controls.c: --kbm-events, --kbm-log, --mouse-* */
         } else if (port_quick_parse_option(argc, argv, &i)) {
             /* port/platform/quicksave.c: --quick-save-at, --quick-load, --teleport */
         } else if (port_state_parse_option(argc, argv, &i)) {
             /* port/platform/savestate.c: --load-state, --save-state-at, --build-id */
         } else if (audio_parse_option(argc, argv, &i)) {
             /* port/audio: --no-audio, --dump-audio, --spu-trace */
+        } else if (menu_parse_option(argc, argv, &i)) {
+            /* port/ui/menu.cpp: --ui-open, --ui-shot, --ui-set */
         } else {
             usage();
             return strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ? 0 : 1;
@@ -248,6 +256,7 @@ int main(int argc, char **argv) {
     if (render_options_done() != 0) {
         return 1;
     }
+    port_controls_init(); /* (the settings file's [controls] section: after the renderer's options name it) */
     if (platform_init(port_options.headless ? PLATFORM_HEADLESS : 0) != 0) {
         return 1;
     }

@@ -192,6 +192,24 @@ void port_teleport_cycle(int step) {
     port_state_notify("Teleport to %s: F10", text);
 }
 
+/* ---- The F1 menu's teleport (port/ui/menu.cpp) ---- */
+void port_teleport_select(int area, int place) {
+    target_area = area;
+    target_place = place;
+}
+
+void port_teleport_describe(int area, int place, char *out, int size) {
+    describe_place(out, (size_t)size, area, place);
+}
+
+void port_quick_slot_file(int slot, char *out, int size) {
+    Request r;
+
+    memset(&r, 0, sizeof r);
+    r.slot = slot;
+    quick_path(out, (size_t)size, &r, 0);
+}
+
 void port_teleport_go(void) {
     if (target_area < 0 && !st_teleport_ready()) {
         /* no place to pick yet (the front end of a fresh start): into the game, a new game */
