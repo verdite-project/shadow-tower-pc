@@ -1,13 +1,41 @@
 /*
- * LIBSND and LIBSPU: silent in M0 (no audio). The sound banks "transfer" at
- * once and no voice ever sounds.
+ * LIBSND and LIBSPU: silent in M0 (no audio); no voice ever sounds. The sound
+ * banks keep LIBSND's bookkeeping, which the game observes: the bank slot
+ * SsVabOpenHeadSticky picks and SsVabTransBodyPartly's chunking (the game
+ * reads the next part of the body from the disc each time it returns -2).
  */
 #include <LIBSND.H>
 #include <LIBSPU.H>
 #include <MEMORY.H>
 #include <port/stubs.h>
 
-static short next_vab;
+#define VAB_SLOTS 16
+
+/* LIBSND's _svm_vab_used: 0 free, 2 header open (body not sent), 1 ready */
+static unsigned char vab_used[VAB_SLOTS + 1];
+static unsigned int vab_total[VAB_SLOTS + 1]; /* the body's size, from the header */
+static unsigned int body_left; /* of the body being sent (0: none) */
+static short body_vab = -1;
+
+static unsigned int rd16(const unsigned char *p) {
+    return (unsigned int)p[0] | (unsigned int)p[1] << 8;
+}
+
+/* the body's size: the VAG sizes (in 8-byte units) of the table after the
+ * header (32 bytes), the 128 programs (16 bytes each) and the tones (16 of
+ * 32 bytes per program) */
+static unsigned int vab_body_size(const unsigned char *head) {
+    unsigned int programs = rd16(head + 18);
+    unsigned int vags = rd16(head + 22);
+    const unsigned char *table = head + 32 + 128 * 16 + programs * 16 * 32;
+    unsigned int total = 0;
+    unsigned int i;
+
+    for (i = 0; i <= vags && i < 256; i++) {
+        total += rd16(table + i * 2) << 3;
+    }
+    return total;
+}
 
 void SsInit(void) { PORT_STUB(); }
 void SsQuit(void) { PORT_STUB(); }
@@ -46,18 +74,48 @@ short SsUtSetReverbType(short type) {
 }
 
 short SsVabOpenHeadSticky(unsigned char *addr, short vabid, unsigned long sbaddr) {
-    (void)addr, (void)sbaddr;
+    (void)sbaddr;
     PORT_STUB();
     if (vabid < 0) {
-        vabid = (short)(next_vab++ & 15);
+        for (vabid = 0; vabid < VAB_SLOTS && vab_used[vabid] != 0; vabid++) {
+        }
+        if (vabid == VAB_SLOTS) {
+            return -1;
+        }
+    } else if (vabid >= VAB_SLOTS || vab_used[vabid] != 0) {
+        return -1;
     }
+    vab_used[vabid] = 2;
+    vab_total[vabid] = vab_body_size(addr);
     return vabid;
 }
 
-/* the whole body at once: the bank is ready */
+/* LIBSND's rule: bufsize bytes per call, -2 until the whole body is sent,
+ * then the bank is ready and the call returns its id */
 short SsVabTransBodyPartly(unsigned char *addr, unsigned long bufsize, short vabid) {
-    (void)addr, (void)bufsize;
+    unsigned int n = (unsigned int)bufsize;
+
+    (void)addr;
     PORT_STUB();
+    if ((unsigned short)vabid > VAB_SLOTS || vab_used[vabid] != 2) {
+        return -1;
+    }
+    if (body_left == 0) {
+        body_vab = vabid;
+        body_left = vab_total[vabid];
+    }
+    if (body_vab != vabid) {
+        return -1;
+    }
+    if (body_left < n) {
+        n = body_left;
+    }
+    body_left -= n;
+    if (body_left != 0) {
+        return -2;
+    }
+    body_vab = -1;
+    vab_used[vabid] = 1;
     return vabid;
 }
 
@@ -67,7 +125,12 @@ short SsVabTransCompleted(short immediate) {
     return 1;
 }
 
-void SsVabClose(short vabid) { (void)vabid; PORT_STUB(); }
+void SsVabClose(short vabid) {
+    PORT_STUB();
+    if ((unsigned short)vabid < VAB_SLOTS) {
+        vab_used[vabid] = 0;
+    }
+}
 
 void SpuGetAllKeysStatus(char *status) {
     PORT_STUB();
