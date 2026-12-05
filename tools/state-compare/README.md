@@ -77,6 +77,7 @@ variable.
 | `s_area5` | `r_optxt_end` | a warp to area 5 (Hidden Region, "Warps" below), where a creature spawns dormant, then a walk with L1 and R1 |
 | `s_equip_info` | `r_optxt_end` | the pause menu's EQUIP INFO page: CROSS on a weapon slot (the reported crash: its list), then out |
 | `s_menus` | `r_optxt_end` | each menu screen from a freshly opened menu: use item, area info, equip (two item lists, equipping), arrange items (list, then icons with R1), creature book, EQUIP INFO's list for every slot kind (equipping a weapon, the ring magic grid), options (8,600 frames) |
+| `s_tablet` | `r_optxt_end` | a warp to the tablet in area 5, CROSS: to area 44, the buy shop, whose keeper sends a character without Cunes away after her XA line, and the warp back (the reported black screen) |
 | `s_menu`, `s_new_x2` | power-on, `r_title` | make the save states |
 
 Some schedules were written by `planner.lua` (`run_plan.sh`), which plays a goal-driven plan

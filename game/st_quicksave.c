@@ -213,6 +213,16 @@ int st_quick_frame(void) {
         to.dy = p.dy;
         to.dz = p.dz;
         to.yaw = p.yaw;
+        /* where a warp back (a shop's player_warp_back) returns: here, as a warp object leaves it
+         * (objects_update), so a teleport into a shop comes back to where it was made */
+        viewer.warp_return.area = area_state.loaded_area;
+        viewer.warp_return.x = viewer.position.vx >> 12;
+        viewer.warp_return.y = viewer.position.vy >> 12;
+        viewer.warp_return.z = viewer.position.vz >> 12;
+        viewer.warp_return.dx = viewer.position.vx - (viewer.warp_return.x << 12);
+        viewer.warp_return.dy = viewer.position.vy - (viewer.warp_return.y << 12);
+        viewer.warp_return.dz = viewer.position.vz - (viewer.warp_return.z << 12);
+        viewer.warp_return.yaw = viewer.rotation.vy;
         player_warp(&to, 0);
         info_now(&info);
         port_quick_done(&info);

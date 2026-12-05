@@ -46,6 +46,8 @@ static CdlCB ready_callback;
 static CdlCB read_callback;
 
 static u_char drive_mode;
+static unsigned int rt_budget; /* with a timing trace: the sectors a real-time read may take this vblank */
+static unsigned int fifo_read; /* the bytes of the current sector the CdGetSector calls took */
 static unsigned int setloc_lba; /* CdlSetloc's target */
 static unsigned int read_lba; /* the next sector to read */
 static int reading;
@@ -288,6 +290,7 @@ static void deliver_sector(void) {
         port_cd_stream_sector(sector + 12);
         return;
     }
+    fifo_read = 0;
     if (ready_callback != NULL) {
         port_timing_callback_enter();
         ready_callback(CdlDataReady, result);
@@ -309,7 +312,9 @@ static int sector_due(void) {
     if ((drive_mode & CdlModeRT) && port_disc_read_raw(read_lba, sub) == 0 && (sub[6] & 0x04)) {
         return 1;
     }
-    return port_timing_callback_due('R');
+    /* a data sector of a real-time read goes to the XA player's ready callback (ST.EXE's
+     * xa_ready_callback, the trace's X), any other read's to the request ring's (R) */
+    return port_timing_callback_due((drive_mode & CdlModeRT) ? 'X' : 'R');
 }
 
 /* every callback that is due now (timing replay; port/sdk/timing.c) */
@@ -320,7 +325,10 @@ void port_cd_deliver_due(void) {
     while (deliver_sync()) {
     }
     deliver_read();
-    while (sector_due()) {
+    while ((!(drive_mode & CdlModeRT) || rt_budget > 0) && sector_due()) {
+        if (drive_mode & CdlModeRT) {
+            rt_budget--;
+        }
         deliver_sector();
         deliver_sync();
     }
@@ -330,6 +338,13 @@ void port_cd_vblank(void) {
     int i;
 
     if (port_timing_active()) {
+        /* a real-time read keeps the drive's own rate here too: the XA player's position (its
+         * ready callback reads it) is where the PS1's drive was */
+        if (reading && (drive_mode & CdlModeRT)) {
+            rt_budget = audio_cd_vblank_sectors(&rt_credit, drive_mode & CdlModeSpeed);
+        } else {
+            rt_budget = 0;
+        }
         port_cd_deliver_due();
         return;
     }
@@ -389,23 +404,30 @@ int CdSync(int mode, u_char *result) {
 }
 
 /*
- * `size` words of the current sector: with CdlModeSize1 the 2340 bytes after the
- * sync pattern (header and subheader first), otherwise the 2048 data bytes.
- * Each call starts again at the start of the sector: LIBCD's CdGetSector asks
- * the drive for the sector's data anew (the "want data" request), which
- * reloads the drive's data buffer from its start. The game relies on it: its
- * request ring reads the first 3 words of a sector (the file header), then
- * the whole sector again from its start, and checksums what it read.
+ * `size` words of the current sector's data: with CdlModeSize1 the 2340 bytes after the sync
+ * pattern (header and subheader first), otherwise the 2048 data bytes. LIBCD's CdGetSector
+ * (CD_getsector) sets the "want data" bit and runs a DMA from the drive's data FIFO, which
+ * goes on where the last read stopped and holds no more than the sector: each call takes the
+ * next bytes (PCSX-Redux 6d083a39 the same). The game's request ring reads every sector as 3,
+ * 512 and 70 words, the header and subheader, the data, then EDC/ECC: whole sectors, the mode
+ * CdRead leaves the drive in (CdlModeSize1).
  */
 int CdGetSector(void *madr, int size) {
     unsigned int base = (drive_mode & CdlModeSize1) ? 0 : 12;
+    unsigned int span = (drive_mode & CdlModeSize1) ? RAW_BYTES : 2048;
     unsigned int bytes = (unsigned int)size * 4;
 
-    if (base + bytes > RAW_BYTES) {
-        bytes = RAW_BYTES - base;
+    if (fifo_read > span) {
+        fifo_read = span;
     }
-    memcpy(madr, sector + base, bytes);
-    port_overlay_copied(madr, bytes);
+    if (bytes > span - fifo_read) {
+        bytes = span - fifo_read;
+    }
+    memcpy(madr, sector + base + fifo_read, bytes);
+    if (base + fifo_read == 12) {
+        port_overlay_copied(madr, bytes); /* an overlay's data: from its first data byte */
+    }
+    fifo_read += bytes;
     return 1;
 }
 
@@ -415,7 +437,9 @@ static int read_now(int sectors, u_long *buf, int mode) {
     u_char *dst = (u_char *)buf;
     int i;
 
-    drive_mode = (u_char)mode;
+    /* LIBCD's CdRead reads whole sectors to check their headers: it sets the drive's mode with
+     * CdlModeSize1 added and leaves it so (the request ring's reads rely on it) */
+    drive_mode = (u_char)(mode | CdlModeSize1);
     read_lba = setloc_lba;
     for (i = 0; i < sectors; i++) {
         if (port_disc_read_raw(read_lba++, sector) != 0) {
@@ -509,5 +533,7 @@ void port_cd_state(PortStateIo *io) {
     PORT_STATE(io, filter);
     PORT_STATE(io, rt_credit);
     PORT_STATE(io, sector);
+    PORT_STATE(io, fifo_read);
+    PORT_STATE(io, rt_budget);
     port_cd_stream_state(io);
 }

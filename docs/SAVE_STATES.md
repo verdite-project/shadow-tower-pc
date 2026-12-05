@@ -182,6 +182,10 @@ area's object records from `ST\COM\FDAT.T` (member `area * 10 + 3`, the records
 start. F9 walks through them ("Teleport to area 13, point 2 of 5 (the way in from area 12)"), F10
 goes, and the warp is the game's own `player_warp`, as a door does.
 
+A teleport also sets where a warp back returns (`viewer.warp_return`, which a warp object sets): the
+shops (areas 44..47) send the player back there when the visit ends, so a teleport into one comes
+back to where it was made.
+
 Areas no warp leads to (1, 3, 4, 40: reached by seamless passages or lifts) get their own objects'
 positions instead, save and healing points first. Known limits:
 
@@ -213,5 +217,5 @@ With `ST_TEST_DISC` (docs/BUILDING.md, "Tests"):
   straight into the game.
 - `st_osd_test`: the on-screen line.
 
-The ten state-compare schedules, `s_end` and the front-end comparisons match as before
+The state-compare schedules, `s_end` and the front-end comparisons match as before
 (`tools/state-compare/README.md`): states change nothing in a run that does not use them.
