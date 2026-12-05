@@ -116,7 +116,7 @@ picture is N x 240 lines at that shape.
 
 | Setting | Values | Default | |
 | --- | --- | --- | --- |
-| `filter` (3D) | nearest, bilinear, 3point | bilinear | 3point: the N64's three-tap filter (the triangle of the texel square the sample falls in; three CLUT lookups; transparent texels weighed out and the taps kept inside the face's texel rectangle, as bilinear does) |
+| `filter` (3D) | nearest, bilinear, 3point, sharp, bicubic | bicubic (was bilinear; [M2_TEXTURES.md](M2_TEXTURES.md)) | sharp, bicubic and `texture_aa`: [M2_TEXTURES.md](M2_TEXTURES.md). 3point: the N64's three-tap filter (the triangle of the texel square the sample falls in; three CLUT lookups; transparent texels weighed out and the taps kept inside the face's texel rectangle, as bilinear does) |
 | `filter_2d` | nearest, bilinear | nearest | unchanged (M2e) |
 | `filter_picture` | nearest, bilinear, sharp | bilinear | sharp: sharp bilinear in `vram_fs`: each texel an integer-scaled block, blended only across the last output pixel of its edge (no blur, no uneven pixels at non-integer scales); for the movies, the title, the loading picture, the saved screen's fallback |
 
@@ -136,7 +136,9 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
 | `scale` | `--render-scale` | 0 (the window's), N (N x 240) | 0 |
 | `msaa` | `--msaa` | 0 (off), 2, 4, 8 | 4 |
 | `supersample` | `--supersample` | 1 (off) .. 4 | 1 |
-| `filter` | `--render-filter` | nearest, bilinear, 3point | bilinear |
+| `filter` | `--render-filter` | nearest, bilinear, 3point, sharp, bicubic | bicubic ([M2_TEXTURES.md](M2_TEXTURES.md)) |
+| `sharpness` | `--sharpness` | 0 .. 100 (filter sharp: 100 crispest, 0 bilinear) | 100 |
+| `texture_aa` | `--texture-aa` | 1 (off), 2, 4, 8, 16 | 4 |
 | `filter_2d` | `--render-filter-2d` | nearest, bilinear | nearest |
 | `filter_picture` | `--render-filter-picture` | nearest, bilinear, sharp | bilinear |
 | `draw_distance` | `--draw-distance` | 1 .. 16 | 1 (retail's fog and range) |
@@ -153,7 +155,8 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
   with a window too.
 - **The command line wins** over the file (it is applied after it).
 - At start the native renderer logs what it runs with: `[render] native: modern; msaa 4, supersample
-  1, aspect auto, scale 0, filter bilinear / 2d nearest / picture bilinear, draw distance 1`.
+  1, aspect auto, scale 0, filter bilinear / 2d nearest / picture bilinear, draw distance 1` (since the texture-sharpness change:
+  `filter bicubic / 2d nearest / picture bilinear, sharpness 100, texture aa 4, draw distance 1`).
 - The in-game settings menu is out of M2's scope (QoL, later); it would call `set_option` and write
   the file.
 
