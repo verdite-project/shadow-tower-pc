@@ -12,18 +12,22 @@
 #include <port/host.h>
 #include <spu.h>
 
+#include "rate.h"
+
 #ifdef ST_AUDIO_SDL
 #include <SDL3/SDL.h>
 #endif
 
-/* The PS1's NTSC vertical blank: 263 lines of 3,413 video clocks at 53.693175 MHz (59.826 Hz), so
- * 737.24 SPU samples a vblank: counted exactly with this fraction. */
-#define VBLANK_NUM ((unsigned long long)SPU_RATE * 263 * 3413)
-#define VBLANK_DEN 53693175ull
+/* 737.24 SPU samples a vblank, counted exactly (audio.h) */
+#define VBLANK_NUM AUDIO_VBLANK_NUM
+#define VBLANK_DEN AUDIO_VBLANK_DEN
 
 #define STREAMS 4
 #define STREAM_CAPACITY (44100 * 4) /* source frames a stream holds */
-#define DEVICE_MAX_QUEUED_MS 200 /* past this the device is ahead: the vblank's samples are dropped */
+/* a stream starts playing this many output samples (two vblanks) after its first frames arrive:
+ * a producer delivers on vblanks (the CD a sector at a time), so the queue just before a delivery
+ * may be a vblank short of what the arrival times promise */
+#define STREAM_START_DELAY 1475
 
 typedef struct {
     int active;
@@ -32,6 +36,8 @@ typedef struct {
     unsigned int head, count; /* ring read position and frames queued */
     unsigned long long phase; /* position between ring[head] and the next frame, 32.32 fixed */
     unsigned long long step; /* source frames per output sample, 32.32 */
+    int playing; /* 0: waiting for STREAM_START_DELAY samples after the first frames */
+    int delay; /* output samples still to wait */
     int warned;
 } Stream;
 
@@ -47,6 +53,7 @@ static struct {
     Stream streams[STREAMS];
 #ifdef ST_AUDIO_SDL
     SDL_AudioStream *device;
+    AudioRate rate;
 #endif
 } au;
 
@@ -158,7 +165,24 @@ static void cd_source(audio_s16 *left, audio_s16 *right) {
         int l0, r0, l1, r1, l2, r2, l3, r3;
         int t;
 
-        if (!s->active || s->count < 2) {
+        if (!s->active) {
+            continue;
+        }
+        if (!s->playing) {
+            if (s->count < 2) {
+                continue;
+            }
+            if (s->delay == 0) {
+                s->delay = STREAM_START_DELAY;
+            }
+            if (--s->delay > 0) {
+                continue;
+            }
+            s->playing = 1;
+        }
+        if (s->count < 2) {
+            /* ran dry (the stream ended or its producer fell behind): start over when more comes */
+            s->playing = 0;
             continue;
         }
         t = (int)((s->phase >> 16) & 0xffff);
@@ -200,6 +224,7 @@ int audio_stream_open(int rate, int channels) {
             s->channels = channels;
             s->head = s->count = 0;
             s->phase = 0;
+            s->playing = s->delay = 0;
             s->step = ((unsigned long long)rate << 32) / SPU_RATE;
             s->warned = 0;
             spu_set_cd_source(cd_source);
@@ -288,6 +313,7 @@ int audio_init(int sample_rate) {
             port_log("[audio] SDL audio: %s\n", SDL_GetError());
             return -1;
         }
+        audio_rate_init(&au.rate, SPU_RATE);
         au.device = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &src, NULL, NULL);
         if (au.device == NULL || !SDL_ResumeAudioStreamDevice(au.device)) {
             port_log("[audio] no audio device: %s\n", SDL_GetError());
@@ -320,10 +346,28 @@ void audio_vblank(void) {
     }
 #ifdef ST_AUDIO_SDL
     if (au.device != NULL) {
+        /* the device plays by its own clock: its stream's playback ratio keeps the queue at the
+         * target (rate.c), so nothing is dropped and no gap is played while the game keeps time */
         int queued = SDL_GetAudioStreamQueued(au.device);
+        int silence, drop;
+        double ratio;
 
-        if (queued >= 0 && queued < SPU_RATE * 4 * DEVICE_MAX_QUEUED_MS / 1000) {
-            SDL_PutAudioStreamData(au.device, buf, (int)n * 4);
+        if (queued >= 0) {
+            ratio = audio_rate_update(&au.rate, queued / 4, (int)n, &silence, &drop);
+            SDL_SetAudioStreamFrequencyRatio(au.device, (float)ratio);
+            if (silence > 0) {
+                static const audio_s16 zero[2 * 256];
+
+                while (silence > 0) {
+                    int k = silence < 256 ? silence : 256;
+
+                    SDL_PutAudioStreamData(au.device, zero, k * 4);
+                    silence -= k;
+                }
+            }
+            if (!drop) {
+                SDL_PutAudioStreamData(au.device, buf, (int)n * 4);
+            }
         }
     }
 #endif
