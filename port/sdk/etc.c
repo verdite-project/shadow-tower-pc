@@ -13,9 +13,10 @@
 
 void port_vblank(void) {
     port_vblank_count++;
-    /* a vblank whose interrupt the PS1 did not service (the timing trace's H 0) polled no
-     * controller either: the next handler run reads the older buttons */
-    if (port_events_vblank() > 0) {
+    /* the game's handler, then the controller interrupt; each can miss a vblank on the PS1
+     * (the timing trace's H 0 and J 0), not always together (README.md, "Timing replay") */
+    port_events_vblank();
+    if (port_timing_pad_runs() > 0) {
         port_pad_vblank();
     }
     port_cd_vblank();

@@ -40,6 +40,7 @@ static int main_index; /* next main-thread event */
 static int main_count; /* main-thread events consumed */
 static int callback_index[4]; /* next R S D X event */
 static int handler_index; /* next H event */
+static int pad_index; /* next J event */
 static int irq_index; /* next I event */
 static int stage_count; /* main-loop stages entered since the last VSync */
 static int delivering;
@@ -72,7 +73,7 @@ void port_timing_st_start(void) {
     st0 = port_vblank_count;
     active = port_timing_count > 0;
     drift_logged = 0;
-    main_index = main_count = handler_index = irq_index = stage_count = 0;
+    main_index = main_count = handler_index = pad_index = irq_index = stage_count = 0;
     for (i = 0; i < 4; i++) {
         callback_index[i] = 0;
     }
@@ -163,6 +164,22 @@ int port_timing_handler_runs(void) {
     }
     if (handler_index < port_timing_count && port_timing_events[handler_index].clock == (int)clock_now()) {
         return port_timing_events[handler_index].a;
+    }
+    return 1;
+}
+
+/* the controller interrupt (LIBPAD's vblank routine) also misses a vblank now and then, not always
+ * with the game's handler: the trace's J <clock> <times> */
+int port_timing_pad_runs(void) {
+    if (!active) {
+        return 1;
+    }
+    while (pad_index < port_timing_count && (port_timing_events[pad_index].kind != 'J' ||
+                                                port_timing_events[pad_index].clock < (int)clock_now())) {
+        pad_index++;
+    }
+    if (pad_index < port_timing_count && port_timing_events[pad_index].clock == (int)clock_now()) {
+        return port_timing_events[pad_index].a;
     }
     return 1;
 }
@@ -266,32 +283,57 @@ static void stage_entered(int stage) {
     }
     /* callbacks that came after the previous stage */
     port_cd_deliver_due();
-    while (irq_index < port_timing_count &&
-            (port_timing_events[irq_index].kind != 'I' || port_timing_events[irq_index].clock <= (int)clock_now())) {
-        irq_index++;
-    }
-    if (irq_index >= port_timing_count) {
-        return;
-    }
-    e = &port_timing_events[irq_index];
-    if (e->clock == (int)clock_now() + 1 && stage_count > e->a) {
+    /* every vblank due before this stage: a stage can outlast a vblank, so two interrupts can
+     * land in the same one (s_combat frame 527: I 2875 22, I 2876 22, both before
+     * world_draw_objects reads the vsync count) */
+    for (;;) {
+        while (irq_index < port_timing_count &&
+                (port_timing_events[irq_index].kind != 'I' || port_timing_events[irq_index].clock <= (int)clock_now())) {
+            irq_index++;
+        }
+        if (irq_index >= port_timing_count) {
+            return;
+        }
+        e = &port_timing_events[irq_index];
+        /* the PS1's interrupt came between the same two main events (this frame), after this
+         * many stages */
+        if (stage_count <= e->a || e->main_before != main_count) {
+            return;
+        }
         if (port_options.timing_log) {
             port_log("[timing] %d interrupt at stage %d (trace %d)\n", e->clock, stage_count, e->a);
         }
         irq_index++;
         delivering = 1;
+        /* a vblank whose interrupt the PS1 did not service (H 0) has no I of its own: it passed
+         * before this one (s_soak frame 466: H 2661 0, then I 2662 22) */
+        while ((int)clock_now() + 1 < e->clock) {
+            port_vblank();
+        }
         port_vblank();
         delivering = 0;
     }
 }
 
 void area_run_frame_hook(void);
+void game_loop(void);
+void frame_rate_update(void);
+void world_render_frame(); /* only their addresses (decomp: core/game_loop.h, world/world.h) */
 extern unsigned int port_frame_hook_calls;
+
+/* the call depth of the game's code (every function -finstrument-functions sees), and
+ * game_loop's: a loop of its own is told by its caller, as state.lua tells it by ra */
+static int call_depth;
+static int game_loop_depth = -1;
 
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, void *site) {
     (void)site;
     int stage;
 
+    call_depth++;
+    if (fn == (void *)game_loop) {
+        game_loop_depth = call_depth;
+    }
     if (active && !in_callback && !delivering && (stage = is_stage(fn)) != 0) {
         stage_entered(stage);
     }
@@ -301,8 +343,16 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, 
         port_frame_hook_calls++;
         port_state_capture();
     }
+    /* a frame of a loop of its own (a menu page, picking an item up): it calls frame_rate_update
+     * or world_render_frame itself, not game_loop, and runs no main-loop frame */
+    if ((fn == (void *)frame_rate_update || fn == (void *)world_render_frame) && !in_callback &&
+            call_depth != game_loop_depth + 1 && port_frame_hook_calls > 0) {
+        port_frame_hook_calls++;
+        port_state_capture();
+    }
 }
 
 __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *fn, void *site) {
     (void)fn, (void)site;
+    call_depth--;
 }

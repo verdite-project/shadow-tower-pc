@@ -66,6 +66,8 @@ void port_timing_st_end(void);
 const PortTimingEvent *port_timing_main(char kind, const char *name, int a);
 /* how many times the game's vblank handler runs in the vblank now starting (1 without a trace) */
 int port_timing_handler_runs(void);
+/* how many times the controller interrupt ran in this vblank (1 unless the trace says) */
+int port_timing_pad_runs(void);
 /* whether a callback of this kind may be delivered now (always without a trace) */
 int port_timing_callback_due(char kind);
 /* callbacks run inside these (main-thread events are not consumed there) */
@@ -97,6 +99,9 @@ static inline const PortTimingEvent *port_timing_main(char kind, const char *nam
     return 0;
 }
 static inline int port_timing_handler_runs(void) {
+    return 1;
+}
+static inline int port_timing_pad_runs(void) {
     return 1;
 }
 static inline int port_timing_callback_due(char kind) {

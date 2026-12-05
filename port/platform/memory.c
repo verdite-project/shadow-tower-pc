@@ -11,6 +11,8 @@
 unsigned char *port_main_ram;
 _Alignas(64) unsigned char port_scratchpad[PORT_SCRATCHPAD_BYTES];
 unsigned char port_mailbox[16];
+/* read where retail reads through a NULL pointer (kf/lib/abi.h, KF_NULL_READ) */
+const unsigned char port_null_page[64];
 
 void port_memory_init(void) {
     /* aligned to its size: the low bits of an address in it are its offset, as on the PS1 */

@@ -123,6 +123,7 @@ vblanks since ST.EXE's main was entered.
 | `R S D X <status> <stage>` | LIBCD called the game's ready, sync, read or XA callback | delivered at that vblank, after the main thread's preceding event; one that landed in the game's code (not a wait) at the next main-loop stage |
 | `c <function> <arg>`, `v` | the same calls made inside a callback | not consumed |
 | `H <times>` | the game's vblank handler ran this many times (not once) in that vblank | the handler runs that often |
+| `J <times>` | the controller interrupt (LIBPAD's vblank routine) ran this many times (not once): it can miss a vblank the game's handler does not, and the other way round | the pad is read that often; what it stores is the exchange of its previous run |
 | `I <stage>` | the vblank's interrupt landed in the game's code, after that many main-loop stages since the main thread's last VSync | delivered on entering the next stage |
 
 The stages (`watch_spec.STAGES`) are the functions game_loop and world_render_frame call in order.

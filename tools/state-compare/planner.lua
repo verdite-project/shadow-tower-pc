@@ -10,10 +10,15 @@
 --   tap <BUTTON>             press for 2 vblanks, then wait 10
 --   goto <x> <z> [tol]       walk to the cell position (x, z) (cells, floats), within tol (0.15)
 --   face <yaw>               turn to the yaw (0..4095)
+--   face_to <x> <z>          turn towards the cell position (x, z)
+--   fight <slot|any> [reach] [limit] [retreat]  walk at a creature and attack it until its HP is 0
+--                            (retreat: back off that many vblanks after each swing)
 --   until_map <n> [limit]    wait until area n is loaded and the loader idle
 --   until_ingame [limit]     wait until ST.EXE has placed the player (max HP, a position)
 --   until_prog <n> [limit]   wait until PSX.EXE's program byte is n (1 TITLE, 2 OPTXT, 3 ST)
 --   tap_until <BUTTON> <n> <period> [limit]   tap the button every period vblanks until program n
+--   trace16 <addr> <a> <b>  log a halfword at each vblank and main-loop frame in vblanks a..b (ST_DEBUG=1)
+--   bp <addr> <name>       log calls to an address (slow; for debugging a plan)
 --   shot <name>, dump <name>, save <name>, mark <text>, quit
 -- Environment: ST_OUT, ST_PLAN, ST_SPEED (default 16), ST_EVERY (log the player every n vblanks, 6)
 local out = os.getenv('ST_OUT')
@@ -123,8 +128,86 @@ local function do_step()
     else
       steer(yaw_to(x, z), true)
     end
-  elseif c == 'face' then
-    local d = steer(tonumber(w[2]), false)
+  elseif c == 'fight' then
+    -- fight <slot> [reach] [limit] [retreat]: walk at creature slot (table A, 0x801ba138), aim, and attack
+    -- (TRIANGLE) at a full gauge once within reach (1.1 cells); done when its HP is 0 or the slot is freed
+    -- slot 'any': the nearest active creature (re-picked each vblank until one dies); reach 0
+    -- holds the position (fight at a choke point as they come)
+    local slot = tonumber(w[2])
+    if not slot then
+      local best = 1e9
+      slot = fight_slot or 0
+      for i = 0, 47 do
+        local e = 0x801ba138 + i * 212
+        if r8(e) ~= 255 and r8(e + 5) == 1 and r16(e + 0x2c) > 0 and r32(e + 0x40) < best then
+          best = r32(e + 0x40); slot = i
+        end
+      end
+      if fight_slot and fight_slot ~= slot then
+        local e = 0x801ba138 + fight_slot * 212
+        if r16(e + 0x2c) == 0 or r8(e + 5) ~= 1 then slot = fight_slot end
+      end
+      fight_slot = slot
+    end
+    local cr = 0x801ba138 + slot * 212
+    local reach, limit, retreat = tonumber(w[3] or '1.1'), tonumber(w[4] or '3000'), tonumber(w[5] or '0')
+    local hp = r16(cr + 0x2c)
+    if r8(cr) == 255 or hp == 0 or hp >= 0x8000 then
+      fight_slot = nil; fight_back = nil
+      set_buttons({}); L(string.format('f=%d fight %s won (slot %d, hp %d) | %s', frame, w[2], slot, hp, status())); next_step()
+    elseif frame - step_start > limit then
+      fight_slot = nil; fight_back = nil
+      set_buttons({}); L(string.format('f=%d fight %s GAVE UP (hp %d) | %s', frame, w[2], hp, status())); next_step()
+    else
+      local cx, cz = r32(cr + 0x74) / 4096, r32(cr + 0x7c) / 4096
+      local dist = math.sqrt((cx - px()) ^ 2 + (cz - pz()) ^ 2)
+      local d = angdiff(yaw_to(cx, cz), yaw())
+      ctl = ctl or 0
+      if fight_back and fight_back < 0 then
+        -- hit and run: once the swing is over (right hand idle), back off for `retreat` vblanks
+        set_buttons({})
+        if r16(V + 0x130) == 0xffff then fight_back = retreat end
+      elseif fight_back and fight_back > 0 then
+        set_buttons({ DOWN = true }); fight_back = fight_back - 1
+        if fight_back == 0 then fight_back = nil end
+      elseif reach > 0 and dist > reach then
+        steer(yaw_to(cx, cz), true)
+      elseif reach == 0 and r32(cr + 0x40) > r16(cr + 0x2e) + 900 then
+        set_buttons({}) -- out of the weapon's reach: wait for it
+      else
+        -- aim as creature_test_player_aim tests it: the yaw at the creature's heading to the player
+        -- (+0x56), the pitch (positive looks down) between its foot and its head (+0x30 height)
+        d = angdiff(r16(cr + 0x56), yaw())
+        local dxz = r32(cr + 0x40)
+        local dy = r32(cr + 0x78) - r32(V + 0x24c)
+        local want_pitch = math.floor((math.atan2(dy, dxz) + math.atan2(dy - r16(cr + 0x30), dxz)) * 1024 / math.pi + 0.5)
+        local pitch = r16(V + 0x268); if pitch >= 32768 then pitch = pitch - 65536 end
+        local dp = want_pitch - pitch
+        if math.abs(d) > 100 or math.abs(dp) > 60 then
+          local want = {}
+          if math.abs(d) > 24 and (math.abs(d) > 160 or frame % 2 == 0) then
+            if d > 0 then want.LEFT = true else want.RIGHT = true end
+          end
+          if math.abs(dp) > 24 and (math.abs(dp) > 120 or frame % 2 == 0) then
+            if dp > 0 then want.R2 = true else want.L2 = true end
+          end
+          set_buttons(want)
+          goto fight_done
+        end
+        -- swing at a full weapon gauge (viewer +0x17e, 5120) with the right hand idle (+0x130 -1);
+        -- the gauge is the swing's power
+        if ctl > 0 then ctl = ctl + 1 end
+        if ctl == 0 and r16(V + 0x17e) >= 5120 and r16(V + 0x130) == 0xffff then ctl = 1 end
+        if ctl > 3 then ctl = 0; if retreat > 0 then fight_back = -1 end end
+        set_buttons(ctl > 0 and { TRIANGLE = true } or {})
+        if ctl == 1 then L(string.format('f=%d fight %s attack (slot %d, hp %d, dist %.2f xz %d r %d h %d dyaw %d pitch %d/%d) | %s', frame, w[2], slot, hp, dist, dxz, r16(cr + 0x2e), r16(cr + 0x30), d, pitch, want_pitch, status())) end
+      end
+      ::fight_done::
+    end
+  elseif c == 'face' or c == 'face_to' then
+    -- face <yaw> / face_to <x> <z>
+    local target = c == 'face' and tonumber(w[2]) or yaw_to(tonumber(w[2]), tonumber(w[3]))
+    local d = steer(target, false)
     if math.abs(d) <= DEAD then
       set_buttons({}); L(string.format('f=%d face %s | %s', frame, w[2], status())); next_step()
     elseif frame - step_start > 600 then
@@ -179,6 +262,40 @@ local function do_step()
     local s = PCSX.createSaveState()
     local f = Support.File.open(out .. '/' .. w[2] .. '.sstate', 'TRUNCATE'); f:writeMoveSlice(s); f:close()
     L(string.format('f=%d save %s | %s', frame, w[2], status())); next_step()
+  elseif c == 'bp' then
+    -- bp <addr> <name>: log each call (debugging a plan; slows Redux down)
+    local name, n = w[3] or w[2], 0
+    bps = bps or {}
+    bps[#bps + 1] = PCSX.addBreakpoint(tonumber(w[2]), 'Exec', 4, name, function()
+      n = n + 1
+      if n <= 200 or (trace_from and frame >= trace_from and frame <= trace_until) then
+        local r = PCSX.getRegisters().GPR.n
+        L(string.format('f=%d bp %s #%d a0 %08x a1 %08x a2 %08x ra %08x', frame, name, n, r.a0, r.a1, r.a2, r.ra))
+      end
+      return true
+    end)
+    next_step()
+  elseif c == 'trace16' then
+    -- trace16 <addr> <from> <to>: log a halfword at each vblank and each main-loop frame between
+    -- the vblanks from and to (needs ST_DEBUG); arms and goes on
+    trace_from, trace_until, trace_addr = tonumber(w[3]), tonumber(w[4]), tonumber(w[2])
+    bps = bps or {}
+    bps[#bps + 1] = PCSX.addBreakpoint(bit.band(trace_addr, 0x1fffff), 'Write', 1, 'trace_write', function()
+      if frame >= trace_from and frame <= trace_until then
+        local r = PCSX.getRegisters()
+        L(string.format('f=%d trace write pc %08x ra %08x sr %08x', frame, r.pc, r.GPR.n.ra, r.CP0.n.Status))
+      end
+      return true
+    end)
+    bps[#bps + 1] = PCSX.addBreakpoint(0x800153b4, 'Exec', 4, 'trace_handler', function()
+      if frame >= trace_from and frame <= trace_until then L(string.format('f=%d trace handler %04x', frame, r16(trace_addr))) end
+      return true
+    end)
+    bps[#bps + 1] = PCSX.addBreakpoint(0x8005735c, 'Exec', 4, 'trace_frame', function()
+      if frame >= trace_from and frame <= trace_until then L(string.format('f=%d trace frame %04x', frame, r16(trace_addr))) end
+      return true
+    end)
+    next_step()
   elseif c == 'mark' then
     L(string.format('f=%d mark %s | %s', frame, table.concat(w, ' ', 2), status())); next_step()
   elseif c == 'quit' then
@@ -193,9 +310,10 @@ end
 
 Listener = PCSX.Events.createEventListener('GPU::Vsync', function()
   frame = frame + 1
+  if trace_until and frame >= trace_from and frame <= trace_until then L(string.format('f=%d trace vblank %04x', frame, r16(trace_addr))) end
   if frame % every == 0 then L(string.format('f=%d %s', frame, status())) end
   local s0 = -1
   while s0 ~= step do s0 = step; do_step() end
-  log:flush()
+  if step <= #plan then log:flush() end
 end)
 L('planner.lua loaded')

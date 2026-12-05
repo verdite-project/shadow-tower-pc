@@ -1,0 +1,58 @@
+From afb7c88c7174b2c59277da2e848cebf7a72239f1 Mon Sep 17 00:00:00 2001
+From: Sean <Acranon@gmail.com>
+Date: Fri, 4 Dec 2026 20:49:57 -0600
+Subject: [PATCH] port: ui_draw_image's CLUT read goes through KF_NULL_READ
+
+menu_use_item_draw passes no CLUT for its 16-bit item icons, and
+ui_draw_image reads clut->vx/vy anyway; on the PS1 that reads kernel RAM
+at address 0 and the value goes unused (a 16-bit image has no CLUT). A
+port maps KF_NULL_READ to something it can read; the retail build
+expands it to the pointer, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/kf/lib/abi.h  | 8 ++++++++
+ src/game/ui/ui_draw.c | 3 ++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/include/kf/lib/abi.h b/include/kf/lib/abi.h
+index c0184ec8..d4f467d0 100644
+--- a/include/kf/lib/abi.h
++++ b/include/kf/lib/abi.h
+@@ -40,4 +40,12 @@
+  */
+ #define KF_RETURN_LEFT_IN_V0(call) (call)
+ 
++/*
++ * A pointer retail reads through even when a caller passes NULL, for a value
++ * nothing then uses: on the PS1 address 0 is kernel RAM and the read is
++ * harmless (ui_draw_image's CLUT, which a 16-bit image does not use;
++ * menu_use_item_draw passes none).
++ */
++#define KF_NULL_READ(p) (p)
++
+ #endif
+diff --git a/src/game/ui/ui_draw.c b/src/game/ui/ui_draw.c
+index 66517605..28b4c188 100644
+--- a/src/game/ui/ui_draw.c
++++ b/src/game/ui/ui_draw.c
+@@ -5,6 +5,7 @@
+  * NEW_PRIM from <game/ui/prim_local.h>.
+  * Part of ST.EXE object st.render (config/units.toml lists its sources).
+  */
++#include <kf/lib/abi.h>
+ #include <kf/lib/address.h>
+ #include <kf/lib/types.h>
+ #include <sys/types.h>
+@@ -108,7 +109,7 @@ void ui_draw_image(RECT *r, DVECTOR *tex, DVECTOR *clut, CVECTOR *color, int mod
+     }
+ 
+     p->tpage = GetTPage(tp, abr, tx, ty);
+-    p->clut = GetClut(clut->vx, clut->vy);
++    p->clut = GetClut(KF_NULL_READ(clut)->vx, KF_NULL_READ(clut)->vy);
+     if (color == NULL) {
+         setRGB0(p, 128, 128, 128);
+     } else {
+-- 
+2.55.0.windows.1
+

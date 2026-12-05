@@ -67,6 +67,8 @@ if [ "${ST_TIMING:-1}" = 1 ] && [ -s "$r/timing.txt" ]; then
          paste -d' ' - - | awk '{print $1 + $2}' | paste -sd, -)
     [ -n "$st" ] && args+=(--input-st "$st")
 fi
-"$ST_PORT" "${args[@]}" > "$p/stdout.log" 2>&1
+# ST_PORT_ARGS: more port options (--timing-log, ...)
+# shellcheck disable=SC2086
+"$ST_PORT" "${args[@]}" ${ST_PORT_ARGS:-} > "$p/stdout.log" 2>&1
 echo "port: $(grep '\[port\] exit' "$p/stdout.log")"
 "$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"

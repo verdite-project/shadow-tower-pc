@@ -39,4 +39,9 @@
 /* the value retail leaves in v0 by falling off the end: returned */
 #define KF_RETURN_LEFT_IN_V0(call) return (call)
 
+/* a pointer retail reads through even when NULL (kernel RAM at address 0 on the PS1, the value
+ * unused): a zeroed block instead (port/platform/memory.c) */
+extern const unsigned char port_null_page[64];
+#define KF_NULL_READ(p) ((p) != 0 ? (p) : (__typeof__(p))(void *)port_null_page)
+
 #endif

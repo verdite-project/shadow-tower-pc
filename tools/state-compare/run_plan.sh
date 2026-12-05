@@ -2,7 +2,7 @@
 # Route planning: runs a plan in PCSX-Redux under planner.lua (headless, silent, no debugger,
 # no speed limit), then turns its screenshots into PNGs. README.md, "Planning a schedule".
 # usage: run_plan.sh <out dir> <plan>      (Linux; from Windows through wsl.exe -d Decomp)
-# Environment: as run_redux.sh; ST_EVERY (planner.lua)
+# Environment: as run_redux.sh; ST_EVERY (planner.lua); ST_DEBUG=1 adds -debugger (the plan's bp steps)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1; plan=$2
@@ -19,5 +19,5 @@ cd "$out"
 start=$(date +%s)
 timeout "${ST_TIMEOUT:-1800}" "$PCSX_REDUX_BIN" -run -bios "$PCSX_REDUX_BIOS" -iso "$ST_DISC_CUE" \
     -no-ui -safe -testmode -noupdate -softgpu -no-softgputhreaded -interpreter \
-    -dofile "$here/planner.lua" > "$out/stdout.log" 2>&1
+    $([ "${ST_DEBUG:-0}" = 1 ] && echo -debugger) -dofile "$here/planner.lua" > "$out/stdout.log" 2>&1
 echo "exit=$? secs=$(( $(date +%s) - start ))" | tee -a "$out/plan.log"

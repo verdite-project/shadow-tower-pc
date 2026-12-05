@@ -75,14 +75,20 @@ GROUPS = [
     dict(name="creature_table", symbol="vis_table_a",
          exclude={"entries": "group creature", "types": "disc records (pointers converted by the port)",
                   "script_data": "disc bytes"}),
-    dict(name="creature", symbol="vis_table_a", path="entries", count=64),
+    dict(name="creature", symbol="vis_table_a", path="entries", count=64,
+         exclude={"voice": "the SPU voice LIBSND gave its script sound (the M0 port is silent and has "
+                           "no voices); the game only hands it back to LIBSND and clears it when the "
+                           "voice's key status is off (world_draw_creatures)"}),
     dict(name="object_table", symbol="vis_table_b", exclude={"entries": "group object"}),
     dict(name="object", symbol="vis_table_b", path="entries", count=240,
          kinds={"kind_data.snd.next_tick": "sound_tick", "kind_data.snd.voice": "sound_voice"}),
     dict(name="item_table", symbol="vis_table_c", exclude={"entries": "group ground_item"}),
     dict(name="ground_item", symbol="vis_table_c", path="entries", count=64),
     dict(name="effect_state", symbol="effects", only=["index"]),
-    dict(name="effect", symbol="effects", path="slots", count=128),
+    dict(name="effect", symbol="effects", path="slots", count=128,
+         exclude={"position.pad": "uninitialised: effect_spawn copies the caller's VECTOR whole, "
+                                  "and the callers' locals leave pad unset (s_combat frame 456)",
+                  "velocity.pad": "uninitialised: the same, the caller's SVECTOR direction"}),
     dict(name="sound_listener", symbol="sound_state", only=["listener", "listener_rot"],
          # the same locals, through sound_set_listener
          exclude={"listener.pad": "uninitialised local (game_loop)",

@@ -169,6 +169,16 @@ BP = PCSX.addBreakpoint(0x8005735c, 'Exec', 4, 'frame', function()
   if mem[0x103F0] == 3 then capture() end
   return true
 end)
+-- a frame of a loop of its own (a menu page, picking an item up): it calls frame_rate_update
+-- (0x800164b4) or world_render_frame (0x80026afc) itself, not game_loop (0x80014a30..0x80014cfc),
+-- and runs no main-loop frame: captured at that call, once a main-loop frame has been
+local function loop_frame()
+  local ra = bit.band(tonumber(PCSX.getRegisters().GPR.n.ra), 0xffffffff) % 4294967296
+  if mem[0x103F0] == 3 and captures > 0 and (ra < 0x80014a30 or ra >= 0x80014cfc) then capture() end
+  return true
+end
+BP_LOOP1 = PCSX.addBreakpoint(0x800164b4, 'Exec', 4, 'loop_frame', loop_frame)
+BP_LOOP2 = PCSX.addBreakpoint(0x80026afc, 'Exec', 4, 'loop_frame', loop_frame)
 
 -- ---- The timing trace (timing.txt; README.md, "Timing replay") --------------------------------
 -- On the ST clock (vblanks since ST.EXE's main was entered), each time the game's main thread
@@ -351,9 +361,16 @@ for _, st in ipairs(W.stages) do
     if not interrupt_stack() then stage_count = stage_count + 1; last_stage = st[1]; read_done = false end
   end)
 end
+-- the controller interrupt (LIBPAD's vblank routine, 0x8007cec0) runs after the game's handler in
+-- the same interrupt, but it too can miss a vblank, and not always with it (s_combat: H 0 J 1 at
+-- ST clock 2612, H 0 J 0 at 2210): J <clock> <times>
+local pad_calls, pad_seen = 0, false
+tbp(0x8007cec0, 'pad_interrupt', function() pad_calls = pad_calls + 1; pad_seen = true end)
 local function vblank_handled()
   if st0 and handler_seen and handler_calls ~= 1 and st_running() then T('H', handler_calls) end
+  if st0 and pad_seen and pad_calls ~= 1 and st_running() then T('J', pad_calls) end
   handler_calls = 0
+  pad_calls = 0
 end
 
 Listener = PCSX.Events.createEventListener('GPU::Vsync', function()
