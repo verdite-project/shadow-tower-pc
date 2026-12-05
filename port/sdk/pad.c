@@ -9,11 +9,14 @@
 #include <port/platform.h>
 #include <port/replay.h>
 #include <port/stubs.h>
+#include <port/savestate.h>
 #include "sdk.h"
 
 static unsigned char *pad_buffers[2];
 static int pad_running;
 static int pad_exchanges; /* controller exchanges since PadStartCom */
+static unsigned int last_poll; /* port_pad_vblank: the vblank of the last exchange */
+static int polls; /* PadGetState: polls since PadStartCom with no exchange yet */
 
 void PadInitDirect(unsigned char *pad1, unsigned char *pad2) {
     /* timing replay: OpenBIOS's _bu_init, called just before, takes about 150 vblanks */
@@ -43,7 +46,6 @@ void port_pad_vblank(void) {
          * was read a run ago. After a vblank where it did not run (the timing trace's J 0,
          * port_vblank skips it) the buttons are those read at the vblank after its last run,
          * not the newer ones (s_combat frame 318). */
-        static unsigned int last_poll;
         unsigned int held = port_options.input != NULL
                                 ? port_input_buttons(last_poll != 0 ? last_poll + 1 : port_vblank_count)
                                 : platform_pad_buttons(0);
@@ -65,8 +67,6 @@ void port_pad_vblank(void) {
  * 0). A digital pad, which takes no actuator commands, then stays at PadStateFindCTP1 (PCSX-Redux
  * reports 2), where a DualShock would go on to PadStateStable. */
 int PadGetState(int port) {
-    static int polls; /* polls since PadStartCom with no exchange yet */
-
     if (port != 0x00 || !pad_running) {
         return PadStateDiscon;
     }
@@ -101,4 +101,17 @@ int PadSetActAlign(int port, unsigned char *table) {
     (void)port, (void)table;
     PORT_STUB();
     return 1;
+}
+
+/* save states (port/include/port/savestate.h): LIBPAD's and LIBETC's pad state (the buttons held
+ * now are the host's: the keyboard and gamepads) */
+void port_pad_etc_state(PortStateIo *io);
+
+void port_pad_state(PortStateIo *io) {
+    PORT_STATE(io, pad_buffers);
+    PORT_STATE(io, pad_running);
+    PORT_STATE(io, pad_exchanges);
+    PORT_STATE(io, last_poll);
+    PORT_STATE(io, polls);
+    port_pad_etc_state(io);
 }

@@ -14,6 +14,7 @@
 #include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
+#include <port/savestate.h>
 #include <audio.h>
 
 #ifdef PORT_STATE_COMPARE
@@ -60,6 +61,7 @@ static void usage(void) {
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
     fputs(audio_usage(), stderr);
+    fputs(port_state_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -102,6 +104,12 @@ int port_card_file_write(unsigned int offset, const unsigned char *data, unsigne
         return -1;
     }
     return 0;
+}
+
+void port_state_check_options(void);
+
+static void port_programs_run_entry(void) {
+    port_programs_run();
 }
 
 int main(int argc, char **argv) {
@@ -176,6 +184,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (port_state_parse_option(argc, argv, &i)) {
+            /* port/platform/savestate.c: --load-state, --save-state-at, --build-id */
         } else if (audio_parse_option(argc, argv, &i)) {
             /* port/audio: --no-audio, --dump-audio, --spu-trace */
         } else {
@@ -220,5 +230,7 @@ int main(int argc, char **argv) {
         audio_no_device();
     }
     audio_init(0);
-    port_programs_run();
+    port_state_check_options();
+    /* the game on its own stack, so that save states can take it (port/platform/savestate.c) */
+    port_state_run_game(port_programs_run_entry);
 }

@@ -7,6 +7,7 @@
  */
 #include <kf/lib/null.h>
 #include <MALLOC.H>
+#include <port/savestate.h>
 
 typedef __typeof__(sizeof(0)) usize; /* size_t, without the host headers */
 
@@ -100,4 +101,10 @@ void *malloc(usize size) {
 
 void free(void *block) {
     heap_free(&heap1, block);
+}
+
+/* save states (port/include/port/savestate.h): the heaps' bounds (their blocks are in main RAM) */
+void port_heap_state(PortStateIo *io) {
+    PORT_STATE(io, heap3);
+    PORT_STATE(io, heap1);
 }

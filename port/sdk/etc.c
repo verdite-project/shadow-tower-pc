@@ -9,6 +9,7 @@
 #include <LIBSND.H>
 #include <audio.h>
 #include <port/host.h>
+#include <port/savestate.h>
 #include <port/overlays.h>
 #include <port/platform.h>
 #include <port/replay.h>
@@ -35,8 +36,10 @@ void port_vblank(void) {
         port_log("[port] %u main-loop frames ran before the vblank limit\n", port_frame_hook_calls);
         port_exit(2, "vblank limit reached before the frame limit");
     }
-    /* events, the picture, and with a window real time (headless: at once) */
-    platform_vblank();
+    /* On the host's stack (port/platform/savestate.c): the sound to the device, events, the
+     * picture, with a window real time (headless: at once), then a save state's work if one is
+     * asked for: the vblank's own work is done, so this is a save state's safe point. */
+    port_state_safe_point();
 }
 
 /* KF_BUSY_WAIT (port/override/kf/lib/abi.h): a pass of a loop that polls what the vblank
@@ -49,8 +52,9 @@ void port_busy_wait(void) {
 /* VSync(0) waits for the next vertical blank, VSync(n > 1) for the n-th since
  * the last VSync; VSync(-1) gives the vertical blanks so far, VSync(1) the
  * horizontal ones since the last (none here). */
+static unsigned int vsync_last; /* the vblank the last wait returned at */
+
 int VSync(int mode) {
-    static unsigned int last; /* the vblank the last wait returned at */
     unsigned int target;
 
     port_frontend_vsync(mode); /* the comparison's front-end frames (tools/state-compare) */
@@ -63,7 +67,7 @@ int VSync(int mode) {
     /* With a timing trace, the vblank the PS1's wait returned at; otherwise the PS1's rule: the
      * mode-th vblank after the last wait's, and at least the next one. */
     if (port_timing_main('V', NULL, mode) == NULL) {
-        target = last + (unsigned int)mode;
+        target = vsync_last + (unsigned int)mode;
         if ((int)(target - port_vblank_count) < 1) {
             target = port_vblank_count + 1;
         }
@@ -71,7 +75,7 @@ int VSync(int mode) {
             port_vblank();
         }
     }
-    last = port_vblank_count;
+    vsync_last = port_vblank_count;
     return 0;
 }
 
@@ -81,4 +85,10 @@ int ResetCallback(void) {
 
 int StopCallback(void) {
     return 0;
+}
+
+/* save states (port/include/port/savestate.h): the simulated time */
+void port_etc_state(PortStateIo *io) {
+    PORT_STATE(io, port_vblank_count);
+    PORT_STATE(io, vsync_last);
 }

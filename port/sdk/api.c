@@ -8,6 +8,7 @@
 #include <psyq/kernel.h>
 #include <port/replay.h>
 #include <port/stubs.h>
+#include <port/savestate.h>
 #include "sdk.h"
 
 #define MAX_EVENTS 16
@@ -127,3 +128,8 @@ int EnterCriticalSection(void) {
 }
 
 void ExitCriticalSection(void) {}
+
+/* save states (port/include/port/savestate.h) */
+void port_api_state(PortStateIo *io) {
+    PORT_STATE(io, events);
+}

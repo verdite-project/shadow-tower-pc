@@ -412,10 +412,16 @@ if(NOT WIN32)
 endif()
 
 add_library(st_platform STATIC
+    port/platform/data_dir.c
     port/platform/disc.c
+    port/platform/fiber.c
     port/platform/host.c
     port/platform/images.c
+    port/platform/lz4_block.c
     port/platform/memory.c
+    port/platform/quicksave.c
+    port/platform/savestate.c
+    port/platform/state_file.c
     port/platform/stubs.c
     $<TARGET_OBJECTS:st_gpu>
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
@@ -432,6 +438,9 @@ if(ST_STATE_COMPARE)
 endif()
 target_include_directories(st_platform PUBLIC port/include)
 target_include_directories(st_platform PRIVATE port/audio)
+# the save states' writer thread (port/platform/savestate.c)
+find_package(Threads REQUIRED)
+target_link_libraries(st_platform PUBLIC Threads::Threads)
 target_compile_options(st_platform PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(shadowtower port/platform/main.c ${ST_LINK_OBJECTS})
@@ -440,15 +449,25 @@ target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_mdec st_movie st_plat
 # the first definition takes every reference. The st_duplicates test allows only those.
 set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
 target_link_options(shadowtower PRIVATE -Wl,--allow-multiple-definition)
+# Linked at a fixed address (no ASLR): a save state holds pointers to the program's globals and
+# functions and return addresses into its code, so the same build must load at the same place each
+# run (port/platform/savestate.c, docs/SAVE_STATES.md).
 if(NOT WIN32)
     target_link_libraries(shadowtower PRIVATE m)
     target_link_options(shadowtower PRIVATE -no-pie)
+else()
+    target_link_options(shadowtower PRIVATE -Wl,--disable-dynamicbase)
 endif()
 if(ST_SDL3 AND WIN32)
     # the MinGW package's SDL3.dll beside the program
     add_custom_command(TARGET shadowtower POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:shadowtower>)
 endif()
+
+# st_state_tool: looks into save state files (tools/state_tool.c, docs/SAVE_STATES.md)
+add_executable(st_state_tool tools/state_tool.c port/platform/state_file.c port/platform/lz4_block.c)
+target_include_directories(st_state_tool PRIVATE port/include)
+target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 
 # ---- Tests ---------------------------------------------------------------------------------------
 # (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last

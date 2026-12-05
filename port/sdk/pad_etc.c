@@ -6,6 +6,7 @@
  */
 #include <LIBETC.H>
 #include <LIBPAD.H>
+#include <port/savestate.h>
 
 static unsigned char etc_pad[2][34];
 
@@ -32,4 +33,9 @@ unsigned int PadRead(int id) {
 
 void PadStop(void) {
     PadStopCom();
+}
+
+/* save states: LIBETC's buffers (port/sdk/pad.c, port_pad_state) */
+void port_pad_etc_state(PortStateIo *io) {
+    PORT_STATE(io, etc_pad);
 }

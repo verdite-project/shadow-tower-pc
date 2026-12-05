@@ -21,6 +21,7 @@
 #include <MEMORY.H>
 #include <psyq/cdstream.h>
 #include <port/host.h>
+#include <port/savestate.h>
 #include "sdk.h"
 
 #define SECTOR_BYTES 2048
@@ -246,4 +247,24 @@ u_long StFreeRing(u_long *base) {
         }
     }
     return 1;
+}
+
+/* save states (port/include/port/savestate.h): the stream ring (it lies in the game's memory) and
+ * its frames */
+void port_cd_stream_state(PortStateIo *io) {
+    PORT_STATE(io, StCdIntrFlag);
+    PORT_STATE(io, ring);
+    PORT_STATE(io, ring_bytes);
+    PORT_STATE(io, ring_head);
+    PORT_STATE(io, slots);
+    PORT_STATE(io, next_order);
+    PORT_STATE(io, start_frame);
+    PORT_STATE(io, end_frame);
+    PORT_STATE(io, frame_func);
+    PORT_STATE(io, end_func);
+    PORT_STATE(io, frames_lost);
+    PORT_STATE(io, idle_waits);
+    PORT_STATE(io, frames_ready);
+    PORT_STATE(io, last_sectors);
+    PORT_STATE(io, vblank_set);
 }

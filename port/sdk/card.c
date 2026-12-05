@@ -30,6 +30,7 @@
 #include <psyq/kernel.h>
 #include <port/replay.h>
 #include <port/stubs.h>
+#include <port/savestate.h>
 
 void port_event_deliver(unsigned long desc, long spec);
 
@@ -727,4 +728,25 @@ struct DIRENTRY *psx_nextfile(struct DIRENTRY *dir) {
     result = psx_nextfile_card(dir);
     port_timing_main('E', "nextfile", 0);
     return result;
+}
+
+/* save states (port/include/port/savestate.h). The card's contents (the copy of the --card file),
+ * whether it was read and its "new" flag belong to the file, not to a moment of play: a load does
+ * not take the card back to what it held when the state was saved, nor do the user's saves on it
+ * go into a state. So a state is not taken while a card file is open (the game is reading or
+ * writing a save); the directory search is kept. */
+void port_card_state(PortStateIo *io) {
+    PORT_STATE(io, search_pattern);
+    PORT_STATE(io, search_next);
+}
+
+const char *port_card_state_busy(void) {
+    int i;
+
+    for (i = 0; i < MAX_FILES; i++) {
+        if (card_files[i].open) {
+            return "the memory card is in use";
+        }
+    }
+    return NULL;
 }

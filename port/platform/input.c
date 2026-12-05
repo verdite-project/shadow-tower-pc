@@ -25,6 +25,7 @@
 
 #include <port/host.h>
 #include <port/replay.h>
+#include <port/savestate.h>
 
 typedef struct {
     long start; /* script frame of the press */
@@ -206,4 +207,13 @@ unsigned int port_input_buttons(unsigned int vblank) {
         }
     }
     return mask;
+}
+
+/* save states (port/include/port/savestate.h): where the replay is (the presses are the run's) */
+void port_input_state(PortStateIo *io) {
+    PORT_STATE(io, synced);
+    PORT_STATE(io, sync_vblank);
+    PORT_STATE(io, sync_frame);
+    PORT_STATE(io, session);
+    PORT_STATE(io, session_synced);
 }

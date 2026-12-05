@@ -31,6 +31,7 @@
 #include <port/overlays.h>
 #include <port/replay.h>
 #include <port/stubs.h>
+#include <port/savestate.h>
 #include <audio.h>
 #include <spu.h>
 #include "sdk.h"
@@ -488,4 +489,25 @@ CdlFILE *CdSearchFile(CdlFILE *fp, char *name) {
     found = search_file(fp, name);
     returned("CdSearchFile", 0);
     return found;
+}
+
+/* save states (port/include/port/savestate.h): the drive (the disc image's file is the host's)
+ * and the stream ring (cd_stream.c) */
+void port_cd_stream_state(PortStateIo *io);
+
+void port_cd_state(PortStateIo *io) {
+    PORT_STATE(io, sync_callback);
+    PORT_STATE(io, ready_callback);
+    PORT_STATE(io, read_callback);
+    PORT_STATE(io, drive_mode);
+    PORT_STATE(io, setloc_lba);
+    PORT_STATE(io, read_lba);
+    PORT_STATE(io, reading);
+    PORT_STATE(io, sync_pending);
+    PORT_STATE(io, read_pending);
+    PORT_STATE(io, streaming);
+    PORT_STATE(io, filter);
+    PORT_STATE(io, rt_credit);
+    PORT_STATE(io, sector);
+    port_cd_stream_state(io);
 }

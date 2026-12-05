@@ -17,6 +17,7 @@
 #include <kf/lib/null.h>
 #include <LIBPRESS.H>
 #include <port/replay.h>
+#include <port/savestate.h>
 #include "../mdec/mdec.h"
 
 /* the largest run-level buffer the movie players give DecDCTvlc: 320 / 2 * 256 words */
@@ -87,4 +88,12 @@ int DecDCTvlc(u_long *bs, u_long *buf) {
 int DecDCToutCallback(void (*func)(void)) {
     out_callback = func;
     return 0;
+}
+
+/* save states (port/include/port/savestate.h): LIBPRESS and the MDEC */
+void port_press_state(PortStateIo *io) {
+    PORT_STATE(io, mdec);
+    PORT_STATE(io, out_callback);
+    PORT_STATE(io, in_callback);
+    PORT_STATE(io, callback_owed);
 }
