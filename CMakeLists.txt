@@ -372,6 +372,12 @@ if(ST_STATE_COMPARE)
 endif()
 st_game_target(st_sdk)
 
+# port/render's VRAM store and PNG writer (host code with game-safe headers): the game's texture memory,
+# which LIBGPU's transfers land in and the M1 oracle draws into; it outlives the oracle (docs/M2_CORE.md)
+add_library(st_render_core OBJECT port/render/vram_store.c port/render/render_png.c)
+target_include_directories(st_render_core PUBLIC port/include)
+target_compile_options(st_render_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
 # port/gpu: the M1 reference renderer (TEMPORARY, port/gpu/README.md): a software PS1 GPU that LIBGPU
 # (port/sdk/gpu.c) draws into. Host code. Deleted once the M2 renderer draws everything.
 add_library(st_gpu OBJECT
@@ -381,13 +387,13 @@ add_library(st_gpu OBJECT
     port/gpu/raster.c)
 target_include_directories(st_gpu PUBLIC port/include)
 target_compile_options(st_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
-add_executable(st_gpu_test port/gpu/tests/test_raster.c $<TARGET_OBJECTS:st_gpu>)
+add_executable(st_gpu_test port/gpu/tests/test_raster.c $<TARGET_OBJECTS:st_gpu> $<TARGET_OBJECTS:st_render_core>)
 target_include_directories(st_gpu_test PRIVATE port/include)
 # LIBGPU's VRAM clears (port/sdk/gpu.c, compiled like the game) on the reference renderer
 add_library(st_libgpu_test_sdk OBJECT port/sdk/gpu.c)
 st_game_target(st_libgpu_test_sdk)
 add_executable(st_libgpu_test port/sdk/tests/test_libgpu.c $<TARGET_OBJECTS:st_libgpu_test_sdk>
-    $<TARGET_OBJECTS:st_gpu>)
+    $<TARGET_OBJECTS:st_gpu> $<TARGET_OBJECTS:st_render_core>)
 if(ST_STATE_COMPARE)
     target_sources(st_libgpu_test PRIVATE port/sdk/tests/census_stub.c)
 endif()
@@ -423,6 +429,22 @@ if(NOT WIN32)
     target_link_libraries(st_wav_check PRIVATE m)
 endif()
 
+# port/render: the native renderer (M2; docs/M2_CORE.md, docs/M2_RENDERER_PLAN.md). st_render: frame
+# records, the record -> draw pipeline, the emitters, picture comparison and the GL 3.3 / GLES 3.0
+# backend (with SDL3); render.c (options, presentation, dumps, the in-game comparison) is part of the
+# platform layer.
+add_library(st_render OBJECT
+    port/render/render_compare.c
+    port/render/render_emitters.c
+    port/render/render_frame.c
+    port/render/render_pipeline.c)
+if(ST_SDL3)
+    target_sources(st_render PRIVATE port/render/render_gl.c)
+    target_link_libraries(st_render PUBLIC SDL3::SDL3)
+endif()
+target_include_directories(st_render PUBLIC port/include)
+target_compile_options(st_render PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
 add_library(st_platform STATIC
     port/platform/data_dir.c
     port/platform/disc.c
@@ -438,9 +460,13 @@ add_library(st_platform STATIC
     port/platform/state_file.c
     port/platform/stubs.c
     $<TARGET_OBJECTS:st_gpu>
+    $<TARGET_OBJECTS:st_render_core>
+    port/render/render.c
+    $<TARGET_OBJECTS:st_render>
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
 if(ST_SDL3)
     target_sources(st_platform PRIVATE port/platform/platform_sdl.c port/platform/present_gl.c)
+    target_compile_definitions(st_platform PRIVATE ST_HAVE_GL=1)
     target_link_libraries(st_platform PUBLIC SDL3::SDL3)
 else()
     target_sources(st_platform PRIVATE port/platform/platform_none.c)
@@ -499,6 +525,27 @@ target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 add_executable(st_osd_test port/platform/tests/test_osd.c port/platform/osd.c)
 target_include_directories(st_osd_test PRIVATE port/include)
 add_test(NAME st_osd_test COMMAND st_osd_test)
+# the native renderer's core (port/render/tests): ordering, batching, VRAM dirty tiles, tick factors
+# without GL; then, on a hidden GL context, synthetic records drawn natively at 1x in the PS1 look
+# against the same primitives drawn by the oracle, per path (skipped, 77, where no GL context opens)
+add_executable(st_render_test port/render/tests/test_render.c $<TARGET_OBJECTS:st_render>
+    $<TARGET_OBJECTS:st_render_core> $<TARGET_OBJECTS:st_gpu>)
+target_include_directories(st_render_test PRIVATE port/include)
+target_compile_options(st_render_test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+if(ST_SDL3)
+    target_compile_definitions(st_render_test PRIVATE ST_HAVE_GL=1)
+    target_link_libraries(st_render_test PRIVATE SDL3::SDL3)
+    if(WIN32)
+        add_custom_command(TARGET st_render_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:st_render_test>)
+    endif()
+endif()
+if(NOT WIN32)
+    target_link_libraries(st_render_test PRIVATE m)
+endif()
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_render)
+add_test(NAME st_render_test COMMAND st_render_test ${CMAKE_BINARY_DIR}/test_render)
+set_tests_properties(st_render_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- Tests ---------------------------------------------------------------------------------------
 # (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last
@@ -519,6 +566,27 @@ set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) f
 if(ST_TEST_DISC)
     add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
         --max-vblanks 20000)
+    # the renderers (docs/M2_CORE.md): the oracle and the native renderer each boot and draw; the native
+    # one also through its frame dumps and VRAM view; the comparison harness runs and reports
+    foreach(r oracle native)
+        add_test(NAME boot_headless_${r} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+            --frames 300 --max-vblanks 20000 --renderer ${r})
+    endforeach()
+    add_test(NAME render_native_dump COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 200 --max-vblanks 20000 --renderer native --render-debug vram --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump
+        --dump-every 100)
+    # in the comparison build the oracle draws only the paths asked for (the census classifies its
+    # primitives): with none, both pictures are black and every picture matches. Later phases add
+    # their paths here (M2c: world on s_idle, s_walk, ...; docs/M2_CORE.md "Comparison")
+    add_test(NAME render_compare_none COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 200 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_none --draw-only none
+        --render-compare-every 10)
+    if(ST_STATE_COMPARE)
+        set_tests_properties(render_compare_none PROPERTIES PASS_REGULAR_EXPRESSION
+            "compare: [1-9][0-9]* pictures, 0 over the limit")
+    else()
+        set_tests_properties(render_compare_none PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures")
+    endif()
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
     add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
@@ -571,6 +639,10 @@ if(ST_TEST_DISC)
     # area 0 standing still, loaded at the start and in a run of its own
     st_state_test(area0 1000 2000 "--skip-frontend")
     st_state_test(area0_mid 1000 2000 "--skip-frontend" 300 "--skip-frontend")
+    # the same with the native renderer shown (its records are host memory, never in a state)
+    st_state_test(area0_native 1000 2000 "--skip-frontend;--renderer;native")
+    st_state_test(combat_native 400 1000 "--skip-frontend;--teleport;20;--renderer;native" start
+        "--skip-frontend;--renderer;native")
     # during an area change (its CD reads in flight) and just after it (the teleport, then none)
     st_state_test(area_loading 235 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
     st_state_test(area_changed 300 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")

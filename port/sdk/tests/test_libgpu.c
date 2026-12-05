@@ -41,6 +41,15 @@ void port_log(const char *format, ...) {
     va_end(args);
 }
 
+/* port/render's side of LIBGPU (port/include/port/render_record.h): the oracle draws */
+int render_oracle_draws(void) {
+    return 1;
+}
+void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int ofs_x, int ofs_y) {
+}
+void render_note_display(int x, int y, int w, int h, int rgb24) {
+}
+
 static int failures;
 
 #define CHECK(cond, ...)                                                                           \

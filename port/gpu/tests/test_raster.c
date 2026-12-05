@@ -27,6 +27,11 @@ void port_log(const char *format, ...) {
     va_end(args);
 }
 
+/* port/render's question to the oracle (port/include/port/render_record.h): it draws */
+int render_oracle_draws(void) {
+    return 1;
+}
+
 static int failures;
 
 #define CHECK(cond, ...)                                                                           \

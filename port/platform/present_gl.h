@@ -10,4 +10,8 @@ int present_gl_offscreen(void);
  * offscreen framebuffer) */
 void present_gl_draw(int target_w, int target_h);
 
+/* the framebuffer pictures go to: the offscreen one (and its size in *w, *h) when headless, else 0
+ * (the window; *w and *h untouched) */
+unsigned int present_gl_target(int *w, int *h);
+
 #endif

@@ -70,6 +70,7 @@ software at its own resolution, scaled 4:3 to the window
 | `--headless` | no window and no real-time pacing; a hidden offscreen GL context when there is one (tests, dumps; the comparison options imply it) |
 | `--dump-frames DIR` | write each frame the game shows (each `PutDispEnv`) as `DIR/frame_NNNNNN.png`, the display area at 1x |
 | `--dump-every N` | only every Nth frame shown (default 1) |
+| `--renderer oracle\|native` | what draws the picture: the reference renderer (default) or the native renderer (M2, in progress: black until its phases land). `--render-scale N`, `--ps1-look`, `--render-filter nearest\|bilinear`, `--render-debug vram`, `--render-settings FILE`, `--render-compare DIR`, `--draw-only PATHS`: [M2_CORE.md](M2_CORE.md), section 7. In native mode `--dump-frames` writes the native picture at its internal resolution |
 | `--load-state [VBLANK:]SLOT\|FILE` | load a save state at the start, or at that vblank ([SAVE_STATES.md](SAVE_STATES.md)) |
 | `--save-state-at VBLANK:SLOT\|FILE[,...]` | save a state at the end of that vblank (headless bug reports, tests) |
 | `--build-id` | print this build's id (a state loads only in the build that made it) and exit |
@@ -157,6 +158,11 @@ ctest --test-dir out/windows-clang --output-on-failure
 - `shop_warp_back_{44,45,46}` (with `ST_TEST_DISC`): a teleport into a shop; its keeper sends the new
   character away and the warp back must come back to area 0 (it hung after the XA line); in the
   comparison build also `tablet_warp`, the tablet in area 5 to the shop and back by `s_tablet`'s presses.
+- `st_render_test`: the native renderer's core (dirty VRAM tiles, tick factor, records, order) and,
+  with a GL context (skipped otherwise), native against the oracle on synthetic primitives at 1x in
+  the PS1 look; with `ST_TEST_DISC`, `boot_headless_{oracle,native}`, `render_native_dump`,
+  `render_compare_none` (the in-game comparison; in the comparison build both pictures black with
+  `--draw-only none`), `state_{area0,combat}_native` ([M2_CORE.md](M2_CORE.md), section 8).
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your

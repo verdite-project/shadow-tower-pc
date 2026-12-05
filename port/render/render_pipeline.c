@@ -1,0 +1,289 @@
+/*
+ * Record -> draw (port/render/render.h): every chunk of the newest record through its emitter
+ * into a list of primitives, then the depth and order rules of docs/M2_RENDERER_PLAN.md 2.5 into
+ * one vertex array and a few batches for the backend. Host code.
+ *
+ * Order, per layer (R_LAYER_SCENE, _HANDS, _2D, _OVERLAY, drawn in that order; depth is cleared
+ * before the hands):
+ * - scene and hands, modern: opaque primitives first, depth tested and written, in any order
+ *   (they are kept in insertion order, which batches them already: there is one texture and the
+ *   material is per vertex); then semi-transparent ones (and R_PRIM_NO_DEPTH ones) in the PS1's
+ *   order, depth tested, not written;
+ * - 2D and overlay, and every layer in the PS1 look: the PS1's order only, no depth.
+ * The PS1's order is the OT's: a higher ot_key first; within one key, the primitive added last
+ * first (addPrim inserts at the head), except R_PRIM_IMMEDIATE ones (DrawPrim: call order).
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include <port/host.h>
+#include "render.h"
+
+RPrim *render_list_add(RDrawList *l, int path) {
+    if (path < 0 || path >= 32 || !(l->path_mask & R_PATH_BIT(path))) {
+        return NULL;
+    }
+    if (l->count == l->cap) {
+        int cap = l->cap ? l->cap * 2 : 4096;
+        RPrim *p = realloc(l->prims, (size_t)cap * sizeof *p);
+        r_u32 *s = realloc(l->seq, (size_t)cap * sizeof *s);
+
+        if (p == NULL || s == NULL) {
+            if (p != NULL) {
+                l->prims = p;
+            }
+            if (s != NULL) {
+                l->seq = s;
+            }
+            l->dropped++;
+            return NULL;
+        }
+        l->prims = p;
+        l->seq = s;
+        l->cap = cap;
+    }
+    l->seq[l->count] = (r_u32)l->count;
+    memset(&l->prims[l->count], 0, sizeof l->prims[l->count]);
+    l->prims[l->count].path = (r_u8)path;
+    return &l->prims[l->count++];
+}
+
+/* ---- ordering ---------------------------------------------------------------------------------- */
+
+static const RDrawList *sort_list;
+
+static int ot_compare(const void *pa, const void *pb) {
+    int a = *(const int *)pa, b = *(const int *)pb;
+    const RPrim *x = &sort_list->prims[a], *y = &sort_list->prims[b];
+    int ix = (x->flags & R_PRIM_IMMEDIATE) != 0, iy = (y->flags & R_PRIM_IMMEDIATE) != 0;
+    r_u32 sx = sort_list->seq[a], sy = sort_list->seq[b];
+
+    if (x->ot_key != y->ot_key) {
+        return x->ot_key > y->ot_key ? -1 : 1; /* farther (higher) first */
+    }
+    if (ix != iy) {
+        return ix - iy; /* (not met: immediate primitives have a layer of their own) */
+    }
+    if (sx == sy) {
+        return 0;
+    }
+    if (ix) {
+        return sx < sy ? -1 : 1; /* DrawPrim: in call order */
+    }
+    return sx > sy ? -1 : 1; /* the OT: the last added is drawn first */
+}
+
+static int depth_layer(int layer, int ps1_look) {
+    return !ps1_look && (layer == R_LAYER_SCENE || layer == R_LAYER_HANDS);
+}
+
+static int is_ordered(const RPrim *p, int depth) {
+    return !depth || (p->flags & (R_PRIM_SEMI | R_PRIM_NO_DEPTH)) != 0;
+}
+
+int render_order(const RDrawList *list, int ps1_look, int *order, int *layer_first, int *opaque_end) {
+    int n = 0, layer, i;
+
+    for (layer = 0; layer < R_LAYER_COUNT; layer++) {
+        int depth = depth_layer(layer, ps1_look), start;
+
+        layer_first[layer] = n;
+        /* the opaque, depth-written part, in insertion order */
+        if (depth) {
+            for (i = 0; i < list->count; i++) {
+                if (list->prims[i].layer == layer && !is_ordered(&list->prims[i], 1)) {
+                    order[n++] = i;
+                }
+            }
+        }
+        opaque_end[layer] = n;
+        /* the rest in the PS1's order */
+        start = n;
+        for (i = 0; i < list->count; i++) {
+            if (list->prims[i].layer == layer && is_ordered(&list->prims[i], depth)) {
+                order[n++] = i;
+            }
+        }
+        sort_list = list;
+        qsort(order + start, (size_t)(n - start), sizeof *order, ot_compare);
+    }
+    layer_first[R_LAYER_COUNT] = n;
+    return n;
+}
+
+/* ---- vertices and batches ---------------------------------------------------------------------- */
+
+static int grow(void **p, int *cap, int need, size_t size) {
+    if (need <= *cap) {
+        return 1;
+    }
+    {
+        int c = *cap ? *cap : 4096;
+        void *q;
+
+        while (c < need) {
+            c *= 2;
+        }
+        q = realloc(*p, (size_t)c * size);
+        if (q == NULL) {
+            return 0;
+        }
+        *p = q;
+        *cap = c;
+    }
+    return 1;
+}
+
+static void put_vertex(RGpuVertex *o, const RPrim *p, const RVertex *v, const RVertex *colour, r_u16 flags) {
+    o->x = v->x;
+    o->y = v->y;
+    o->z = v->z;
+    o->u = v->u;
+    o->v = v->v;
+    o->r = colour->r;
+    o->g = colour->g;
+    o->b = colour->b;
+    o->a = 0;
+    o->tpage = p->tpage;
+    o->clut = p->clut;
+    o->flags = flags;
+    o->pad = 0;
+}
+
+static void add_batch(RDrawOut *out, int first, int count, int blend, int test, int write, int pass, int merge) {
+    RBatch *b;
+
+    if (merge && out->nbatches > 0) {
+        b = &out->batches[out->nbatches - 1];
+        if (b->first + b->count == first && b->blend == blend && b->depth_test == test && b->depth_write == write &&
+                b->pass == pass) {
+            b->count += count;
+            return;
+        }
+    }
+    if (!grow((void **)&out->batches, &out->cap_batches, out->nbatches + 1, sizeof *out->batches)) {
+        return;
+    }
+    b = &out->batches[out->nbatches++];
+    b->first = first;
+    b->count = count;
+    b->blend = (r_u8)blend;
+    b->depth_test = (r_u8)test;
+    b->depth_write = (r_u8)write;
+    b->pass = (r_u8)pass;
+}
+
+void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
+    static int *order;
+    static int order_cap;
+    int layer_first[R_LAYER_COUNT + 1], opaque_end[R_LAYER_COUNT];
+    int n, k, layer;
+    r_u32 i;
+
+    list->count = 0;
+    list->dropped = 0;
+    out->nverts = 0;
+    out->nbatches = 0;
+    if (ctx->cur != NULL) {
+        for (i = 0; i < ctx->cur->chunk_count; i++) {
+            const RChunk *c = render_chunk(ctx->cur, i);
+            const RenderEmitter *e;
+
+            if (c->emitter >= R_EMIT_COUNT) {
+                continue;
+            }
+            e = &render_emitters[c->emitter];
+            if (e->draw == NULL) {
+                continue;
+            }
+            e->draw(ctx, c, ctx->prev != NULL ? render_find_pair(ctx->prev, c->emitter, c->id) : NULL, list);
+        }
+    }
+    if (!grow((void **)&order, &order_cap, list->count, sizeof *order) ||
+            !grow((void **)&out->verts, &out->cap_verts, list->count * 6, sizeof *out->verts)) {
+        return;
+    }
+    n = render_order(list, ctx->settings->ps1_look, order, layer_first, opaque_end);
+    for (layer = 0; layer <= R_LAYER_COUNT; layer++) {
+        out->layer_first[layer] = 0;
+    }
+    layer = -1;
+    for (k = 0; k < n; k++) {
+        const RPrim *p = &list->prims[order[k]];
+        int depth, first = out->nverts, count, quad = (p->flags & R_PRIM_QUAD) != 0, merge = 1;
+        r_u16 flags = 0;
+        static const int tri[2][3] = { { 0, 1, 2 }, { 1, 2, 3 } };
+        int t, j;
+
+        /* a new layer starts a new batch (the backend clears depth between some) */
+        while (layer < R_LAYER_COUNT - 1 && k >= layer_first[layer + 1]) {
+            layer++;
+            out->layer_first[layer] = out->nbatches;
+            merge = 0;
+        }
+        depth = depth_layer(layer, ctx->settings->ps1_look);
+        if (p->space == R_SPACE_VIEW) {
+            flags |= RGV_VIEW;
+        }
+        if (p->flags & R_PRIM_TEXTURED) {
+            flags |= RGV_TEXTURED;
+            if (p->flags & R_PRIM_RAW) {
+                flags |= RGV_RAW;
+            }
+        }
+        if (p->flags & R_PRIM_SEMI) {
+            flags |= RGV_SEMI | (r_u16)((p->abr & 3) << RGV_ABR_SHIFT);
+        }
+        /* the PS1 dithers Gouraud-shaded and texture-blended primitives (RENDERER_ORACLE.md) */
+        if ((p->flags & R_PRIM_GOURAUD) || ((p->flags & R_PRIM_TEXTURED) && !(p->flags & R_PRIM_RAW))) {
+            flags |= RGV_DITHER;
+        }
+        for (t = 0; t < (quad ? 2 : 1); t++) {
+            for (j = 0; j < 3; j++) {
+                const RVertex *v = &p->v[tri[t][j]];
+
+                put_vertex(&out->verts[out->nverts++], p, v, (p->flags & R_PRIM_GOURAUD) ? v : &p->v[0], flags);
+            }
+        }
+        count = out->nverts - first;
+        {
+            int test = depth && !(p->flags & R_PRIM_NO_DEPTH);
+            int write = test && k < opaque_end[layer];
+
+            if (!(p->flags & R_PRIM_SEMI)) {
+                add_batch(out, first, count, RB_BLEND_OFF, test, write, RB_PASS_ALL, merge);
+            } else if ((p->abr & 3) == 2) {
+                /* B - F: the texels without STP opaque, then the STP ones subtracted (never merged
+                 * with neighbours: the two passes of one primitive stay together, in order) */
+                if (p->flags & R_PRIM_TEXTURED) {
+                    add_batch(out, first, count, RB_BLEND_OFF, test, 0, RB_PASS_OPAQUE_TEXELS, 0);
+                }
+                add_batch(out, first, count, RB_BLEND_SUB, test, 0, RB_PASS_SEMI_TEXELS, 0);
+            } else {
+                add_batch(out, first, count, (p->abr & 3) == 0 ? RB_BLEND_HALF : RB_BLEND_ADD, test, 0, RB_PASS_ALL,
+                    merge && !(k > 0 && (list->prims[order[k - 1]].abr & 3) == 2));
+            }
+        }
+    }
+    /* layers with no primitive start where the next one does */
+    for (layer = layer + 1; layer <= R_LAYER_COUNT; layer++) {
+        out->layer_first[layer] = out->nbatches;
+    }
+}
+
+void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniforms *u) {
+    int hands = out->layer_first[R_LAYER_HANDS];
+
+    if (out->nbatches == 0) {
+        return;
+    }
+    if (hands > 0) {
+        b->draw(out->verts, out->nverts, out->batches, hands, u);
+    }
+    if (out->layer_first[R_LAYER_HANDS + 1] > hands) {
+        b->clear_depth();
+    }
+    if (out->nbatches > hands) {
+        b->draw(out->verts, out->nverts, out->batches + hands, out->nbatches - hands, u);
+    }
+}

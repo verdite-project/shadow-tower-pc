@@ -1,0 +1,186 @@
+/*
+ * The native renderer (M2), host side: settings and options, the frame records' ring, the
+ * record -> draw pipeline, presentation, and the comparison harness. docs/M2_CORE.md is the guide;
+ * port/include/port/render_record.h is what game-side hooks call.
+ */
+#ifndef PORT_RENDER_H
+#define PORT_RENDER_H
+
+#include <stdint.h>
+
+#include <port/render_record.h>
+#include "render_backend.h"
+
+/* ---- settings ------------------------------------------------------------------------------- */
+
+typedef enum {
+    RENDER_ORACLE = 0, /* the M1 reference renderer is shown (default until the plan flips it) */
+    RENDER_NATIVE = 1, /* the native renderer is shown; the oracle never walks an OT */
+} RenderMode;
+
+enum {
+    RENDER_DEBUG_NONE = 0,
+    RENDER_DEBUG_VRAM, /* the VRAM store, 15-bit, over the picture */
+};
+
+typedef struct {
+    RenderMode mode;
+    int scale;            /* internal resolution: 0 the output's size, N: N x 240 (4:3) */
+    int ps1_look;         /* the PS1-look switch (docs/M2_RENDERER_PLAN.md 3): 1x, snapped, affine, OT order,
+                             15-bit with dither, nearest */
+    int filter_3d, filter_2d; /* RF_*: bilinear and nearest by default */
+    int debug;            /* RENDER_DEBUG_* */
+    unsigned int draw_only; /* R_PATH_BIT mask of the paths drawn (both renderers in compare mode) */
+    const char *compare_dir; /* --render-compare: oracle vs native at 1x PS1 look, per picture */
+    int compare_every;
+    double compare_limit; /* the share of pixels allowed over one 5-bit step (default 0.03) */
+    const char *settings_path; /* --render-settings FILE (a stub: key = value lines) */
+} RenderSettings;
+
+extern RenderSettings render_settings;
+
+/* main.c: --renderer, --render-scale, --ps1-look, --render-debug, --render-compare, --draw-only, ...
+ * 1: taken (advances *i) */
+int render_parse_option(int argc, char **argv, int *i);
+const char *render_usage(void);
+/* after the options: reads the settings file, checks combinations; 0: fine */
+int render_options_done(void);
+
+/* ---- frame records --------------------------------------------------------------------------- */
+
+/* a chunk's header in a record's arena; the payload follows, 8-byte aligned */
+typedef struct {
+    RId id;
+    r_u32 size;           /* payload bytes */
+    r_u16 emitter;        /* RenderEmitterId */
+    r_u16 path;           /* R_PATH_* of the emitter */
+    r_u32 seq;            /* insertion order in the record */
+    r_u32 pad;
+} RChunk;
+
+#define RENDER_RECORD_BYTES (4u << 20)
+#define RENDER_RECORD_CHUNKS 65536
+
+typedef struct {
+    r_u32 index;          /* records closed before this one (0, 1, ...) */
+    r_u32 vblank_open, vblank_close; /* the simulated vblanks it was opened and closed in */
+    uint64_t tick_ns;     /* the host time of the vblank that closed it (0 until stamped) */
+    int screen_w, screen_h;
+    RProjection proj;
+    int disp_x, disp_y, disp_w, disp_h, disp_rgb24; /* the display area when it closed */
+    r_u32 chunk_count;
+    r_u32 dropped;        /* chunks that did not fit */
+    r_u32 used;           /* arena bytes */
+    r_u32 offsets[RENDER_RECORD_CHUNKS]; /* each chunk's header */
+    unsigned char *arena;
+    /* pairing (host side, built when first asked): open addressing over (emitter, id) */
+    r_u32 *pair_slots;
+    r_u32 pair_cap;
+    int pair_built;
+} RFrame;
+
+static inline const RChunk *render_chunk(const RFrame *f, r_u32 i) {
+    return (const RChunk *)(const void *)(f->arena + f->offsets[i]);
+}
+static inline const void *render_chunk_payload(const RChunk *c) {
+    return (const void *)(c + 1);
+}
+
+/* allocates the ring (host, before the game starts; whatever renderer is selected) */
+void render_records_init(void);
+/* the newest closed record and the one before (NULL when there is none) */
+const RFrame *render_latest(void);
+const RFrame *render_previous(void);
+/* the chunk of `f` with this emitter and identity (NULL: none, or id 0) */
+const RChunk *render_find_pair(const RFrame *f, int emitter, RId id);
+/* forget every record (a save state was loaded, the program changed): the next picture snaps */
+void render_records_reset(void);
+/* (host, every vblank) stamps the records closed since the last call with `now_ns` */
+void render_records_stamp(uint64_t now_ns);
+/* records closed so far */
+r_u32 render_records_closed(void);
+
+/* Interpolation factor between render_previous() and render_latest() for a picture at `now_ns`,
+ * from their own timestamps: 0 shows the previous tick, 1 the latest. Never assumes a tick rate:
+ * t = (now - latest) / (latest - previous), clamped to 0..1; 1 when there is no previous record,
+ * when the interval is not positive or longer than `max_gap_ns` (a hitch, a load: snap). */
+float render_tick_factor(uint64_t prev_ns, uint64_t latest_ns, uint64_t now_ns, uint64_t max_gap_ns);
+
+/* ---- record -> draw ------------------------------------------------------------------------- */
+
+/* what emitters see while they turn a chunk into primitives */
+typedef struct {
+    const RFrame *cur, *prev; /* prev may be NULL */
+    float t;                  /* render_tick_factor (M2h interpolates with it; 1 until then) */
+    const RenderSettings *settings;
+} RDrawCtx;
+
+/* the primitives of one picture, before ordering */
+typedef struct {
+    RPrim *prims;
+    r_u32 *seq;               /* the order they were added in */
+    int count, cap;
+    unsigned int path_mask;   /* only these paths are kept (draw_only) */
+    int dropped;
+} RDrawList;
+
+/* a slot for one more primitive of `path` (NULL when the path is filtered out or the list is
+ * full); the caller fills every field but path */
+RPrim *render_list_add(RDrawList *l, int path);
+
+typedef struct {
+    const char *name;
+    int path;                 /* R_PATH_* */
+    /* turns one chunk of ctx->cur into primitives; `prev` is the same identity's chunk in
+     * ctx->prev (NULL: none, or not paired) */
+    void (*draw)(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+} RenderEmitter;
+
+/* render_emitters.c: indexed by RenderEmitterId */
+extern const RenderEmitter render_emitters[R_EMIT_COUNT];
+
+/* The draw pipeline (render_pipeline.c): every chunk of ctx->cur through its emitter, then the
+ * depth and order rules (docs/M2_RENDERER_PLAN.md 2.5), into vertices and batches. */
+typedef struct {
+    RGpuVertex *verts;
+    int nverts, cap_verts;
+    RBatch *batches;
+    int nbatches, cap_batches;
+    /* where each layer's batches start (R_LAYER_COUNT + 1 entries): the backend clears depth
+     * before R_LAYER_HANDS */
+    int layer_first[R_LAYER_COUNT + 1];
+} RDrawOut;
+
+void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out);
+/* the ordering alone, for tests: fills `order` with indices into list->prims in drawing order
+ * and returns how many; opaque_end gets, per layer, where the depth-written part ends */
+int render_order(const RDrawList *list, int ps1_look, int *order, int *layer_first, int *opaque_end);
+void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniforms *u);
+
+/* ---- presentation (render.c) ----------------------------------------------------------------- */
+
+/* the platform's GL context is current: start the backend (es: GLES 3.0); 0: ready */
+int render_init(int es);
+void render_shutdown(void);
+int render_ready(void);
+/* draws the picture into framebuffer `fbo` (0: the window) of target_w x target_h, with the OSD;
+ * now_ns is the picture's time (real, or simulated when headless) */
+void render_present(unsigned int fbo, int target_w, int target_h, uint64_t now_ns);
+/* a frame was shown (PutDispEnv): native --dump-frames and --render-compare work here; n is the
+ * frames-shown count before it */
+void render_frame_shown(unsigned int n);
+/* the comparison's summary (at exit) */
+void render_report(void);
+
+/* render_compare.c: per-pixel comparison of two RGBA8 pictures of the same size at 5-bit
+ * precision. A pixel is "off" when a channel differs by more than one 5-bit step; "edge" off
+ * pixels are those with a matching pixel within one pixel (coverage differences along edges) */
+typedef struct {
+    int w, h;
+    long total, same, one_step, off, off_edge; /* one_step: at most one 5-bit step off ("near") */
+    double off_share;         /* (off - off_edge) / total */
+} RCompareStats;
+void render_compare_rgba(const unsigned char *a, const unsigned char *b, int w, int h, RCompareStats *s,
+    unsigned char *heat /* NULL or w*h*4: black same, blue near, red off, yellow edge */);
+
+#endif

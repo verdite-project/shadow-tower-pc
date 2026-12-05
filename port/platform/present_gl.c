@@ -193,6 +193,14 @@ int present_gl_offscreen(void) {
     return 0;
 }
 
+unsigned int present_gl_target(int *w, int *h) {
+    if (fbo != 0) {
+        *w = fbo_w;
+        *h = fbo_h;
+    }
+    return fbo;
+}
+
 void present_gl_draw(int target_w, int target_h) {
     int w, h, vw, vh;
 
@@ -200,6 +208,7 @@ void present_gl_draw(int target_w, int target_h) {
         target_w = fbo_w;
         target_h = fbo_h;
     }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo); /* (the native renderer binds its own targets) */
     glViewport(0, 0, target_w, target_h);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);

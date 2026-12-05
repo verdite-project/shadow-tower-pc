@@ -1,0 +1,94 @@
+/*
+ * The native renderer's GPU backend interface (port/render). Host code.
+ *
+ * The renderer core (records, ordering, batching) is API-neutral: it hands the backend one vertex
+ * array per picture, cut into batches that differ only in fixed-function state (blend, depth,
+ * pass). One backend exists, OpenGL 3.3 core / OpenGL ES 3.0 (render_gl.c); the interface is kept
+ * small so that a Vulkan one can be added if a measured need appears (docs/M2_RENDERER_PLAN.md 2.4).
+ */
+#ifndef PORT_RENDER_BACKEND_H
+#define PORT_RENDER_BACKEND_H
+
+#include <port/render_record.h>
+#include "vram_store.h"
+
+/* one vertex as the GPU sees it: 32 bytes */
+typedef struct {
+    float x, y, z;
+    float u, v;
+    r_u8 r, g, b, a;
+    r_u16 tpage, clut;
+    r_u16 flags; /* RGV_* */
+    r_u16 pad;
+} RGpuVertex;
+
+/* RGpuVertex.flags */
+enum {
+    RGV_VIEW = 1 << 0,       /* R_SPACE_VIEW: project with RUniforms.proj */
+    RGV_TEXTURED = 1 << 1,
+    RGV_RAW = 1 << 2,
+    RGV_SEMI = 1 << 3,
+    RGV_ABR_SHIFT = 4,       /* bits 4-5: the semi-transparency mode */
+    RGV_DITHER = 1 << 6,     /* gouraud or texture-blended: the PS1 dithers it (PS1 look) */
+};
+
+/* fixed-function state of a batch */
+enum {
+    RB_BLEND_OFF = 0,        /* opaque */
+    RB_BLEND_HALF,           /* mode 0, B/2 + F/2: SRC_ALPHA, ONE_MINUS_SRC_ALPHA (alpha 0.5 where STP) */
+    RB_BLEND_ADD,            /* modes 1 and 3, B + F (F/4): ONE, ONE_MINUS_SRC_ALPHA (alpha 0 where STP) */
+    RB_BLEND_SUB,            /* mode 2's STP part, B - F: REVERSE_SUBTRACT, ONE, ONE */
+};
+enum {
+    RB_PASS_ALL = 0,         /* every fragment (STP decides the alpha) */
+    RB_PASS_OPAQUE_TEXELS,   /* only texels without STP (mode 2, first pass) */
+    RB_PASS_SEMI_TEXELS,     /* only STP texels, or untextured (mode 2, second pass) */
+};
+
+typedef struct {
+    int first, count;        /* vertices (triangles: count is a multiple of 3) */
+    r_u8 blend;              /* RB_BLEND_* */
+    r_u8 depth_test, depth_write;
+    r_u8 pass;               /* RB_PASS_* */
+} RBatch;
+
+/* texture filtering in the indexed-texture shader */
+enum {
+    RF_NEAREST = 0,
+    RF_BILINEAR = 1,
+};
+
+typedef struct {
+    float screen_w, screen_h; /* the logical screen (320x240 or 640x240) */
+    RProjection proj;
+    int ps1_look;             /* snap to the logical pixel grid, affine texturing, 15-bit colour, dither */
+    int filter;               /* RF_* for textured faces */
+    float near_z, far_z;      /* the depth range of R_SPACE_VIEW (GTE units) */
+} RUniforms;
+
+typedef struct RenderBackend {
+    const char *name;
+    /* on the current context (es: OpenGL ES 3.0); 0: ready */
+    int (*init)(int es);
+    void (*shutdown)(void);
+    /* copies these rectangles of the VRAM store into the GPU's mirror */
+    void (*upload_vram)(const unsigned short *vram, const VramRect *rects, int n);
+    /* binds render target `slot` (0: the picture, 1: the comparison's 1x target), sized w x h
+     * (reallocated when it changes), cleared to rgb and depth; 0: ready */
+    int (*begin)(int slot, int w, int h, const float clear_rgb[3]);
+    void (*clear_depth)(void);
+    void (*draw)(const RGpuVertex *v, int nverts, const RBatch *batches, int nbatches, const RUniforms *u);
+    /* the whole VRAM as 15-bit colour over the target (the --render-debug vram view) */
+    void (*vram_view)(void);
+    /* target `slot` as RGBA8 rows, top row first, into out (at most max_bytes); 0: done */
+    int (*read_rgba)(int slot, unsigned char *out, int max_bytes, int *w, int *h);
+    /* draws target slot 0 into framebuffer `fbo` (0: the window) at (x, y, w, h) of a target
+     * full_w x full_h (cleared black first), filtered (nearest when `nearest`), then the overlay
+     * (RGBA8, top row first, its alpha blended) over the same rectangle when not NULL */
+    void (*present)(unsigned int fbo, int full_w, int full_h, int x, int y, int w, int h, int nearest,
+        const unsigned char *overlay, int overlay_w, int overlay_h);
+} RenderBackend;
+
+extern const RenderBackend render_backend_gl;
+
+#endif

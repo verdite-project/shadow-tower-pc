@@ -1,0 +1,175 @@
+/*
+ * The native renderer's frame records (M2, port/render; docs/M2_CORE.md is the guide).
+ *
+ * The game's drawers keep running unchanged; at hook points (KF_PORT_HOOK in the decomp, or
+ * LIBGPU) the port copies what they were given into a per-tick FRAME RECORD. The record is plain
+ * data owned by the host: the game never reads it, it is never in a save state, and the renderer
+ * draws from it as many times as it likes (in-between pictures, comparisons).
+ *
+ * A record is a list of CHUNKS. Each chunk belongs to one EMITTER (an entry of RenderEmitterId:
+ * the code that knows how to turn that chunk into drawable primitives), carries a stable IDENTITY
+ * (RId: what in the game it is, for pairing the same thing across two ticks) and an
+ * emitter-defined payload. Later phases add emitters (world blocks, model parts, 2D items, frame
+ * ops); this file and port/render/render_emitters.c are where they are listed.
+ *
+ * Safe to include from game-side code: no host headers, no `long` (game code is compiled with
+ * long as int on Linux).
+ */
+#ifndef PORT_RENDER_RECORD_H
+#define PORT_RENDER_RECORD_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 64 bits whatever `long` is: the game's units are compiled with -Dlong=int on Linux */
+typedef unsigned int r_u64 __attribute__((mode(DI)));
+typedef unsigned int r_u32;
+typedef unsigned short r_u16;
+typedef unsigned char r_u8;
+
+/* ---- identity --------------------------------------------------------------------------------
+ * What a chunk is in the game, stable from one tick to the next while it is the same thing:
+ * kind (below), slot (the owner's index in its table), model (the model slot drawn) and part
+ * (part or node index, or a face group). Two chunks of consecutive records with the same emitter
+ * and the same RId are the same thing, moved (docs/M2_RENDERER_PLAN.md 2.2 "Identity"). 0: none
+ * (never paired). */
+typedef r_u64 RId;
+enum {
+    R_KIND_NONE = 0,
+    R_KIND_TEST,       /* synthetic records (tests) */
+    R_KIND_DEBUG,      /* the renderer's own debug items */
+    R_KIND_WORLD,      /* M2c: map blocks (slot: block index) */
+    R_KIND_CREATURE,   /* M2d: vis_table_a.entries, 64 slots */
+    R_KIND_SHADOW,     /* M2d: a creature's shadow (slot: the creature's) */
+    R_KIND_OBJECT,     /* M2d: AreaObjects, 240 */
+    R_KIND_ITEM,       /* M2d: ground items */
+    R_KIND_EFFECT,     /* M2d: effects.slots, 128 */
+    R_KIND_PLACEMENT,  /* M2d: placement objects */
+    R_KIND_HANDS,      /* M2d: the first-person weapon (slot 0) and shield (slot 1) */
+    R_KIND_UI,         /* M2e: 2D items (slot: the helper, part: its sequence in the tick) */
+    R_KIND_FRAME,      /* M2e: frame ops */
+    R_KIND_FRONTEND,   /* M2f: DrawPrim items, movie frames */
+    R_KIND_COUNT
+};
+#define R_ID(kind, slot, model, part)                                                              \
+    ((RId)(kind) << 56 | (RId)((slot) & 0xffff) << 32 | (RId)((model) & 0xffff) << 16 | (RId)((part) & 0xffff))
+#define R_ID_KIND(id) ((int)((id) >> 56))
+#define R_ID_SLOT(id) ((int)(((id) >> 32) & 0xffff))
+#define R_ID_MODEL(id) ((int)(((id) >> 16) & 0xffff))
+#define R_ID_PART(id) ((int)((id) & 0xffff))
+
+/* ---- draw paths --------------------------------------------------------------------------------
+ * The classes of the census (tools/draw-census) and of the plan's phases. --draw-only filters by
+ * path in both renderers, so a path can be compared alone (docs/M2_CORE.md "Comparison"). */
+enum {
+    R_PATH_WORLD = 0,  /* M2c */
+    R_PATH_MODEL,      /* M2d: creatures, shadows, objects, items, hands */
+    R_PATH_EFFECT,     /* M2d: effects and placements */
+    R_PATH_2D,         /* M2e: text, HUD, windows, menus, fades */
+    R_PATH_FRONTEND,   /* M2f: STR/TITLE/OPTXT/END DrawPrim, movies */
+    R_PATH_OTHER,      /* the oracle's primitives no class claims (census "static", unattributed) */
+    R_PATH_DEBUG,      /* the renderer's own (never in the oracle) */
+    R_PATH_TEST,       /* synthetic records */
+    R_PATH_COUNT
+};
+#define R_PATH_BIT(p) (1u << (p))
+#define R_PATH_ALL 0xffffffffu
+
+/* ---- emitters ----------------------------------------------------------------------------------
+ * One per kind of chunk payload. The table that maps each to its code is
+ * port/render/render_emitters.c; a phase adds its enum value here and its row there. */
+typedef enum {
+    R_EMIT_PRIM = 0,   /* M2b: one ready primitive (RPrim below): tests, debug, and any phase whose
+                          items need no per-picture work */
+    /* M2c: R_EMIT_WORLD_BLOCK, ...; M2d: R_EMIT_MODEL_PART, ...; M2e: R_EMIT_ITEM_2D, ... */
+    R_EMIT_COUNT
+} RenderEmitterId;
+
+/* ---- primitives --------------------------------------------------------------------------------
+ * What emitters produce for drawing (and what an R_EMIT_PRIM chunk holds): a triangle or a quad
+ * (vertices 0,1,2 and 1,2,3, the PS1's order), in one of two spaces:
+ *  - R_SPACE_SCREEN: x, y in the drawing environment's logical pixels (320x240, or 640x240 on the
+ *    high-resolution menu pages: the record's screen_w/h), z unused;
+ *  - R_SPACE_VIEW: camera space in GTE units (x right, y down, z forward, the GTE's own axes after
+ *    the rotation and translation), projected by the GPU as the GTE does: sx = ofs_x + H * x / z
+ *    (the record's RProjection). Vertices behind the near plane are clipped, not dropped.
+ * Colours are the PS1's: 0x80 is 1.0 for textured (modulated) primitives, so (texel * c) >> 7. */
+enum {
+    R_SPACE_SCREEN = 0,
+    R_SPACE_VIEW = 1,
+};
+/* layers, drawn in this order (docs/M2_RENDERER_PLAN.md 2.5) */
+enum {
+    R_LAYER_SCENE = 0, /* world, models, effects: opaque faces with depth, then semi faces in OT order */
+    R_LAYER_HANDS,     /* the first-person models: depth cleared first, same rules */
+    R_LAYER_2D,        /* 2D, in the PS1's order, no depth */
+    R_LAYER_OVERLAY,   /* the renderer's own (debug views); the OSD is drawn after everything */
+    R_LAYER_COUNT
+};
+/* flags */
+enum {
+    R_PRIM_QUAD = 1 << 0,       /* 4 vertices, else 3 */
+    R_PRIM_TEXTURED = 1 << 1,   /* sampled from VRAM through tpage/clut */
+    R_PRIM_RAW = 1 << 2,        /* textured without modulation (the PS1's "raw texture" bit) */
+    R_PRIM_GOURAUD = 1 << 3,    /* per-vertex colour (else vertex 0's): also decides PS1 dithering */
+    R_PRIM_SEMI = 1 << 4,       /* semi-transparent: abr is the mode; textured: only where STP is set */
+    R_PRIM_IMMEDIATE = 1 << 5,  /* drawn in call order (DrawPrim), not the OT's reverse insertion */
+    R_PRIM_NO_DEPTH = 1 << 6,   /* (scene layers) neither test nor write depth */
+};
+
+typedef struct {
+    float x, y, z;
+    float u, v;            /* texel coordinates within the page, 0..255 */
+    r_u8 r, g, b, a;       /* a unused (0) */
+} RVertex;
+
+typedef struct {
+    r_u16 flags;           /* R_PRIM_* */
+    r_u8 space;            /* R_SPACE_* */
+    r_u8 layer;            /* R_LAYER_* */
+    r_u8 abr;              /* semi-transparency mode 0..3 (B/2+F/2, B+F, B-F, B+F/4) */
+    r_u8 path;             /* R_PATH_* (set by the pipeline from the chunk's emitter if 0xff) */
+    r_u16 tpage;           /* the PS1 texpage halfword: bits 0-3 x/64, 4 y/256, 7-8 depth (0 4-bit,
+                              1 8-bit, 2 15-bit); bits 5-6 (its ABR) are not used, abr is */
+    r_u16 clut;            /* the PS1 CLUT halfword: x/16 in bits 0-5, y in bits 6-14 */
+    r_u16 pad;
+    int ot_key;            /* the game's OT index: higher is drawn first (farther) */
+    RVertex v[4];
+} RPrim;
+
+/* the GTE's projection for R_SPACE_VIEW (per record: the game sets it with SetGeomScreen /
+ * SetGeomOffset; the world hooks fill it) */
+typedef struct {
+    float h;               /* projection plane distance (300 in play) */
+    float ofs_x, ofs_y;    /* the screen centre in logical pixels (160,120) */
+} RProjection;
+
+/* ---- recording (callable from game-side hooks) -----------------------------------------------
+ * Between port_hook_frame_begin and port_hook_frame_draw (the decomp's gfx_begin_frame and
+ * gfx_draw_ot) a record is open. render_rec_alloc appends a chunk and returns its payload
+ * (8-byte aligned, uninitialised), or NULL when no record is open or the record is full (the
+ * chunk is dropped and counted). Hooks must do the same work whatever renderer is selected (they
+ * run on the game's stack; see docs/M2_CORE.md "Hooks"), so they always record. */
+void *render_rec_alloc(RenderEmitterId emitter, RId id, r_u32 size);
+/* an R_EMIT_PRIM chunk holding a copy of *p (path 0xff: from the emitter) */
+void render_rec_prim(RId id, const RPrim *p);
+/* the record's view: logical screen size and projection (default 320x240, H 300 at 160,120) */
+void render_rec_screen(int w, int h);
+void render_rec_projection(const RProjection *p);
+/* a monotonically increasing number per chunk in the open record (insertion order) */
+r_u32 render_rec_seq(void);
+
+/* LIBGPU's observations (port/sdk/gpu.c): the drawing environment and the display area */
+void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int ofs_x, int ofs_y);
+void render_note_display(int x, int y, int w, int h, int rgb24);
+
+/* the selected renderer, for LIBGPU: whether the oracle should walk ordering tables and draw
+ * DrawPrim primitives (oracle and compare modes) */
+int render_oracle_draws(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -10,6 +10,7 @@
 #include <LIBGTE.H>
 #include <MEMORY.H>
 #include <port/stubs.h>
+#include <port/render_record.h>
 #include "../gpu/gpu.h"
 #ifdef PORT_DRAW_CENSUS /* the comparison build (tools/draw-census) */
 #include <port/draw_census.h>
@@ -144,11 +145,18 @@ int DrawSync(int mode) {
  * drew it while the CPU went on. The game waits with DrawSync before it touches the packets
  * again, so nothing it can see differs. */
 void DrawOTag(u_long *p) {
-    gpu_draw_otag(p);
+    if (render_oracle_draws()) {
+        gpu_draw_otag(p);
+    } else if (gpu_census_walk_hook) {
+        gpu_census_otag(p); /* --renderer native: the census still counts what was built (nothing drawn) */
+    }
 }
 
+/* (--renderer native: the native renderer draws the front end's primitives from M2f) */
 void DrawPrim(void *p) {
-    gpu_draw_prim(p);
+    if (render_oracle_draws()) {
+        gpu_draw_prim(p);
+    }
 }
 
 /* GP0(E2h)'s window from a RECT (0 for none) */
@@ -190,6 +198,7 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
         code[n++] = ((u_long)(u_short)h << 16) | (u_short)w;
     }
     gpu_gp0((const unsigned int *)code, n);
+    render_note_draw_env(env->clip.x, env->clip.y, env->clip.w, env->clip.h, env->ofs[0], env->ofs[1]);
     return env;
 }
 
@@ -199,6 +208,7 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
  * frame (counted, and dumped with --dump-frames). */
 DISPENV *PutDispEnv(DISPENV *env) {
     gpu_set_display(env->disp.x, env->disp.y, env->disp.w, env->disp.h, env->isinter, env->isrgb24);
+    render_note_display(env->disp.x, env->disp.y, env->disp.w, env->disp.h, env->isrgb24);
     gpu_frame_shown();
     return env;
 }

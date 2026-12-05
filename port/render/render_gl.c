@@ -1,0 +1,719 @@
+/*
+ * The native renderer's OpenGL 3.3 core / OpenGL ES 3.0 backend (port/render/render_backend.h).
+ * Host code, on the platform's context (port/platform/platform_sdl.c); functions are loaded
+ * through SDL.
+ *
+ * - VRAM: one 1024x512 R16UI texture, the VRAM store's mirror, updated by dirty rectangles.
+ * - The indexed-texture shader: 4-bit and 8-bit texels looked up through their CLUT at sample time,
+ *   15-bit direct; texel 0x0000 transparent; modulation (texel * colour) >> 7 unless raw;
+ *   semi-transparency by the texel's STP bit (docs/M2_RENDERER_PLAN.md 2.5's table); nearest or
+ *   bilinear filtering on the indexed data.
+ * - Projection: R_SPACE_VIEW vertices are projected as the GTE does (sx = ofs + H * x / z), in
+ *   float, with perspective-correct interpolation and a depth buffer; the PS1 look snaps to the
+ *   logical pixel grid and interpolates affinely (uv * w trick, as GLES 3.0 has no noperspective).
+ * - Targets: two offscreen render targets (the picture and the comparison's 1x picture), RGBA8
+ *   colour plus a 24-bit depth renderbuffer; presentation scales target 0 into the window (or the
+ *   headless framebuffer), 4:3 letterboxed, with the OSD overlay.
+ */
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <SDL3/SDL.h>
+
+#include "render_backend.h"
+
+typedef unsigned int GLenum, GLuint, GLbitfield;
+typedef int GLint, GLsizei;
+typedef float GLfloat;
+typedef char GLchar;
+typedef unsigned char GLubyte, GLboolean;
+typedef ptrdiff_t GLsizeiptr, GLintptr;
+#ifdef _WIN32
+#define GLCALL __stdcall
+#else
+#define GLCALL
+#endif
+
+#define GL_DEPTH_BUFFER_BIT 0x0100
+#define GL_COLOR_BUFFER_BIT 0x4000
+#define GL_TRIANGLES 0x0004
+#define GL_ZERO 0
+#define GL_ONE 1
+#define GL_SRC_ALPHA 0x0302
+#define GL_ONE_MINUS_SRC_ALPHA 0x0303
+#define GL_LEQUAL 0x0203
+#define GL_GEQUAL 0x0206
+#define GL_LESS 0x0201
+#define GL_CULL_FACE 0x0B44
+#define GL_DEPTH_TEST 0x0B71
+#define GL_BLEND 0x0BE2
+#define GL_SCISSOR_TEST 0x0C11
+#define GL_UNPACK_ALIGNMENT 0x0CF5
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#define GL_PACK_ALIGNMENT 0x0D05
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_UNSIGNED_BYTE 0x1401
+#define GL_UNSIGNED_SHORT 0x1403
+#define GL_FLOAT 0x1406
+#define GL_RGBA 0x1908
+#define GL_RED_INTEGER 0x8D94
+#define GL_NEAREST 0x2600
+#define GL_LINEAR 0x2601
+#define GL_TEXTURE_MAG_FILTER 0x2800
+#define GL_TEXTURE_MIN_FILTER 0x2801
+#define GL_TEXTURE_WRAP_S 0x2802
+#define GL_TEXTURE_WRAP_T 0x2803
+#define GL_CLAMP_TO_EDGE 0x812F
+#define GL_FUNC_ADD 0x8006
+#define GL_FUNC_REVERSE_SUBTRACT 0x800B
+#define GL_RGBA8 0x8058
+#define GL_R16UI 0x8234
+#define GL_TEXTURE0 0x84C0
+#define GL_TEXTURE1 0x84C1
+#define GL_ARRAY_BUFFER 0x8892
+#define GL_STREAM_DRAW 0x88E0
+#define GL_FRAGMENT_SHADER 0x8B30
+#define GL_VERTEX_SHADER 0x8B31
+#define GL_COMPILE_STATUS 0x8B81
+#define GL_LINK_STATUS 0x8B82
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#define GL_FRAMEBUFFER 0x8D40
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#define GL_FRAMEBUFFER_BINDING 0x8CA6
+#define GL_RENDERBUFFER 0x8D41
+#define GL_DEPTH_COMPONENT24 0x81A6
+
+#define GL_FUNCTIONS(X)                                                                            \
+    X(void, Viewport, (GLint x, GLint y, GLsizei w, GLsizei h))                                    \
+    X(void, ClearColor, (GLfloat r, GLfloat g, GLfloat b, GLfloat a))                              \
+    X(void, ClearDepthf, (GLfloat d))                                                              \
+    X(void, Clear, (GLbitfield mask))                                                              \
+    X(void, Enable, (GLenum cap))                                                                  \
+    X(void, Disable, (GLenum cap))                                                                 \
+    X(void, DepthFunc, (GLenum func))                                                              \
+    X(void, DepthMask, (GLboolean flag))                                                           \
+    X(void, BlendFunc, (GLenum s, GLenum d))                                                       \
+    X(void, BlendEquation, (GLenum mode))                                                          \
+    X(void, GetIntegerv, (GLenum pname, GLint * data))                                             \
+    X(void, GenTextures, (GLsizei n, GLuint * textures))                                           \
+    X(void, DeleteTextures, (GLsizei n, const GLuint *textures))                                   \
+    X(void, BindTexture, (GLenum target, GLuint texture))                                          \
+    X(void, ActiveTexture, (GLenum unit))                                                          \
+    X(void, TexParameteri, (GLenum target, GLenum pname, GLint param))                             \
+    X(void, PixelStorei, (GLenum pname, GLint param))                                              \
+    X(void, TexImage2D, (GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLint border, \
+                            GLenum format, GLenum type, const void *data))                         \
+    X(void, TexSubImage2D, (GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,    \
+                               GLenum format, GLenum type, const void *data))                      \
+    X(void, ReadPixels, (GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void *data)) \
+    X(GLuint, CreateShader, (GLenum type))                                                         \
+    X(void, DeleteShader, (GLuint shader))                                                         \
+    X(void, ShaderSource, (GLuint shader, GLsizei count, const GLchar *const *source, const GLint *length)) \
+    X(void, CompileShader, (GLuint shader))                                                        \
+    X(void, GetShaderiv, (GLuint shader, GLenum pname, GLint * params))                            \
+    X(void, GetShaderInfoLog, (GLuint shader, GLsizei size, GLsizei * length, GLchar * log))       \
+    X(GLuint, CreateProgram, (void))                                                               \
+    X(void, AttachShader, (GLuint program, GLuint shader))                                         \
+    X(void, LinkProgram, (GLuint program))                                                         \
+    X(void, GetProgramiv, (GLuint program, GLenum pname, GLint * params))                          \
+    X(void, GetProgramInfoLog, (GLuint program, GLsizei size, GLsizei * length, GLchar * log))     \
+    X(void, UseProgram, (GLuint program))                                                          \
+    X(GLint, GetUniformLocation, (GLuint program, const GLchar *name))                             \
+    X(void, Uniform1i, (GLint location, GLint value))                                              \
+    X(void, Uniform1f, (GLint location, GLfloat a))                                                \
+    X(void, Uniform2f, (GLint location, GLfloat a, GLfloat b))                                     \
+    X(void, Uniform3f, (GLint location, GLfloat a, GLfloat b, GLfloat c))                              X(void, Uniform4f, (GLint location, GLfloat a, GLfloat b, GLfloat c, GLfloat d))               \
+    X(void, GenVertexArrays, (GLsizei n, GLuint * arrays))                                         \
+    X(void, BindVertexArray, (GLuint array))                                                       \
+    X(void, GenBuffers, (GLsizei n, GLuint * buffers))                                             \
+    X(void, BindBuffer, (GLenum target, GLuint buffer))                                            \
+    X(void, BufferData, (GLenum target, GLsizeiptr size, const void *data, GLenum usage))          \
+    X(void, EnableVertexAttribArray, (GLuint index))                                               \
+    X(void, VertexAttribPointer, (GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, \
+                                     const void *pointer))                                         \
+    X(void, VertexAttribIPointer, (GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer)) \
+    X(void, DrawArrays, (GLenum mode, GLint first, GLsizei count))                                 \
+    X(void, GenFramebuffers, (GLsizei n, GLuint * framebuffers))                                   \
+    X(void, BindFramebuffer, (GLenum target, GLuint framebuffer))                                  \
+    X(void, FramebufferTexture2D, (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, \
+                                      GLint level))                                                \
+    X(GLenum, CheckFramebufferStatus, (GLenum target))                                             \
+    X(void, GenRenderbuffers, (GLsizei n, GLuint * renderbuffers))                                 \
+    X(void, BindRenderbuffer, (GLenum target, GLuint renderbuffer))                                \
+    X(void, RenderbufferStorage, (GLenum target, GLenum internal, GLsizei w, GLsizei h))           \
+    X(void, FramebufferRenderbuffer, (GLenum target, GLenum attachment, GLenum rbtarget, GLuint rb))
+
+#define DECLARE(ret, name, args) static ret(GLCALL *gl##name) args;
+GL_FUNCTIONS(DECLARE)
+#undef DECLARE
+
+/* ---- shaders ---------------------------------------------------------------------------------- */
+
+static const char *scene_vs =
+    "layout(location = 0) in vec3 a_pos;\n"
+    "layout(location = 1) in vec2 a_uv;\n"
+    "layout(location = 2) in vec4 a_color;\n"
+    "layout(location = 3) in uvec4 a_info; /* tpage, clut, flags */\n"
+    "uniform vec2 u_screen;   /* the logical screen */\n"
+    "uniform vec3 u_proj;     /* H, ofs_x, ofs_y */\n"
+    "uniform vec2 u_depth;    /* near, far (camera-space z) */\n"
+    "uniform int u_ps1;\n"
+    "/* a PS1 pixel is sampled at its corner, GL's at its centre: geometry moves by half a pixel. A\n"
+    " * little less, so that edges never pass exactly through a centre: the PS1 keeps top and left\n"
+    " * edges' pixels, and the picture is drawn upside down in GL's window space, where top and\n"
+    " * bottom swap in the tie rule */\n"
+    "const float PIX = 0.5 - 1.0 / 256.0;\n"
+    "out vec4 v_color;\n"
+    "out vec3 v_uvq;\n"
+    "flat out uvec4 v_info;\n"
+    "void main() {\n"
+    "    uint flags = a_info.z;\n"
+    "    vec4 clip;\n"
+    "    if ((flags & 1u) != 0u) {\n"
+    "        /* the GTE's projection: sx = ofs + H * x / z, in homogeneous form (w = z) so the GPU\n"
+    "         * clips at the near plane and interpolates with perspective */\n"
+    "        float z = a_pos.z;\n"
+    "        float n = u_depth.x, f = u_depth.y;\n"
+    "        if (u_ps1 != 0) {\n"
+    "            /* the PS1 look: projected on the CPU's grid (whole logical pixels), affine */\n"
+    "            float zz = max(z, n);\n"
+    "            vec2 s = floor(u_proj.yz + u_proj.x * a_pos.xy / zz) + PIX;\n"
+    "            clip = vec4(s.x / u_screen.x * 2.0 - 1.0, 1.0 - s.y / u_screen.y * 2.0, 0.0, 1.0);\n"
+    "            clip *= zz;\n"
+    "            clip.z = ((f + n) * zz - 2.0 * f * n) / (f - n);\n"
+    "        } else {\n"
+    "            vec2 s = u_proj.yz * z + u_proj.x * a_pos.xy + PIX * z;\n"
+    "            clip = vec4(s.x / u_screen.x * 2.0 - z, z - s.y / u_screen.y * 2.0,\n"
+    "                ((f + n) * z - 2.0 * f * n) / (f - n), z);\n"
+    "        }\n"
+    "    } else {\n"
+    "        /* logical pixels; +0.5: a PS1 pixel is sampled at its corner, GL's at its centre */\n"
+    "        vec2 s = a_pos.xy + PIX;\n"
+    "        clip = vec4(s.x / u_screen.x * 2.0 - 1.0, 1.0 - s.y / u_screen.y * 2.0, 0.0, 1.0);\n"
+    "    }\n"
+    "    gl_Position = clip;\n"
+    "    /* affine in the PS1 look: interpolate (uv * w, w), divide per fragment */\n"
+    "    float q = u_ps1 != 0 ? clip.w : 1.0;\n"
+    "    v_uvq = vec3(a_uv * q, q);\n"
+    "    v_color = a_color * q;\n"
+    "    v_info = a_info;\n"
+    "}\n";
+
+static const char *scene_fs =
+    "in vec4 v_color;\n"
+    "in vec3 v_uvq;\n"
+    "flat in uvec4 v_info;\n"
+    "uniform usampler2D u_vram;\n"
+    "uniform int u_ps1;\n"
+    "uniform int u_filter;  /* 0 nearest, 1 bilinear */\n"
+    "uniform int u_pass;    /* 0 all, 1 texels without STP only, 2 STP texels only */\n"
+    "uniform float u_target_h;\n"
+    "out vec4 o_color;\n"
+    "uint vram(int x, int y) { return texelFetch(u_vram, ivec2(x & 1023, y & 511), 0).r; }\n"
+    "/* the raw 16-bit texel at integer texture coordinates (page-relative, wrapping at 256) */\n"
+    "uint texel(ivec2 t) {\n"
+    "    uint tpage = v_info.x, clut = v_info.y;\n"
+    "    int bx = int(tpage & 15u) * 64, by = int((tpage >> 4) & 1u) * 256;\n"
+    "    int depth = int((tpage >> 7) & 3u);\n"
+    "    int cx = int(clut & 63u) * 16, cy = int((clut >> 6) & 511u);\n"
+    "    t &= 255;\n"
+    "    if (depth == 0) {\n"
+    "        uint w = vram(bx + (t.x >> 2), by + t.y);\n"
+    "        return vram(cx + int((w >> uint((t.x & 3) * 4)) & 15u), cy);\n"
+    "    } else if (depth == 1) {\n"
+    "        uint w = vram(bx + (t.x >> 1), by + t.y);\n"
+    "        return vram(cx + int((w >> uint((t.x & 1) * 8)) & 255u), cy);\n"
+    "    }\n"
+    "    return vram(bx + t.x, by + t.y);\n"
+    "}\n"
+    "vec3 rgb15(uint c) { return vec3(float(c & 31u), float((c >> 5) & 31u), float((c >> 10) & 31u)) / 31.0; }\n"
+    "const float dither[16] = float[16](-4.0, 0.0, -3.0, 1.0, 2.0, -2.0, 3.0, -1.0,\n"
+    "                                   -3.0, 1.0, -4.0, 0.0, 3.0, -1.0, 2.0, -2.0);\n"
+    "void main() {\n"
+    "    uint flags = v_info.z;\n"
+    "    bool textured = (flags & 2u) != 0u, raw = (flags & 4u) != 0u, semi = (flags & 8u) != 0u;\n"
+    "    int abr = int((flags >> 4) & 3u);\n"
+    "    vec3 colour = v_color.rgb / v_uvq.z;\n"
+    "    vec3 rgb = colour;\n"
+    "    bool stp = true;\n"
+    "    if (textured) {\n"
+    "        vec2 uv = v_uvq.xy / v_uvq.z;\n"
+    "        uint c;\n"
+    "        if (u_filter == 1 && u_ps1 == 0) {\n"
+    "            /* bilinear on the indexed data: four CLUT lookups, transparent texels weighed out */\n"
+    "            vec2 p = uv - 0.5;\n"
+    "            ivec2 i = ivec2(floor(p));\n"
+    "            vec2 f = p - floor(p);\n"
+    "            uint t00 = texel(i), t10 = texel(i + ivec2(1, 0)), t01 = texel(i + ivec2(0, 1)), t11 = texel(i + ivec2(1, 1));\n"
+    "            vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);\n"
+    "            vec4 a = vec4(t00 != 0u, t10 != 0u, t01 != 0u, t11 != 0u) * w;\n"
+    "            float sum = a.x + a.y + a.z + a.w;\n"
+    "            if (sum < 0.5) discard;\n"
+    "            rgb = (rgb15(t00) * a.x + rgb15(t10) * a.y + rgb15(t01) * a.z + rgb15(t11) * a.w) / sum;\n"
+    "            c = texel(ivec2(floor(uv)));\n"
+    "            if (c == 0u) c = (t00 | t10 | t01 | t11) & 0x8000u; /* (its STP from a neighbour) */\n"
+    "        } else {\n"
+    "            /* the PS1 rounds the coordinate interpolated at the pixel's corner (+0.5); modern\n"
+    "             * nearest takes the texel under the pixel, so 1:1 sprites stay crisp at any scale */\n"
+    "            c = texel(ivec2(floor(uv + (u_ps1 != 0 ? 0.5 : 1.0 / 512.0))));\n"
+    "            if (c == 0u) discard;\n"
+    "            rgb = rgb15(c);\n"
+    "        }\n"
+    "        stp = (c & 0x8000u) != 0u;\n"
+    "    }\n"
+    "    vec3 tex = rgb;\n"
+    "    if (textured && !raw) rgb = min(tex * colour * (255.0 / 128.0), vec3(1.0));\n"
+    "    if (u_pass == 1 && stp && semi) discard;\n"
+    "    if (u_pass == 2 && !stp) discard;\n"
+    "    float alpha = 1.0;\n"
+    "    if (semi && stp) {\n"
+    "        if (abr == 0) alpha = 0.5;\n"
+    "        else if (abr == 1 || abr == 3) alpha = 0.0;\n"
+    "    }\n"
+    "    if (u_ps1 != 0) {\n"
+    "        /* the GPU's integer arithmetic: (texel5 * colour8) >> 4, plus the 4x4 dither on Gouraud\n"
+    "         * and texture-blended primitives, >> 3 to 15-bit; mode 3's F / 4 on the 5-bit value */\n"
+    "        vec3 t5 = floor(tex * 31.0 + 0.5), c8;\n"
+    "        if (textured && !raw) c8 = floor(t5 * floor(colour * 255.0 + 0.5) / 16.0);\n"
+    "        else if (textured) c8 = t5 * 8.0;\n"
+    "        else c8 = floor(colour * 255.0 + 0.5);\n"
+    "        if ((flags & 64u) != 0u) {\n"
+    "            ivec2 px = ivec2(int(gl_FragCoord.x), int(u_target_h) - 1 - int(gl_FragCoord.y));\n"
+    "            c8 += dither[(px.y & 3) * 4 + (px.x & 3)];\n"
+    "        }\n"
+    "        vec3 v = clamp(floor(max(c8, 0.0) / 8.0), 0.0, 31.0);\n"
+    "        if (semi && stp && abr == 3) v = floor(v / 4.0);\n"
+    "        rgb = v / 31.0;\n"
+    "    } else if (semi && stp && abr == 3) {\n"
+    "        rgb *= 0.25;\n"
+    "    }\n"
+    "    o_color = vec4(rgb, alpha);\n"
+    "}\n";
+
+/* a full-screen quad: the picture into the window, the overlay, the VRAM view */
+static const char *quad_vs =
+    "uniform vec4 u_rect; /* x0, y0, x1, y1 in clip space */\n"
+    "out vec2 v_uv;\n"
+    "void main() {\n"
+    "    vec2 p = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));\n"
+    "    v_uv = p; /* (0,0) at the top left: an image's first row */\n"
+    "    gl_Position = vec4(mix(u_rect.xy, u_rect.zw, p), 0.0, 1.0);\n"
+    "}\n";
+
+static const char *quad_fs =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_image;\n"
+    "uniform int u_flip;  /* the image's rows are bottom-up (a render target) */\n"
+    "out vec4 o_color;\n"
+    "void main() { o_color = texture(u_image, u_flip != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv); }\n";
+
+static const char *vram_fs =
+    "in vec2 v_uv;\n"
+    "uniform usampler2D u_vram;\n"
+    "out vec4 o_color;\n"
+    "void main() {\n"
+    "    uint c = texelFetch(u_vram, ivec2(v_uv * vec2(1024.0, 512.0)), 0).r;\n"
+    "    o_color = vec4(float(c & 31u) / 31.0, float((c >> 5) & 31u) / 31.0, float((c >> 10) & 31u) / 31.0, 1.0);\n"
+    "}\n";
+
+/* ---- state ------------------------------------------------------------------------------------- */
+
+typedef struct {
+    GLuint fbo, color, depth;
+    int w, h;
+} Target;
+
+static int ready;
+static GLuint scene_prog, quad_prog, vram_prog;
+static GLuint vao, vbo, empty_vao;
+static GLuint vram_tex, overlay_tex;
+static int overlay_w, overlay_h;
+static Target targets[2];
+static int bound = -1;
+static struct {
+    GLint screen, proj, depth, ps1, vram, filter, pass, target_h;
+} us;
+static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram;
+
+static GLuint compile(GLenum type, const char *header, const char *src) {
+    const char *parts[2] = { header, src };
+    GLuint s = glCreateShader(type);
+    GLint ok = 0;
+
+    glShaderSource(s, 2, parts, NULL);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+
+        glGetShaderInfoLog(s, sizeof log, NULL, log);
+        fprintf(stderr, "[render] GL shader: %s\n", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+static GLuint link(const char *header, const char *vs_src, const char *fs_src) {
+    GLuint vs = compile(GL_VERTEX_SHADER, header, vs_src), fs = compile(GL_FRAGMENT_SHADER, header, fs_src), p;
+    GLint ok = 0;
+
+    if (vs == 0 || fs == 0) {
+        return 0;
+    }
+    p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glLinkProgram(p);
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    if (!ok) {
+        char log[2048];
+
+        glGetProgramInfoLog(p, sizeof log, NULL, log);
+        fprintf(stderr, "[render] GL program: %s\n", log);
+        return 0;
+    }
+    return p;
+}
+
+static void tex_params(GLenum filter) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint)filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+static int gl_init(int es) {
+    const char *header = es ? "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+                              "precision highp usampler2D;\nprecision highp sampler2D;\n"
+                            : "#version 330 core\n";
+
+#define LOAD(ret, name, args)                                                                      \
+    gl##name = (ret(GLCALL *) args)SDL_GL_GetProcAddress("gl" #name);                              \
+    if (gl##name == NULL) {                                                                        \
+        fprintf(stderr, "[render] GL: no gl" #name "\n");                                          \
+        return -1;                                                                                 \
+    }
+    GL_FUNCTIONS(LOAD)
+#undef LOAD
+
+    scene_prog = link(header, scene_vs, scene_fs);
+    quad_prog = link(header, quad_vs, quad_fs);
+    vram_prog = link(header, quad_vs, vram_fs);
+    if (scene_prog == 0 || quad_prog == 0 || vram_prog == 0) {
+        return -1;
+    }
+    us.screen = glGetUniformLocation(scene_prog, "u_screen");
+    us.proj = glGetUniformLocation(scene_prog, "u_proj");
+    us.depth = glGetUniformLocation(scene_prog, "u_depth");
+    us.ps1 = glGetUniformLocation(scene_prog, "u_ps1");
+    us.vram = glGetUniformLocation(scene_prog, "u_vram");
+    us.filter = glGetUniformLocation(scene_prog, "u_filter");
+    us.pass = glGetUniformLocation(scene_prog, "u_pass");
+    us.target_h = glGetUniformLocation(scene_prog, "u_target_h");
+    uq_rect = glGetUniformLocation(quad_prog, "u_rect");
+    uq_image = glGetUniformLocation(quad_prog, "u_image");
+    uq_flip = glGetUniformLocation(quad_prog, "u_flip");
+    uv_rect = glGetUniformLocation(vram_prog, "u_rect");
+    uv_vram = glGetUniformLocation(vram_prog, "u_vram");
+
+    /* the VRAM mirror (unit 1, so unit 0 stays free for the platform's own present) */
+    glGenTextures(1, &vram_tex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, vram_tex);
+    tex_params(GL_NEAREST);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R16UI, VRAM_STORE_W, VRAM_STORE_H, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, vram_store);
+    glActiveTexture(GL_TEXTURE0);
+
+    glGenTextures(1, &overlay_tex);
+    glBindTexture(GL_TEXTURE_2D, overlay_tex);
+    tex_params(GL_NEAREST);
+
+    glGenVertexArrays(1, &vao);
+    glGenVertexArrays(1, &empty_vao);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, 0, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, x));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, 0, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, u));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, r));
+    glEnableVertexAttribArray(3);
+    glVertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, sizeof(RGpuVertex), (const void *)offsetof(RGpuVertex, tpage));
+    glBindVertexArray(0);
+    ready = 1;
+    return 0;
+}
+
+static void gl_shutdown(void) {
+    ready = 0;
+}
+
+static void gl_upload_vram(const unsigned short *vram, const VramRect *rects, int n) {
+    int i;
+
+    if (!ready || n <= 0) {
+        return;
+    }
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, vram_tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, VRAM_STORE_W);
+    for (i = 0; i < n; i++) {
+        const VramRect *r = &rects[i];
+
+        glTexSubImage2D(GL_TEXTURE_2D, 0, r->x, r->y, r->w, r->h, GL_RED_INTEGER, GL_UNSIGNED_SHORT,
+            vram + (size_t)r->y * VRAM_STORE_W + (size_t)r->x);
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+static int target_alloc(Target *t, int w, int h) {
+    if (t->fbo != 0 && t->w == w && t->h == h) {
+        return 0;
+    }
+    if (t->fbo == 0) {
+        glGenFramebuffers(1, &t->fbo);
+        glGenTextures(1, &t->color);
+        glGenRenderbuffers(1, &t->depth);
+    }
+    glBindTexture(GL_TEXTURE_2D, t->color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    tex_params(GL_LINEAR);
+    glBindRenderbuffer(GL_RENDERBUFFER, t->depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->color, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "[render] GL: render target %dx%d incomplete\n", w, h);
+        return -1;
+    }
+    t->w = w;
+    t->h = h;
+    return 0;
+}
+
+static int gl_begin(int slot, int w, int h, const float clear_rgb[3]) {
+    Target *t;
+
+    if (!ready || slot < 0 || slot > 1 || w <= 0 || h <= 0) {
+        return -1;
+    }
+    t = &targets[slot];
+    if (target_alloc(t, w, h) != 0) {
+        return -1;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    bound = slot;
+    glViewport(0, 0, w, h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDepthMask(1);
+    glClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0f);
+    glClearDepthf(1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    return 0;
+}
+
+static void gl_clear_depth(void) {
+    glDepthMask(1);
+    glClear(GL_DEPTH_BUFFER_BIT);
+}
+
+static void set_blend(int blend) {
+    switch (blend) {
+    case RB_BLEND_OFF:
+        glDisable(GL_BLEND);
+        break;
+    case RB_BLEND_HALF:
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        break;
+    case RB_BLEND_ADD:
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        break;
+    case RB_BLEND_SUB:
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_REVERSE_SUBTRACT);
+        glBlendFunc(GL_ONE, GL_ONE);
+        break;
+    }
+}
+
+static void gl_draw(const RGpuVertex *v, int nverts, const RBatch *batches, int nbatches, const RUniforms *u) {
+    int i, last_blend = -1, last_test = -1, last_write = -1, last_pass = -1;
+
+    if (!ready || bound < 0 || nverts <= 0 || nbatches <= 0) {
+        return;
+    }
+    glUseProgram(scene_prog);
+    glUniform2f(us.screen, u->screen_w, u->screen_h);
+    glUniform3f(us.proj, u->proj.h, u->proj.ofs_x, u->proj.ofs_y);
+    glUniform2f(us.depth, u->near_z, u->far_z);
+    glUniform1i(us.ps1, u->ps1_look);
+    glUniform1i(us.filter, u->filter);
+    glUniform1f(us.target_h, (float)targets[bound].h);
+    glUniform1i(us.vram, 1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, vram_tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nverts * (GLsizeiptr)sizeof *v, NULL, GL_STREAM_DRAW); /* orphan */
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nverts * (GLsizeiptr)sizeof *v, v, GL_STREAM_DRAW);
+    glDepthFunc(GL_LEQUAL);
+    for (i = 0; i < nbatches; i++) {
+        const RBatch *b = &batches[i];
+
+        if (b->blend != last_blend) {
+            set_blend(b->blend);
+            last_blend = b->blend;
+        }
+        if (b->depth_test != last_test) {
+            if (b->depth_test) {
+                glEnable(GL_DEPTH_TEST);
+            } else {
+                glDisable(GL_DEPTH_TEST);
+            }
+            last_test = b->depth_test;
+        }
+        if (b->depth_write != last_write) {
+            glDepthMask(b->depth_write ? 1 : 0);
+            last_write = b->depth_write;
+        }
+        if (b->pass != last_pass) {
+            glUniform1i(us.pass, b->pass);
+            last_pass = b->pass;
+        }
+        glDrawArrays(GL_TRIANGLES, b->first, b->count);
+    }
+    glDisable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(1);
+    glBindVertexArray(0);
+}
+
+static void gl_vram_view(void) {
+    if (!ready || bound < 0) {
+        return;
+    }
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(vram_prog);
+    glUniform4f(uv_rect, -1.0f, 1.0f, 1.0f, -1.0f);
+    glUniform1i(uv_vram, 1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, vram_tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(empty_vao);
+    glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
+    glBindVertexArray(0);
+}
+
+static int gl_read_rgba(int slot, unsigned char *out, int max_bytes, int *w, int *h) {
+    Target *t;
+    int y, row;
+
+    if (!ready || slot < 0 || slot > 1 || targets[slot].fbo == 0) {
+        return -1;
+    }
+    t = &targets[slot];
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    bound = slot;
+    if (t->w * t->h * 4 > max_bytes) {
+        return -1;
+    }
+    *w = t->w;
+    *h = t->h;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, t->w, t->h, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    /* GL's rows are bottom-up */
+    row = t->w * 4;
+    for (y = 0; y < t->h / 2; y++) {
+        unsigned char *a = out + (size_t)y * (size_t)row, *b = out + (size_t)(t->h - 1 - y) * (size_t)row;
+        int i;
+
+        for (i = 0; i < row; i++) {
+            unsigned char c = a[i];
+
+            a[i] = b[i];
+            b[i] = c;
+        }
+    }
+    return 0;
+}
+
+static void quad(GLuint tex, int flip, float x0, float y0, float x1, float y1) {
+    glUseProgram(quad_prog);
+    glUniform4f(uq_rect, x0, y0, x1, y1);
+    glUniform1i(uq_image, 0);
+    glUniform1i(uq_flip, flip);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindVertexArray(empty_vao);
+    glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
+    glBindVertexArray(0);
+}
+
+static void gl_present(unsigned int fbo, int full_w, int full_h, int x, int y, int w, int h, int nearest,
+    const unsigned char *overlay, int ow, int oh) {
+    if (!ready || targets[0].fbo == 0) {
+        return;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    bound = -1;
+    glViewport(0, 0, full_w, full_h);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(x, full_h - y - h, w, h);
+    glBindTexture(GL_TEXTURE_2D, targets[0].color);
+    tex_params(nearest ? GL_NEAREST : GL_LINEAR);
+    quad(targets[0].color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
+    if (overlay != NULL && ow > 0 && oh > 0) {
+        glBindTexture(GL_TEXTURE_2D, overlay_tex);
+        if (ow != overlay_w || oh != overlay_h) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
+            overlay_w = ow;
+            overlay_h = oh;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
+        }
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        quad(overlay_tex, 0, -1.0f, 1.0f, 1.0f, -1.0f);
+        glDisable(GL_BLEND);
+    }
+    glViewport(0, 0, full_w, full_h);
+}
+
+const RenderBackend render_backend_gl = {
+    "gl",
+    gl_init,
+    gl_shutdown,
+    gl_upload_vram,
+    gl_begin,
+    gl_clear_depth,
+    gl_draw,
+    gl_vram_view,
+    gl_read_rgba,
+    gl_present,
+};

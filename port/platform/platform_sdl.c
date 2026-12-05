@@ -18,6 +18,7 @@
 #include "../gpu/gpu.h"
 #include "keys.h"
 #include "present_gl.h"
+#include "../render/render.h"
 
 /* The PS1's NTSC vblank: 263 lines of 3,413 clocks at 53.693175 MHz, 59.826 Hz. It is the simulated
  * vblank the SPU renders 737.24 samples for (port/audio/audio.h, AUDIO_VBLANK_NUM/DEN), so paced at
@@ -40,6 +41,8 @@ static unsigned int last_shown = ~0u;
 static Uint64 pace_start;
 static unsigned int pace_vblanks;
 static int fast_forward;
+static Uint64 picture_ns;          /* the time of the picture being shown: real, or simulated headless */
+static unsigned int render_shown = ~0u; /* the frames-shown count the native renderer last saw */
 
 /* LIBPAD's bits */
 enum {
@@ -106,13 +109,18 @@ static int create_gl(int hidden) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
             tries[i].es ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-        window = SDL_CreateWindow("Shadow Tower (M1 reference renderer)", 960, 720,
+        window = SDL_CreateWindow(render_settings.mode == RENDER_NATIVE ? "Shadow Tower (native renderer)"
+                                                                       : "Shadow Tower (M1 reference renderer)",
+            960, 720,
             SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE));
         if (window == NULL) {
             continue;
         }
         gl = SDL_GL_CreateContext(window);
         if (gl != NULL && SDL_GL_MakeCurrent(window, gl) && present_gl_init(tries[i].es) == 0) {
+            /* the native renderer on the same context (port/render; it is drawn with --renderer native
+             * and beside the oracle with --render-compare) */
+            (void)render_init(tries[i].es);
             return 0;
         }
         if (gl != NULL) {
@@ -292,6 +300,20 @@ void platform_present(void) {
     if (!gl_ready) {
         return;
     }
+    if (render_settings.mode == RENDER_NATIVE) {
+        unsigned int fbo = 0;
+
+        if (headless) {
+            fbo = present_gl_target(&w, &h);
+        } else {
+            SDL_GetWindowSizeInPixels(window, &w, &h);
+        }
+        render_present(fbo, w, h, picture_ns);
+        if (!headless) {
+            SDL_GL_SwapWindow(window);
+        }
+        return;
+    }
     if (headless) {
         present_gl_draw(0, 0);
         return;
@@ -327,19 +349,30 @@ void platform_vblank(void) {
     }
     platform_pump();
     shown = gpu_frames_shown();
+    /* the native renderer's clock: each frame record is stamped with the time of the vblank that
+     * closed it (headless: simulated time, so runs repeat exactly) */
+    picture_ns = headless ? vblank_time_ns(port_vblank_count) : SDL_GetTicksNS();
+    render_records_stamp(picture_ns);
     if (headless) {
         if (shown != last_shown) {
             last_shown = shown;
             platform_present();
         }
-        return;
-    }
-    /* fast forward: a picture every 8th vblank, so the swap's wait for the display does not
-     * hold it back */
-    if (!fast_forward || (pace_vblanks & 7) == 0) {
+    } else if (!fast_forward || (pace_vblanks & 7) == 0) {
+        /* fast forward: a picture every 8th vblank, so the swap's wait for the display does not
+         * hold it back */
         platform_present();
     }
-    pace();
+    /* a new frame shown: native --dump-frames, --render-compare (on the host's stack) */
+    if (gl_ready && shown != render_shown) {
+        if (render_shown != ~0u || shown > 0) {
+            render_frame_shown(shown - 1);
+        }
+        render_shown = shown;
+    }
+    if (!headless) {
+        pace();
+    }
 }
 
 void platform_shutdown(void) {
@@ -348,6 +381,7 @@ void platform_shutdown(void) {
     if (port_options.verbose) {
         gpu_report();
     }
+    render_shutdown();
     if (!sdl_up) {
         return;
     }
