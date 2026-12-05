@@ -15,7 +15,8 @@
  *  - each distinct mesh once: its model-space vertices, normals and face records, copied (faces
  *    are re-read every tick);
  *  - the potentially visible set before the view wedge and the range cut (vis_build_visible), and
- *    the range values, for the extended draw distance (M2e).
+ *    the range values, and the PVS blocks retail did not draw (after the drawn ones, with their
+ *    meshes), for the extended draw distance (M2e).
  * Offsets are bytes from the start of the payload.
  *
  * Safe to include from game-side code: no host headers, no `long`.
@@ -118,8 +119,10 @@ typedef struct {
     r_u8 mode;             /* MESH_MODE (R_WORLD_TINT_*) */
     /* the ranges vis_cull_by_range used (draw distance; M2e) */
     int range_near, range_mid, range_far; /* range_far in its squared 2048-unit measure */
-    r_u16 n_blocks, n_pvs, n_meshes, pad3;
-    r_u32 blocks, pvs, meshes; /* payload offsets: RWorldBlock[n_blocks], r_u16[n_pvs], RWorldMesh[n_meshes] */
+    r_u16 n_blocks, n_pvs, n_meshes;
+    r_u16 n_extra;         /* M2e: the PVS blocks retail did not draw, after the n_blocks drawn (their trans 0):
+                              the extended draw distance (modern only) draws those in its range */
+    r_u32 blocks, pvs, meshes; /* payload offsets: RWorldBlock[n_blocks + n_extra], r_u16[n_pvs], RWorldMesh[n_meshes] */
     r_u32 size;            /* the payload's size */
 } RWorldView;
 

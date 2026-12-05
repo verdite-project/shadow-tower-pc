@@ -244,8 +244,13 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
             flags |= RGV_SEMI | (r_u16)((p->abr & 3) << RGV_ABR_SHIFT);
         }
         /* the PS1 dithers Gouraud-shaded and texture-blended primitives (RENDERER_ORACLE.md) */
-        if ((p->flags & R_PRIM_GOURAUD) || ((p->flags & R_PRIM_TEXTURED) && !(p->flags & R_PRIM_RAW))) {
+        if (((p->flags & R_PRIM_GOURAUD) || ((p->flags & R_PRIM_TEXTURED) && !(p->flags & R_PRIM_RAW))) &&
+                !(p->flags & R_PRIM_NO_DITHER)) {
             flags |= RGV_DITHER;
+        }
+        /* 2D samples with its own filter (nearest by default: crisp text and icons at any scale) */
+        if (p->flags & R_PRIM_2D) {
+            flags |= ctx->settings->filter_2d == RF_BILINEAR ? RGV_BILINEAR : RGV_NEAREST;
         }
         /* the texel rectangle the corners span (bilinear and the modern nearest stay inside it, so a face
          * never picks up its texture page neighbour) */

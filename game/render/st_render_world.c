@@ -52,6 +52,9 @@ static int pvs_count;
 
 /* per area part: the mesh index in this tick's record (valid while mesh_tick matches) */
 static r_u16 mesh_tick[256];
+/* the PVS blocks retail did not draw (the extended draw distance's) */
+static r_u16 extra_ids[512];
+static unsigned int drawn[512 / 32];
 static r_u16 mesh_slot[256];
 static r_u16 tick;
 
@@ -59,6 +62,9 @@ void port_hook_world_draw_pvs(void) {
     int i;
     int n = vis_lists.n_visible;
     const u16 *vis = vis_ids();
+
+    /* the drawers write their packets from here (the 2D walk skips them) */
+    render_rec_3d_begin(SCRATCHPAD->prim, 0);
 
     if (n > VIS_MAX) {
         n = VIS_MAX;
@@ -90,6 +96,7 @@ void port_hook_world_draw(const void *trans_arg) {
     int i;
     int k;
     int meshes = 0;
+    int extra;
     r_u32 size;
     r_u32 at;
     u8 *base;
@@ -101,6 +108,7 @@ void port_hook_world_draw(const void *trans_arg) {
     RFog fog;
     unsigned int reg;
 
+    render_rec_3d_end(sp->prim);
     if (model == NULL || light == NULL) {
         return;
     }
@@ -129,9 +137,27 @@ void port_hook_world_draw(const void *trans_arg) {
         }
         tick = 1;
     }
-    size = st_render_align8(sizeof(RWorldView)) + st_render_align8(n * sizeof(RWorldBlock)) + st_render_align8(pvs_count * sizeof(r_u16));
+    /* the potentially visible blocks retail did not draw (past its range, outside the view wedge):
+     * the extended draw distance draws them (M2e; modern only, chosen at draw time: the hook records
+     * them whatever the setting) */
+    for (k = 0; k < 512 / 32; k++) {
+        drawn[k] = 0;
+    }
     for (i = 0; i < n; i++) {
-        const MapBlock *rec = &vis_records[vis[i]];
+        drawn[(vis[i] >> 5) & 15] |= 1u << (vis[i] & 31);
+    }
+    extra = 0;
+    for (i = 0; i < pvs_count; i++) {
+        int id = pvs_ids[i] & 511;
+
+        if (!(drawn[id >> 5] & (1u << (id & 31)))) {
+            drawn[id >> 5] |= 1u << (id & 31); /* (once) */
+            extra_ids[extra++] = (r_u16)id;
+        }
+    }
+    size = st_render_align8(sizeof(RWorldView)) + st_render_align8((n + extra) * sizeof(RWorldBlock)) + st_render_align8(pvs_count * sizeof(r_u16));
+    for (i = 0; i < n + extra; i++) {
+        const MapBlock *rec = &vis_records[i < n ? vis[i] : extra_ids[i - n]];
 
         if (mesh_tick[rec->part] != tick) {
             mesh_tick[rec->part] = tick;
@@ -193,7 +219,7 @@ void port_hook_world_draw(const void *trans_arg) {
     w->n_blocks = (r_u16)n;
     w->n_pvs = (r_u16)pvs_count;
     w->n_meshes = (r_u16)meshes;
-    w->pad3 = 0;
+    w->n_extra = (r_u16)extra;
     w->size = size;
     at = st_render_align8(sizeof(RWorldView));
 
@@ -217,7 +243,22 @@ void port_hook_world_draw(const void *trans_arg) {
         b->trans[1] = trans[i].vy;
         b->trans[2] = trans[i].vz;
     }
-    at += st_render_align8(n * sizeof(RWorldBlock));
+    for (i = n; i < n + extra; i++) {
+        const MapBlock *rec = &vis_records[extra_ids[i - n]];
+        RWorldBlock *b = &blocks[i];
+
+        b->id = extra_ids[i - n];
+        b->mesh = mesh_slot[rec->part];
+        b->part = rec->part;
+        b->turn = rec->turn & 3;
+        b->draw_flags = rec->draw_flags;
+        b->pad = 0;
+        b->cell[0] = rec->cell_x << 12;
+        b->cell[1] = (rec->cell_y << 12) + ((rec->y_offset - 128) << 7);
+        b->cell[2] = rec->cell_z << 12;
+        b->trans[0] = b->trans[1] = b->trans[2] = 0; /* (retail never transformed them) */
+    }
+    at += st_render_align8((n + extra) * sizeof(RWorldBlock));
 
     w->pvs = at;
     pvs = (r_u16 *)(base + at);

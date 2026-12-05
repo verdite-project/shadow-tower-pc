@@ -30,4 +30,5 @@ const RenderEmitter render_emitters[R_EMIT_COUNT] = {
     [R_EMIT_PRIM] = { "prim", R_PATH_TEST, prim_draw },
     [R_EMIT_WORLD] = { "world", R_PATH_WORLD, render_world_draw },
     [R_EMIT_MODEL] = { "model", R_PATH_MODEL, render_model_draw },
+    [R_EMIT_2D] = { "2d", R_PATH_2D, render_2d_draw },
 };

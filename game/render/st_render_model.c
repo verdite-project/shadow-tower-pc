@@ -52,6 +52,7 @@ void port_hook_player_draw_equipment_model(unsigned slot) {
     owner_path = R_PATH_MODEL;
     owner_layer = R_LAYER_HANDS;
     owner_camera = 0;
+    render_rec_3d_begin(world_state.packet->cur, 1); /* (the 2D walk skips the packets that follow) */
 }
 
 void port_hook_model_draw(unsigned model, const void *pos, const void *anim, const void *view, unsigned part) {
@@ -60,6 +61,7 @@ void port_hook_model_draw(unsigned model, const void *pos, const void *anim, con
     owner_layer = R_LAYER_SCENE;
     owner_path = R_PATH_MODEL;
     owner_camera = view == NULL;
+    render_rec_3d_begin(world_state.packet->cur, 0); /* (the 2D walk skips the packets that follow) */
     if (IN_TABLE(pos, vis_table_a.entries)) {
         owner_kind = R_KIND_CREATURE;
         owner_slot = TABLE_SLOT(pos, vis_table_a.entries);
@@ -99,6 +101,7 @@ static void model_part(int drawer, unsigned part, unsigned flags) {
     RModelPart *m;
     int k;
 
+    render_rec_3d_end(sp->prim); /* the part's packets end here */
     if (sp->model == NULL || h == NULL) {
         return;
     }

@@ -84,7 +84,7 @@ typedef enum {
                           items need no per-picture work */
     R_EMIT_WORLD,      /* M2c: the map blocks of one tick (port/render_world.h; port/render/render_world.c) */
     R_EMIT_MODEL,      /* M2d: one model part (port/render_model.h; port/render/render_model.c) */
-    /* M2e: R_EMIT_ITEM_2D, ... */
+    R_EMIT_2D,         /* M2e: the 2D primitives of one ordering-table walk (port/render/render_2d.c) */
     R_EMIT_COUNT
 } RenderEmitterId;
 
@@ -104,6 +104,7 @@ enum {
 /* layers, drawn in this order (docs/M2_RENDERER_PLAN.md 2.5) */
 enum {
     R_LAYER_SCENE = 0, /* world, models, effects: opaque faces with depth, then semi faces in OT order */
+    R_LAYER_UNDER_HANDS, /* 2D the PS1 draws after the scene but before the hands (an OT entry above 0), no depth */
     R_LAYER_HANDS,     /* the first-person models: depth cleared first, same rules */
     R_LAYER_2D,        /* 2D, in the PS1's order, no depth */
     R_LAYER_OVERLAY,   /* the renderer's own (debug views); the OSD is drawn after everything */
@@ -120,6 +121,8 @@ enum {
     R_PRIM_NO_DEPTH = 1 << 6,   /* (scene layers) neither test nor write depth */
     R_PRIM_FOG = 1 << 7,        /* (R_SPACE_VIEW, modern) the record's depth cue (RFog) per pixel from the
                                    camera z, then its tint: the colours are the lit ones, before the cue */
+    R_PRIM_NO_DITHER = 1 << 8,  /* the PS1 look does not dither it (E1h's dither bit off, or a rectangle) */
+    R_PRIM_2D = 1 << 9,         /* sampled with the 2D filter (RenderSettings.filter_2d), not the 3D one */
 };
 
 typedef struct {
@@ -178,9 +181,33 @@ void render_rec_fog(const RFog *f);
 /* a monotonically increasing number per chunk in the open record (insertion order) */
 r_u32 render_rec_seq(void);
 
-/* LIBGPU's observations (port/sdk/gpu.c): the drawing environment and the display area */
-void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int ofs_x, int ofs_y);
+/* M2e: the 3D drawers' packets. The packets the world and model drawers write lie between the packet
+ * cursor at their entry hook and the drawer's cursor after its faces (the scratchpad's prim); the
+ * ordering-table walk (render_rec_ot) skips them (they are recorded as world and model chunks) and
+ * records every other primitive as 2D. `hands`: the first-person models (linked into the OT through
+ * ot2). Reset when a record opens. */
+void render_rec_3d_begin(const void *cursor, int hands);
+void render_rec_3d_end(const void *cursor);
+
+/* LIBGPU's observations (port/sdk/gpu.c). The drawing environment (PutDrawEnv: its area, offset,
+ * the E1h word it sets and the background clear) and the display area: */
+void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int ofs_x, int ofs_y, unsigned int e1,
+    int isbg, int r, int g, int b);
 void render_note_display(int x, int y, int w, int h, int rgb24);
+/* AddPrims(ot, p0, p1): gfx_draw_ot links ot2 (p1 .. p0) into the frame's OT entry `ot` */
+void render_note_add_prims(const void *ot, const void *p0, const void *p1);
+/* DrawOTag(start), before the oracle draws it: the table is walked and its 2D primitives recorded,
+ * into the record port_hook_frame_draw just closed, or (a table drawn outside gfx_draw_ot: the
+ * loading screen's and fade_screen_to_black's darken) into a record of its own, drawn over the last
+ * picture. `stack_here`: an address in the caller's frame (tables can live on the stack). */
+void render_rec_ot(const void *start, const void *stack_here);
+/* VRAM transfers (before they happen): kind R_VRAM_LOAD (src: the data), R_VRAM_MOVE (from sx, sy),
+ * R_VRAM_CLEAR; and StoreImage of a rectangle into `dst`. These make the frame operations (a
+ * picture placed in the frame buffer, the saved screen behind the menus) and keep each closed
+ * record's textures as they were when it was drawn (docs/M2_2D.md). */
+enum { R_VRAM_LOAD = 0, R_VRAM_MOVE, R_VRAM_CLEAR };
+void render_note_vram_write(int kind, int x, int y, int w, int h, const void *src, int sx, int sy);
+void render_note_store_image(int x, int y, int w, int h, const void *dst);
 
 /* the selected renderer, for LIBGPU: whether the oracle should walk ordering tables and draw
  * DrawPrim primitives (oracle and compare modes) */

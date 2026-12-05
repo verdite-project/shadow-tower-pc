@@ -28,11 +28,10 @@
 #include <port/render_model.h>
 #include "render_mesh.h"
 
-/* Effects and placements (R_PATH_EFFECT) go through the same part drawers and are recorded, but they
- * are the effects phase's (M2e) to verify and draw: until then the emitter skips them (1: draws them
- * as models, unverified). */
+/* Effects and placements (R_PATH_EFFECT) go through the same part drawers: drawn as models (M2e
+ * verified them against the oracle, docs/M2_2D.md; 0 skips them, for comparing models alone). */
 #ifndef ST_RENDER_EFFECT_MODELS
-#define ST_RENDER_EFFECT_MODELS 0
+#define ST_RENDER_EFFECT_MODELS 1
 #endif
 
 typedef struct {
@@ -496,9 +495,19 @@ void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
         return;
     }
     /* camera-space parts (model_draw without a view matrix: effects only) hand the face loops camera
-     * x/y as screen coordinates; drawn as retail did until the effects phase looks at them */
-    if (ctx->settings->ps1_look || o.m->camera) {
+     * x/y as screen coordinates */
+    if (ctx->settings->ps1_look) {
         ps_part(&o, ctx->cur, out);
+    } else if (o.m->camera) {
+        /* modern: the replay too (these are screen-space sprites: MODEL_TRANSFORM's x and y are the
+         * screen position, no projection), ordered by their OT key after the opaque scene, without
+         * depth (a screen-space primitive has no camera z to test) */
+        int first = out->count, k;
+
+        ps_part(&o, ctx->cur, out);
+        for (k = first; k < out->count; k++) {
+            out->prims[k].flags |= R_PRIM_NO_DEPTH;
+        }
     } else {
         modern_part(&o, out);
     }

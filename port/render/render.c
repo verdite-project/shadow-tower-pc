@@ -23,6 +23,8 @@
 #include <port/draw_census.h>
 #endif
 
+extern int port_program_current; /* game/st_overlay.c: the running program (3 = ST.EXE) */
+
 #ifdef _WIN32
 #include <direct.h>
 #define make_dir(path) _mkdir(path)
@@ -51,7 +53,7 @@ static unsigned char *pixels, *pixels2, *heat; /* read-backs (at most 4096x2160)
 #define PIXELS_MAX (4096 * 2160 * 4)
 static struct {
     unsigned int pictures, over, skipped, written;
-    unsigned long prims_seen, prims_given; /* gpu_prims_given at the last picture, and since */
+    unsigned int fe_pictures, fe_over; /* front-end programs' pictures (M2f) */
     double worst;
     unsigned int worst_frame;
     FILE *log;
@@ -129,7 +131,7 @@ static int set_option(const char *key, const char *value) {
         if (!(d >= 1.0 && d <= 16.0)) {
             return -1;
         }
-        render_settings.draw_distance = (float)d; /* (the depth cue only, until M2e) */
+        render_settings.draw_distance = (float)d; /* modern: the fog's far distance and the world's range */
     } else if (strcmp(key, "debug") == 0) {
         render_settings.debug = strcmp(value, "vram") == 0 ? RENDER_DEBUG_VRAM : RENDER_DEBUG_NONE;
     } else {
@@ -150,10 +152,13 @@ int render_parse_option(int argc, char **argv, int *i) {
         return 0;
     }
     if (strcmp(arg, "--renderer") == 0 || strcmp(arg, "--render-scale") == 0 || strcmp(arg, "--render-filter") == 0 ||
-            strcmp(arg, "--render-debug") == 0) {
+            strcmp(arg, "--render-filter-2d") == 0 || strcmp(arg, "--render-debug") == 0 ||
+            strcmp(arg, "--draw-distance") == 0) {
         const char *key = strcmp(arg, "--renderer") == 0 ? "renderer"
                           : strcmp(arg, "--render-scale") == 0 ? "scale"
                           : strcmp(arg, "--render-filter") == 0 ? "filter"
+                          : strcmp(arg, "--render-filter-2d") == 0 ? "filter_2d"
+                          : strcmp(arg, "--draw-distance") == 0 ? "draw_distance"
                                                                  : "debug";
 
         if (set_option(key, next) != 0) {
@@ -187,8 +192,12 @@ const char *render_usage(void) {
            "  --render-scale N  native internal resolution N x 240 (default 0: the window's size)\n"
            "  --ps1-look        native: the PS1's picture (1x, snapped, affine, OT order, 15-bit, dither)\n"
            "  --render-filter nearest|bilinear  native: 3D texture filtering (default bilinear)\n"
+           "  --render-filter-2d nearest|bilinear  native: 2D (HUD, text, menus) filtering (default nearest)\n"
+           "  --draw-distance N native, modern: extend the view N times (1..16; default 1: retail's fog and\n"
+           "                    the map's range cut; creatures and objects keep retail's)\n"
            "  --render-debug vram  native: show the VRAM store\n"
-           "  --render-settings FILE  key = value lines: renderer, scale, ps1_look, filter, filter_2d, debug\n"
+           "  --render-settings FILE  key = value lines: renderer, scale, ps1_look, filter, filter_2d, debug,\n"
+           "                    draw_distance\n"
            "  --render-compare DIR  show the oracle, draw native at 1x PS1 look beside it, compare\n"
            "                    each picture (DIR/compare.txt, PNGs of pictures over the limit)\n"
            "  --render-compare-every N, --render-compare-limit F  every Nth picture; the share of\n"
@@ -290,11 +299,30 @@ int render_ready(void) {
     return backend != NULL;
 }
 
-static void upload_vram(void) {
-    VramRect rects[64];
-    int n = vram_store_take_dirty(rects, 64);
+/* the VRAM on the GPU: the live store (its changes uploaded by dirty tiles), or a closed record's copy
+ * (RFrame.vram: the textures as they were when it was drawn), uploaded whole once */
+static r_u32 gpu_vram_serial; /* 0: the live store */
 
-    if (n > 0) {
+static void use_vram(const RFrame *f) {
+    VramRect rects[64];
+    int n;
+
+    if (f != NULL && f->vram_valid) {
+        if (gpu_vram_serial != f->vram_serial) {
+            VramRect all = { 0, 0, VRAM_STORE_W, VRAM_STORE_H };
+
+            backend->upload_vram(f->vram, &all, 1);
+            gpu_vram_serial = f->vram_serial;
+        }
+        return;
+    }
+    n = vram_store_take_dirty(rects, 64);
+    if (gpu_vram_serial != 0) {
+        VramRect all = { 0, 0, VRAM_STORE_W, VRAM_STORE_H };
+
+        backend->upload_vram(vram_store, &all, 1);
+        gpu_vram_serial = 0;
+    } else if (n > 0) {
         backend->upload_vram(vram_store, rects, n);
     }
 }
@@ -323,25 +351,18 @@ static double stats_now_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
 }
 
-/* the newest record into target `slot` at w x h */
-static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_only, uint64_t now_ns, const RFrame *which) {
-    static const float black[3] = { 0.0f, 0.0f, 0.0f };
-    RenderSettings s = render_settings;
-    RDrawCtx ctx;
-    RUniforms u;
-    const RFrame *cur = which != NULL ? which : render_latest(), *prev = which != NULL ? NULL : render_previous();
+/* per picture target (0 the picture, 1 the comparison's): the record it holds (a record drawn over
+ * the last picture, R_BASE_KEEP, is drawn once) and its saved screen (two targets each, 2 + 2 * slot
+ * + snap, so that a saved screen of a menu over the saved screen can be drawn from the last one) */
+static struct {
+    int valid;
+    r_u32 shows;
+    int w, h;
+    r_u32 snap_id;
+    int snap;
+} slots[2];
 
-    s.ps1_look = ps1_look;
-    s.draw_only = draw_only;
-    upload_vram();
-    if (backend->begin(slot, w, h, black) != 0) {
-        return -1;
-    }
-    ctx.cur = cur;
-    ctx.prev = prev;
-    ctx.t = cur != NULL && prev != NULL ? render_tick_factor(prev->tick_ns, cur->tick_ns, now_ns, 250000000ull) : 1.0f;
-    ctx.settings = &s;
-    list.path_mask = draw_only;
+static void build_timed(const RDrawCtx *ctx, const RFrame *cur) {
     if (build_stats.on < 0) {
         const char *e = getenv("ST_RENDER_STATS");
 
@@ -353,7 +374,7 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     if (build_stats.on) {
         double t0 = stats_now_ms(), ms;
 
-        render_build(&ctx, &list, &out);
+        render_build(ctx, &list, &out);
         ms = stats_now_ms() - t0;
         build_stats.pictures++;
         build_stats.total_ms += ms;
@@ -364,8 +385,21 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
             build_stats.rec_max = cur->used > build_stats.rec_max ? cur->used : build_stats.rec_max;
         }
     } else {
-        render_build(&ctx, &list, &out);
+        render_build(ctx, &list, &out);
     }
+}
+
+/* the record's primitives into the bound target */
+static void draw_prims(const RenderSettings *s, const RFrame *cur, const RFrame *prev, uint64_t now_ns) {
+    RDrawCtx ctx;
+    RUniforms u;
+
+    ctx.cur = cur;
+    ctx.prev = prev;
+    ctx.t = cur != NULL && prev != NULL ? render_tick_factor(prev->tick_ns, cur->tick_ns, now_ns, 250000000ull) : 1.0f;
+    ctx.settings = s;
+    list.path_mask = s->draw_only;
+    build_timed(&ctx, cur);
     memset(&u, 0, sizeof u);
     u.screen_w = cur != NULL ? (float)cur->screen_w : 320.0f;
     u.screen_h = cur != NULL ? (float)cur->screen_h : 240.0f;
@@ -376,15 +410,93 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
         u.proj.ofs_x = 160.0f;
         u.proj.ofs_y = 120.0f;
     }
-    u.ps1_look = ps1_look;
-    u.filter = ps1_look ? RF_NEAREST : s.filter_3d;
+    u.ps1_look = s->ps1_look;
+    u.filter = s->ps1_look ? RF_NEAREST : s->filter_3d;
     u.near_z = 16.0f;
     u.far_z = 1048576.0f;
     if (cur != NULL && cur->fog.on) {
         u.fog = cur->fog;
-        u.fog.far_z = u.fog.near_z + (u.fog.far_z - u.fog.near_z) * s.draw_distance;
+        if (!s->ps1_look) {
+            u.fog.far_z = u.fog.near_z + (u.fog.far_z - u.fog.near_z) * s->draw_distance;
+        }
     }
     render_draw_out(backend, &out, &u);
+}
+
+/* record `cur` into `target` at w x h, from its frame operation's base: cleared, over the last
+ * picture (target `keep_from`'s, or the target's own when it is `target`), the VRAM rectangle, or the
+ * saved screen (target `snap_from`) */
+static int draw_record(int target, int w, int h, const RenderSettings *s, const RFrame *cur, const RFrame *prev,
+    uint64_t now_ns, int keep_from, int snap_from) {
+    float rgb[3] = { 0.0f, 0.0f, 0.0f };
+    int base = cur != NULL ? cur->base : R_BASE_CLEAR;
+
+    use_vram(cur);
+    if (base == R_BASE_CLEAR && cur != NULL) {
+        rgb[0] = (float)cur->base_rgb[0] / 255.0f;
+        rgb[1] = (float)cur->base_rgb[1] / 255.0f;
+        rgb[2] = (float)cur->base_rgb[2] / 255.0f;
+    }
+    if (backend->begin(target, w, h, base == R_BASE_KEEP && keep_from == target ? NULL : rgb) != 0) {
+        return -1;
+    }
+    if (base == R_BASE_KEEP && keep_from != target && keep_from >= 0) {
+        backend->blit(keep_from);
+    } else if (base == R_BASE_VRAM) {
+        backend->vram_rect(cur->base_rect[0], cur->base_rect[1], cur->base_rect[2], cur->base_rect[3]);
+    } else if (base == R_BASE_SNAPSHOT && snap_from >= 0) {
+        backend->blit(snap_from);
+    }
+    if (cur == NULL || !cur->clip_empty) {
+        draw_prims(s, cur, prev, now_ns);
+    }
+    return 0;
+}
+
+/* the saved screen as slot `slot` draws it (built once per saved screen, at the slot's size): the
+ * target that holds it, or -1 */
+static int saved_screen(int slot, int w, int h, const RenderSettings *s) {
+    r_u32 id;
+    const RFrame *f = render_saved(&id);
+    int old = 2 + slot * 2 + slots[slot].snap, next = 2 + slot * 2 + (1 - slots[slot].snap);
+
+    if (f == NULL) {
+        return -1;
+    }
+    if (slots[slot].snap_id == id) {
+        return old;
+    }
+    /* the newest picture when the game saved it, drawn as it was then (its VRAM copy) */
+    if (draw_record(next, w, h, s, f, NULL, 0, slot, slots[slot].snap_id != 0 ? old : -1) != 0) {
+        return -1;
+    }
+    slots[slot].snap = 1 - slots[slot].snap;
+    slots[slot].snap_id = id;
+    return next;
+}
+
+/* a record (the newest, or `which`) into target `slot` (0 the picture, 1 the comparison's) at w x h */
+static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_only, uint64_t now_ns, const RFrame *which) {
+    RenderSettings s = render_settings;
+    const RFrame *cur = which != NULL ? which : render_latest(), *prev = which != NULL ? NULL : render_previous();
+    int snap = -1;
+
+    s.ps1_look = ps1_look;
+    s.draw_only = draw_only;
+    if (cur != NULL && cur->base == R_BASE_KEEP && slots[slot].valid && slots[slot].shows == cur->index &&
+            slots[slot].w == w && slots[slot].h == h) {
+        return 0; /* drawn over the last picture once: the target holds it */
+    }
+    if (cur != NULL && cur->base == R_BASE_SNAPSHOT) {
+        snap = saved_screen(slot, w, h, &s);
+    }
+    if (draw_record(slot, w, h, &s, cur, prev, now_ns, slot, snap) != 0) {
+        return -1;
+    }
+    slots[slot].valid = cur != NULL;
+    slots[slot].shows = cur != NULL ? cur->index : 0;
+    slots[slot].w = w;
+    slots[slot].h = h;
     if (slot == 0 && s.debug == RENDER_DEBUG_VRAM) {
         backend->vram_view();
     }
@@ -448,13 +560,13 @@ void render_present(unsigned int fbo, int target_w, int target_h, uint64_t now_n
 /* ---- native frame dumps and the comparison ------------------------------------------------------ */
 
 static void compare_picture(unsigned int n) {
-    int ow, oh, nw = 0, nh = 0;
+    int ow, oh, nw = 0, nh = 0, fe;
     RCompareStats s;
     char path[1024];
 
-    /* A picture the oracle was given no primitive for (the loading screen: images moved into the
-     * display buffers, shown as is) is a frame op (M2e/M2f): nothing to compare. */
-    if (!cmp.prims_given || !render_latest() || !gpu_display_rgba(pixels2, &ow, &oh)) {
+    /* (M2e: the pictures the oracle was given no primitive for, the loading screen's, are frame
+     * operations native draws too: compared like the rest) */
+    if (!render_latest() || !gpu_display_rgba(pixels2, &ow, &oh)) {
         cmp.skipped++;
         return;
     }
@@ -463,8 +575,15 @@ static void compare_picture(unsigned int n) {
         return;
     }
     render_compare_rgba(pixels2, pixels, nw, nh, &s, heat);
-    cmp.pictures++;
-    if (s.off_share > cmp.worst) {
+    fe = port_program_current != 3;
+    if (fe) {
+        /* a front-end program's picture (M2f's): logged, counted apart */
+        cmp.fe_pictures++;
+        cmp.fe_over += s.off_share > render_settings.compare_limit;
+    } else {
+        cmp.pictures++;
+    }
+    if (!fe && s.off_share > cmp.worst) {
         cmp.worst = s.off_share;
         cmp.worst_frame = n;
     }
@@ -472,13 +591,15 @@ static void compare_picture(unsigned int n) {
         snprintf(path, sizeof path, "%s/compare.txt", render_settings.compare_dir);
         cmp.log = fopen(path, "w");
         if (cmp.log != NULL) {
-            fprintf(cmp.log, "# frame w h same near off off_edge off_share (oracle vs native, 1x PS1 look)\n");
+            fprintf(cmp.log, "# frame w h same near off off_edge off_share frontend (oracle vs native, 1x PS1 look; "
+                             "frontend 1: a front-end program's picture, M2f's)\n");
         }
     }
     if (cmp.log != NULL) {
-        fprintf(cmp.log, "%u %d %d %ld %ld %ld %ld %.5f\n", n, nw, nh, s.same, s.one_step, s.off, s.off_edge, s.off_share);
+        fprintf(cmp.log, "%u %d %d %ld %ld %ld %ld %.5f %d\n", n, nw, nh, s.same, s.one_step, s.off, s.off_edge, s.off_share,
+            fe);
     }
-    if (s.off_share > render_settings.compare_limit) {
+    if (!fe && s.off_share > render_settings.compare_limit) {
         cmp.over++;
         if (cmp.written < 50) {
             cmp.written++;
@@ -500,8 +621,10 @@ static void compare_report(void) {
         fclose(cmp.log);
         cmp.log = NULL;
     }
-    port_log("[render] compare: %u pictures, %u over the limit (%.3f), %u skipped; worst %.5f at frame %u\n",
-        cmp.pictures, cmp.over, render_settings.compare_limit, cmp.skipped, cmp.worst, cmp.worst_frame);
+    port_log("[render] compare: %u pictures, %u over the limit (%.3f), %u skipped; worst %.5f at frame %u; "
+             "front end (M2f): %u pictures, %u over\n",
+        cmp.pictures, cmp.over, render_settings.compare_limit, cmp.skipped, cmp.worst, cmp.worst_frame, cmp.fe_pictures,
+        cmp.fe_over);
 }
 
 static void stats_report(void) {
@@ -526,8 +649,6 @@ void render_frame_shown(unsigned int n) {
     if (backend == NULL) {
         return;
     }
-    cmp.prims_given = gpu_prims_given - cmp.prims_seen;
-    cmp.prims_seen = gpu_prims_given;
     if (render_settings.compare_dir != NULL && n % (unsigned int)render_settings.compare_every == 0) {
         compare_picture(n);
     }

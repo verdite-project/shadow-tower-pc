@@ -42,7 +42,7 @@ CONTEXTS = [
 # The classes the native renderer (port/render, --renderer native) draws itself: a site of any other class
 # still needs the oracle, and the "not native yet" table counts it (the M2 phases shrink it; port/gpu goes
 # when it is empty on every schedule: docs/M2_RENDERER_PLAN.md section 4, "Census gate").
-NATIVE = {"world", "model"}  # M2c, M2d
+NATIVE = {"world", "model", "effect", "2D", "static"}  # M2c, M2d, M2e (effects, 2D and the loading screen's darken)
 
 # functions whose file the definition scan cannot place (defined through a macro or a local header)
 NAME_CLASS = {"quad_add_at_depth": "2D"}

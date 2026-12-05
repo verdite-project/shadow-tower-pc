@@ -261,7 +261,9 @@ static const char *scene_fs =
     "    if (textured) {\n"
     "        vec2 uv = v_uvq.xy / v_uvq.z;\n"
     "        uint c;\n"
-    "        if (u_filter == 1 && u_ps1 == 0) {\n"
+    "        /* 2D primitives carry their own filter (RGV_NEAREST / RGV_BILINEAR) */\n"
+    "        int filt = (flags & 256u) != 0u ? 0 : (flags & 512u) != 0u ? 1 : u_filter;\n"
+    "        if (filt == 1 && u_ps1 == 0) {\n"
     "            /* bilinear on the indexed data: four CLUT lookups, transparent texels weighed out */\n"
     "            vec2 p = uv - 0.5;\n"
     "            ivec2 i = ivec2(floor(p));\n"
@@ -339,9 +341,11 @@ static const char *quad_fs =
 static const char *vram_fs =
     "in vec2 v_uv;\n"
     "uniform usampler2D u_vram;\n"
+    "uniform vec4 u_src;  /* the VRAM rectangle shown: x, y, w, h */\n"
     "out vec4 o_color;\n"
     "void main() {\n"
-    "    uint c = texelFetch(u_vram, ivec2(v_uv * vec2(1024.0, 512.0)), 0).r;\n"
+    "    ivec2 t = ivec2(u_src.xy + min(floor(v_uv * u_src.zw), u_src.zw - 1.0));\n"
+    "    uint c = texelFetch(u_vram, ivec2(t.x & 1023, t.y & 511), 0).r;\n"
     "    o_color = vec4(float(c & 31u) / 31.0, float((c >> 5) & 31u) / 31.0, float((c >> 10) & 31u) / 31.0, 1.0);\n"
     "}\n";
 
@@ -357,12 +361,12 @@ static GLuint scene_prog, quad_prog, vram_prog;
 static GLuint vao, vbo, empty_vao;
 static GLuint vram_tex, overlay_tex;
 static int overlay_w, overlay_h;
-static Target targets[2];
+static Target targets[RENDER_TARGETS];
 static int bound = -1;
 static struct {
     GLint screen, proj, depth, ps1, vram, filter, pass, target_h, fog, fog_rgb;
 } us;
-static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram;
+static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram, uv_src;
 
 static GLuint compile(GLenum type, const char *header, const char *src) {
     const char *parts[2] = { header, src };
@@ -449,6 +453,7 @@ static int gl_init(int es) {
     uq_flip = glGetUniformLocation(quad_prog, "u_flip");
     uv_rect = glGetUniformLocation(vram_prog, "u_rect");
     uv_vram = glGetUniformLocation(vram_prog, "u_vram");
+    uv_src = glGetUniformLocation(vram_prog, "u_src");
 
     /* the VRAM mirror (unit 1, so unit 0 stays free for the platform's own present) */
     glGenTextures(1, &vram_tex);
@@ -537,10 +542,13 @@ static int target_alloc(Target *t, int w, int h) {
 static int gl_begin(int slot, int w, int h, const float clear_rgb[3]) {
     Target *t;
 
-    if (!ready || slot < 0 || slot > 1 || w <= 0 || h <= 0) {
+    int fresh;
+
+    if (!ready || slot < 0 || slot >= RENDER_TARGETS || w <= 0 || h <= 0) {
         return -1;
     }
     t = &targets[slot];
+    fresh = t->fbo == 0 || t->w != w || t->h != h;
     if (target_alloc(t, w, h) != 0) {
         return -1;
     }
@@ -550,9 +558,14 @@ static int gl_begin(int slot, int w, int h, const float clear_rgb[3]) {
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
     glDepthMask(1);
-    glClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0f);
     glClearDepthf(1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (clear_rgb != NULL || fresh) {
+        glClearColor(clear_rgb != NULL ? clear_rgb[0] : 0.0f, clear_rgb != NULL ? clear_rgb[1] : 0.0f,
+            clear_rgb != NULL ? clear_rgb[2] : 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else {
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
     return 0;
 }
 
@@ -648,6 +661,7 @@ static void gl_vram_view(void) {
     glDisable(GL_BLEND);
     glUseProgram(vram_prog);
     glUniform4f(uv_rect, -1.0f, 1.0f, 1.0f, -1.0f);
+    glUniform4f(uv_src, 0.0f, 0.0f, 1024.0f, 512.0f);
     glUniform1i(uv_vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);
@@ -661,7 +675,7 @@ static int gl_read_rgba(int slot, unsigned char *out, int max_bytes, int *w, int
     Target *t;
     int y, row;
 
-    if (!ready || slot < 0 || slot > 1 || targets[slot].fbo == 0) {
+    if (!ready || slot < 0 || slot >= RENDER_TARGETS || targets[slot].fbo == 0) {
         return -1;
     }
     t = &targets[slot];
@@ -697,6 +711,35 @@ static void quad(GLuint tex, int flip, float x0, float y0, float x1, float y1) {
     glUniform1i(uq_flip, flip);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
+    glBindVertexArray(empty_vao);
+    glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
+    glBindVertexArray(0);
+}
+
+static void gl_blit(int src) {
+    if (!ready || bound < 0 || src < 0 || src >= RENDER_TARGETS || src == bound || targets[src].fbo == 0) {
+        return;
+    }
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glBindTexture(GL_TEXTURE_2D, targets[src].color);
+    tex_params(targets[src].w == targets[bound].w && targets[src].h == targets[bound].h ? GL_NEAREST : GL_LINEAR);
+    quad(targets[src].color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
+}
+
+static void gl_vram_rect(int x, int y, int w, int h) {
+    if (!ready || bound < 0 || w <= 0 || h <= 0) {
+        return;
+    }
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(vram_prog);
+    glUniform4f(uv_rect, -1.0f, 1.0f, 1.0f, -1.0f);
+    glUniform4f(uv_src, (float)x, (float)y, (float)w, (float)h);
+    glUniform1i(uv_vram, 1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, vram_tex);
+    glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(empty_vao);
     glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
     glBindVertexArray(0);
@@ -742,6 +785,8 @@ const RenderBackend render_backend_gl = {
     gl_shutdown,
     gl_upload_vram,
     gl_begin,
+    gl_blit,
+    gl_vram_rect,
     gl_clear_depth,
     gl_draw,
     gl_vram_view,

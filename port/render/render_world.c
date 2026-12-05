@@ -401,9 +401,49 @@ static int m_ot_key(const MVertex *const *v, int n, int depth_bias) {
     return ((int)floorf(z) >> 5) + depth_bias;
 }
 
-static void modern_world(const World *o, RDrawList *out) {
+/* the blocks modern draws: retail's, and with the extended draw distance (draw_distance > 1) the
+ * potentially visible ones it did not draw that lie within the extended range: retail's measure
+ * (vis_cull_by_range: squared 2048-unit steps from the eye to the block's corner, against
+ * (depth_cue_far / 2048 + 2) squared) with the depth cue's far distance scaled */
+static int *sel;
+static int sel_cap;
+
+static int select_blocks(const World *o, float draw_distance) {
     const RWorldView *w = o->w;
-    int n = w->n_blocks, i, total = 0, pass;
+    int n = w->n_blocks, total = w->n_blocks + (draw_distance > 1.0f ? w->n_extra : 0), i;
+    long r, range;
+
+    if (total > sel_cap) {
+        int *p = realloc(sel, (size_t)total * sizeof *p);
+
+        if (p == NULL) {
+            return 0;
+        }
+        sel = p;
+        sel_cap = total;
+    }
+    for (i = 0; i < w->n_blocks; i++) {
+        sel[i] = i;
+    }
+    if (total == w->n_blocks) {
+        return n;
+    }
+    r = (long)((double)w->depth_cue_far * draw_distance) / 2048 + 2;
+    range = r * r;
+    for (i = w->n_blocks; i < total; i++) {
+        const RWorldBlock *b = &o->blocks[i];
+        long dx = (b->cell[0] - w->eye[0]) / 2048, dy = (b->cell[1] - w->eye[1]) / 2048, dz = (b->cell[2] - w->eye[2]) / 2048;
+
+        if (dx * dx + dy * dy + dz * dz <= range) {
+            sel[n++] = i;
+        }
+    }
+    return n;
+}
+
+static void modern_world(const World *o, RDrawList *out, float draw_distance) {
+    const RWorldView *w = o->w;
+    int n = select_blocks(o, draw_distance), i, total = 0, pass;
     static int *firsts;
     static int firsts_cap;
     double view[3][3];
@@ -421,7 +461,7 @@ static void modern_world(const World *o, RDrawList *out) {
     }
     for (i = 0; i < n; i++) {
         firsts[i] = total;
-        total += o->meshes[o->blocks[i].mesh].n_vertices;
+        total += o->meshes[o->blocks[sel[i]].mesh].n_vertices;
     }
     if (total > m_cap) {
         MVertex *p = realloc(m_verts, (size_t)total * sizeof *p);
@@ -438,7 +478,7 @@ static void modern_world(const World *o, RDrawList *out) {
     /* camera space: the block's quarter turn of the view on its vertices, plus the view on the
      * block's offset from the eye, in double (retail halves the offset to 16 bits and rounds) */
     for (i = 0; i < n; i++) {
-        const RWorldBlock *b = &o->blocks[i];
+        const RWorldBlock *b = &o->blocks[sel[i]];
         const RWorldMesh *m = &o->meshes[b->mesh];
         const short (*q)[3] = (const short(*)[3])w->quarter[b->turn & 3];
         double d[3], t[3];
@@ -468,7 +508,7 @@ static void modern_world(const World *o, RDrawList *out) {
     /* every face once, lit, in the drawers' order (only semi-transparent faces care) */
     for (pass = 0; pass < 4; pass++) {
         for (i = n - 1; i >= 0; i--) {
-            const RWorldBlock *b = &o->blocks[i];
+            const RWorldBlock *b = &o->blocks[sel[i]];
             const RWorldMesh *m = &o->meshes[b->mesh];
             const MVertex *mv = &m_verts[firsts[i]];
             int turn = b->turn & 3, k, j;
@@ -572,6 +612,6 @@ void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
     if (ctx->settings->ps1_look) {
         ps_world(&o, ctx->cur, out);
     } else {
-        modern_world(&o, out);
+        modern_world(&o, out, ctx->settings->draw_distance);
     }
 }

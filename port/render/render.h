@@ -62,6 +62,17 @@ typedef struct {
 #define RENDER_RECORD_BYTES (4u << 20)
 #define RENDER_RECORD_CHUNKS 65536
 
+/* M2e: what a record's picture starts from (the frame operations, docs/M2_2D.md) */
+enum {
+    R_BASE_CLEAR = 0, /* PutDrawEnv cleared the buffer (isbg): base_rgb */
+    R_BASE_KEEP,      /* nothing cleared it: drawn over the last picture (the loading screen's darken, the
+                         loading screen's own empty ticks, the post-menu frame) */
+    R_BASE_VRAM,      /* a transfer put a picture into the frame buffer (the "Now Loading" picture): the VRAM
+                         rectangle base_rect is shown */
+    R_BASE_SNAPSHOT,  /* the saved screen was loaded back into the frame buffer (the menus' backdrop): the
+                         picture of the record saved by gfx_store_screen (saved_id) */
+};
+
 typedef struct {
     r_u32 index;          /* records closed before this one (0, 1, ...) */
     r_u32 vblank_open, vblank_close; /* the simulated vblanks it was opened and closed in */
@@ -72,6 +83,19 @@ typedef struct {
     int disp_x, disp_y, disp_w, disp_h, disp_rgb24; /* the display area when it closed */
     int draw_ofs_x, draw_ofs_y; /* the drawing offset when it closed: the PS1 adds it to every vertex and wraps
                                    the sum to 11 bits (the PS1 look reproduces that for its screen-space faces) */
+    /* M2e: the frame operation (R_BASE_*), and the drawing area was empty (the post-menu frame: nothing
+     * is drawn) */
+    int base;
+    r_u8 base_rgb[3];
+    r_u8 clip_empty;
+    int base_rect[4];     /* R_BASE_VRAM: x, y, w, h */
+    r_u32 saved_id;       /* R_BASE_SNAPSHOT: the saved screen's number (render_saved) */
+    /* M2e: VRAM as it was when the record closed, when a texture transfer came after it (the next
+     * area's textures loading under the last picture): its pictures are drawn with this copy */
+    unsigned short *vram; /* VRAM_STORE_W * VRAM_STORE_H, allocated with the ring */
+    int vram_valid;
+    r_u32 vram_serial;    /* a new number per copy (the backend uploads a copy once) */
+    r_u32 tex_gen;        /* texture transfers before it closed */
     r_u32 chunk_count;
     r_u32 dropped;        /* chunks that did not fit */
     r_u32 used;           /* arena bytes */
@@ -98,6 +122,22 @@ const RFrame *render_previous(void);
 /* the record LIBGPU's display shows (the comparison draws it): the latest closed when PutDispEnv was last
  * called, if still in the ring, else the latest */
 const RFrame *render_displayed(void);
+/* M2e: the saved screen (gfx_store_screen's StoreImage of the picture): a copy of the record that was
+ * the newest then (with its VRAM), NULL before the first. Its number is RFrame.saved_id of the
+ * records whose base is R_BASE_SNAPSHOT. */
+const RFrame *render_saved(r_u32 *id);
+/* M2e, the ordering-table walk (render_2d.c, from render_rec_ot): the record to add the walk's 2D
+ * chunk to (the one port_hook_frame_draw just closed, else a new one: 1 and *own set), then
+ * render_walk_close. 0: no records (a test program). */
+int render_walk_open(int *own);
+void render_walk_close(int own);
+/* which 3D drawer wrote the packet at `p` (render_rec_3d_begin/_end): 0 none (2D), 1 the scene, 2 the
+ * hands; and the OT AddPrims linked ot2 into (render_note_add_prims) */
+int render_3d_owner(const void *p);
+void render_ot_links(const void **ot0, const void **ot2_lo, const void **ot2_hi);
+/* the E1h word PutDrawEnv last set (the draw mode the walk starts from) */
+unsigned int render_draw_mode(void);
+
 /* the chunk of `f` with this emitter and identity (NULL: none, or id 0) */
 const RChunk *render_find_pair(const RFrame *f, int emitter, RId id);
 /* forget every record (a save state was loaded, the program changed): the next picture snaps */
@@ -147,6 +187,8 @@ typedef struct {
 void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 /* render_model.c: R_EMIT_MODEL, M2d */
 void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* render_2d.c: R_EMIT_2D, M2e */
+void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 
 /* render_emitters.c: indexed by RenderEmitterId */
 extern const RenderEmitter render_emitters[R_EMIT_COUNT];

@@ -12,6 +12,9 @@
 #include <port/render_record.h>
 #include "vram_store.h"
 
+/* render targets: 0 the picture, 1 the comparison's, 2.. the saved screens' (render.c) */
+#define RENDER_TARGETS 6
+
 /* one vertex as the GPU sees it: 36 bytes */
 typedef struct {
     float x, y, z;
@@ -32,6 +35,8 @@ enum {
     RGV_ABR_SHIFT = 4,       /* bits 4-5: the semi-transparency mode */
     RGV_DITHER = 1 << 6,     /* gouraud or texture-blended: the PS1 dithers it (PS1 look) */
     RGV_FOG = 1 << 7,        /* R_PRIM_FOG: the depth cue and tint per pixel (RUniforms.fog; modern) */
+    RGV_NEAREST = 1 << 8,    /* R_PRIM_2D: nearest whatever RUniforms.filter says (the 2D filter) */
+    RGV_BILINEAR = 1 << 9,   /* R_PRIM_2D: bilinear */
 };
 
 /* fixed-function state of a batch */
@@ -76,9 +81,15 @@ typedef struct RenderBackend {
     void (*shutdown)(void);
     /* copies these rectangles of the VRAM store into the GPU's mirror */
     void (*upload_vram)(const unsigned short *vram, const VramRect *rects, int n);
-    /* binds render target `slot` (0: the picture, 1: the comparison's 1x target), sized w x h
-     * (reallocated when it changes), cleared to rgb and depth; 0: ready */
+    /* binds render target `slot` (0: the picture, 1: the comparison's 1x target; 2..RENDER_TARGETS-1: the
+     * saved screens'), sized w x h (reallocated, and cleared, when it changes), cleared to rgb (NULL:
+     * the colour is kept, the picture is drawn over the last one) and depth; 0: ready */
     int (*begin)(int slot, int w, int h, const float clear_rgb[3]);
+    /* M2e frame operations, into the bound target: target `src`'s picture over the whole target
+     * (scaled when the sizes differ), and the VRAM rectangle (x, y, w, h) as 15-bit colour over it
+     * (a picture the game put into the frame buffer) */
+    void (*blit)(int src);
+    void (*vram_rect)(int x, int y, int w, int h);
     void (*clear_depth)(void);
     void (*draw)(const RGpuVertex *v, int nverts, const RBatch *batches, int nbatches, const RUniforms *u);
     /* the whole VRAM as 15-bit colour over the target (the --render-debug vram view) */

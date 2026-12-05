@@ -440,6 +440,7 @@ add_library(st_render OBJECT
     port/render/render_emitters.c
     port/render/render_world.c
     port/render/render_model.c
+    port/render/render_2d.c
     port/render/render_mesh.c
     port/render/render_frame.c
     port/render/render_pipeline.c)
@@ -596,7 +597,7 @@ if(ST_TEST_DISC)
         # M2c, the world alone (docs/M2_WORLD.md "Comparison"): the native world in the PS1 look against
         # the oracle's world primitives. Area 0 idle; then area 0's first arrival point with the tour's
         # walk, turn, attack and look, down the stairwell where vis_lists holds more than 128 blocks
-        # (in both, the "Now Loading" picture is one over: a frame op, M2e)
+        # (the "Now Loading" picture is an M2e frame operation: it matches too)
         add_test(NAME render_compare_world COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
             --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_world --draw-only world)
         set_tests_properties(render_compare_world PROPERTIES PASS_REGULAR_EXPRESSION
@@ -610,8 +611,8 @@ if(ST_TEST_DISC)
         # M2d, the models alone (docs/M2_MODELS.md "Comparison"): creatures, objects, items and the
         # hands in the PS1 look against the oracle's model primitives. Area 0 idle (the hands, the
         # doors); area 0 with the tour's walk and attack (the swing), world and models together; the
-        # snake lady's shop in area 44 (an NPC; two pictures over, both frame ops for M2e: loading, and
-        # entering the shop at 181, drawn with the VRAM the shop has already loaded)
+        # snake lady's shop in area 44 (an NPC; with M2e's frame operations the loading picture and the
+        # shop's entry, drawn with the VRAM as it was, match too)
         add_test(NAME render_compare_model COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
             --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model --draw-only model)
         set_tests_properties(render_compare_model PROPERTIES PASS_REGULAR_EXPRESSION
@@ -626,7 +627,28 @@ if(ST_TEST_DISC)
             --start st --teleport 44:1 --frames 300 --max-vblanks 5000
             --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_npc --draw-only model)
         set_tests_properties(render_compare_model_npc PROPERTIES PASS_REGULAR_EXPRESSION
-            "compare: [1-9][0-9]* pictures, [0-2] over the limit")
+            "compare: [1-9][0-9]* pictures, 0 over the limit")
+        # M2e, everything ST.EXE draws (docs/M2_2D.md "Comparison"): the HUD, text, windows, menus,
+        # fades, effects and the frame operations, with the world and the models, all paths. Area 0
+        # from the loading screen on; area 0 with the tour's walk and attack; the snake lady's shop
+        # (area 44: her dialogue, the shop's entry drawn with the VRAM as it was); area 47's arrival,
+        # a shop over the saved screen; the pause menu (SELECT) over its saved screen, then its pages
+        add_test(NAME render_compare_all COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+            --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all)
+        add_test(NAME render_compare_all_walk COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
+            --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_walk)
+        add_test(NAME render_compare_all_npc COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --teleport 44:1 --frames 300 --max-vblanks 5000
+            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_npc)
+        add_test(NAME render_compare_all_shop COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --teleport 47:1 --frames 300 --max-vblanks 3000
+            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_shop)
+        add_test(NAME render_compare_all_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
+            --frames 900 --max-vblanks 8000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_menu)
+        set_tests_properties(render_compare_all render_compare_all_walk render_compare_all_npc render_compare_all_shop
+            render_compare_all_menu PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures, 0 over the limit")
     endif()
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
