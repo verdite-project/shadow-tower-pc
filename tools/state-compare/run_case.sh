@@ -86,6 +86,9 @@ first_cmd=$(sed -En 's/^[[:space:]]*[0-9]+[[:space:]]+([a-z]+).*/\1/p' "$schedul
 fe=$(sed -En 's/^fe [0-9]+ [a-z]+ ([0-9]+)$/\1/p' "$r/drive.log" | paste -sd, -)
 [ -n "$fe" ] && args+=(--input-fe "$fe")
 [ -n "$full" ] && args+=(--state-full "$full")
+# the schedule's poke8 lines that write watched game state (a warp's destination), in the port's layout
+pokes=$("$py" "$here/poke_map.py" "$schedule")
+[ -n "$pokes" ] && args+=(--poke "$pokes")
 # the PS1's vblank timing (README.md, "Timing replay"); ST_TIMING=0 runs the port on its own timing.
 # With it the port's ST clock is the PS1's, so each session's input syncs at ST.EXE's start (the
 # sync frame less the ST clock at the session's frame 0): presses made while it loads count too.

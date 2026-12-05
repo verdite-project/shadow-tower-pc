@@ -1,0 +1,15 @@
+5 load ${ST_STATES}/r_optxt_end.sstate
+1700 poke8 0x80199154 5
+1700 poke8 0x80199155 64
+1700 poke8 0x80199156 63
+1700 poke8 0x80199157 64
+1700 poke8 0x8019915a 0xc0
+1700 poke8 0x8019915b 0x09
+1701 poke8 0x80198f53 1
+2300 press UP 150
+2460 press LEFT 40
+2510 press UP 200
+2720 press R1 10
+2760 press L1 10
+2800 press UP 300
+3150 quit
