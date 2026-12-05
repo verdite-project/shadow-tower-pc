@@ -125,6 +125,9 @@ void port_controls_camera_captured(void);
 
 /* KF_PORT_HOOK(player_update_look) (src/game/player/player_motion.c, the end of player_update_look) */
 void port_hook_player_update_look(void);
+/* KF_PORT_HOOK(menu_page_flip): a screen whose only sideways input is its two pages (L1, R1) reads them now;
+ * (host) the keyboard's left and right then flip the pages */
+void port_hook_menu_page_flip(void);
 /* (host, from the hook) the yaw and pitch to add this tick, whole units: the --input script's `look` lines
  * when it replays, else the mouse's movement since the last tick (the remainder carried) */
 void port_controls_take_look(int *yaw, int *pitch);
