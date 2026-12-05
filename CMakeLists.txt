@@ -514,144 +514,163 @@ add_test(NAME image_layout
 add_test(NAME st_duplicates
     COMMAND ${CMAKE_COMMAND} -DNM=${ST_NM} "-DOBJECTS=$<TARGET_OBJECTS:st_game>"
         "-DALLOWED=${ST_ALLOWED_DUPLICATES}" -P ${CMAKE_SOURCE_DIR}/cmake/check_duplicates.cmake)
-# boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
+# The tests that need the retail disc (-DST_TEST_DISC=... or ST_DISC in the environment): a headless
+# boot, the front end, save states, the shop and tablet warps.
 set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
-if(ST_TEST_DISC)
-    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
-        --max-vblanks 20000)
-    # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
-    # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
-    add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
-    add_test(NAME frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title --until-program str
-        --max-vblanks 3000)
-    add_test(NAME frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start optxt --until-program st
-        --max-vblanks 4000)
-    add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
-        --max-vblanks 12000)
-    # their sound (docs/AUDIO.md, "Clocks"): the boot movies are heard (CdInit's CD_initvol; PCSX-Redux
-    # plays them with either BIOS), at the CD volume CD_initvol sets, and the movies, the title music
-    # and the opening text's XA have no click (a gap or drop in the XA stream). Each run writes a WAV
-    # that st_wav_check reads; the times are in the dump's own (simulated) seconds.
-    set(audio_dir ${CMAKE_BINARY_DIR}/test_audio)
-    file(MAKE_DIRECTORY ${audio_dir})
-    add_test(NAME frontend_str_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --until-program title --max-vblanks 12000 --dump-audio ${audio_dir}/str.wav)
-    add_test(NAME frontend_str_audio COMMAND st_wav_check ${audio_dir}/str.wav 12 80 2000 6000)
-    add_test(NAME frontend_title_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --start title --until-program str --max-vblanks 3000 --dump-audio ${audio_dir}/title.wav)
-    add_test(NAME frontend_title_audio COMMAND st_wav_check ${audio_dir}/title.wav 0.1 12 1500 6000)
-    add_test(NAME frontend_optxt_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --start optxt --until-program st --max-vblanks 4000 --dump-audio ${audio_dir}/optxt.wav)
-    add_test(NAME frontend_optxt_audio COMMAND st_wav_check ${audio_dir}/optxt.wav 0.1 40 1500 6000)
-    foreach(t str title optxt)
-        set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
-        set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
-    endforeach()
-
-    # save state round trips (docs/SAVE_STATES.md, "Tests"): run, save at A and B; load A, save at B;
-    # the two B states hold the same game. NAME, then SAVE_AT, CHECK_AT, the runs' options, and
-    # optionally where the second run loads (a vblank of its own run, or start) and its own options.
-    set(state_dir ${CMAKE_BINARY_DIR}/test_states)
-    file(MAKE_DIRECTORY ${state_dir})
-    function(st_state_test name save_at check_at args)
-        set(extra "")
-        if(ARGC GREATER 4)
-            string(REPLACE ";" "\;" load_args "${ARGV5}") # (kept one argument in the list `extra`)
-            list(APPEND extra "-DLOAD_ARGS=${load_args}")
-            if(NOT ARGV4 STREQUAL "start")
-                list(APPEND extra -DLOAD_AT=${ARGV4})
-            endif()
-        endif()
-        add_test(NAME state_${name}
-            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DTOOL=$<TARGET_FILE:st_state_tool>
-                -DDIR=${state_dir} -DNAME=${name} -DDISC=${ST_TEST_DISC} "-DARGS=${args}"
-                -DSAVE_AT=${save_at} -DCHECK_AT=${check_at} ${extra}
-                -P ${CMAKE_SOURCE_DIR}/cmake/state_round_trip.cmake)
-    endfunction()
-    # area 0 standing still, loaded at the start and in a run of its own
-    st_state_test(area0 1000 2000 "--skip-frontend")
-    st_state_test(area0_mid 1000 2000 "--skip-frontend" 300 "--skip-frontend")
-    # during an area change (its CD reads in flight) and just after it (the teleport, then none)
-    st_state_test(area_loading 235 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
-    st_state_test(area_changed 300 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
-    # a creature attacking (area 20's arrival point is in reach of one: HP falls from vblank ~300)
-    st_state_test(combat 400 1000 "--skip-frontend;--teleport;20" start "--skip-frontend")
-    # across an overlay switch: saved in area 4, loaded while area 0's overlay is in
-    st_state_test(overlay_switch 280 900 "--skip-frontend;--teleport;4" 150 "--skip-frontend")
-    # the front end: the boot movies (MDEC, XA), the title music, the opening text's XA
-    st_state_test(movies 400 900 "--start;str")
-    st_state_test(title 300 800 "--start;title")
-    st_state_test(optxt 300 900 "--start;optxt")
-    # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
-    # the boot movie's first frames, in the opening movie with its XA, in the title
-    st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
-    st_state_test(from_movie 1000 2000 "--skip-frontend" 1500 "")
-    st_state_test(from_title 1000 2000 "--skip-frontend" 300 "--start;title")
-    # no click where a state loads in the title music (the output cross-fades from its last sample)
-    add_test(NAME state_audio_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
-        --max-vblanks 402 --save-state-at 400:${state_dir}/title400.ststate)
-    add_test(NAME state_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
-        --max-vblanks 1000 --load-state 650:${state_dir}/title400.ststate --dump-audio ${state_dir}/title_load.wav)
-    add_test(NAME state_audio COMMAND st_wav_check ${state_dir}/title_load.wav 9 12 1500 6000)
-    # (they end at the vblank limit, exit 2)
-    set_tests_properties(state_audio_save PROPERTIES FIXTURES_SETUP state_audio_1
-        PASS_REGULAR_EXPRESSION "wrote [^ ]*title400")
-    set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
-        PASS_REGULAR_EXPRESSION "State loaded")
-    set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)
-    # nor where an in-game state loads in the opening movie's XA (25 s in), the game's sound after it
-    add_test(NAME state_audio_movie_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --skip-frontend --max-vblanks 1002 --save-state-at 1000:${state_dir}/game1000.ststate)
-    add_test(NAME state_audio_movie_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --max-vblanks 1900 --load-state 1500:${state_dir}/game1000.ststate --dump-audio ${state_dir}/movie_load.wav)
-    add_test(NAME state_audio_movie COMMAND st_wav_check ${state_dir}/movie_load.wav 21 31 1000 20000)
-    set_tests_properties(state_audio_movie_save PROPERTIES FIXTURES_SETUP state_audio_movie_1
-        PASS_REGULAR_EXPRESSION "wrote [^ ]*game1000")
-    set_tests_properties(state_audio_movie_run PROPERTIES FIXTURES_REQUIRED state_audio_movie_1
-        FIXTURES_SETUP state_audio_movie_2 PASS_REGULAR_EXPRESSION "State loaded")
-    set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_movie_2)
-    # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
-    add_test(NAME state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --skip-frontend --max-vblanks 1002 --press 1000:F5)
-    add_test(NAME state_keys_load COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-        --max-vblanks 1100 --press 5:F7,1050:F2)
-    set_tests_properties(state_keys_save PROPERTIES FIXTURES_SETUP state_keys
-        ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "wrote [^ ]*slot1")
-    set_tests_properties(state_keys_load PROPERTIES FIXTURES_REQUIRED state_keys
-        ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "State loaded: slot 1.*Quick saved: slot 1")
-    # quick saves: the save image loaded (not the exact state beside it) puts back the area and place
-    add_test(NAME quick_image
-        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
-            -P ${CMAKE_SOURCE_DIR}/cmake/quick_round_trip.cmake)
-    # a shop's warp back (player_warp_back): a new character has no Cunes, so the buy shop's keeper
-    # sends it away after her XA line, the potion shops after theirs. The XA leaves the drive in
-    # whole-sector mode (xa_stop_stream) and the area load back reads through the request ring:
-    # it hung there (a black screen) while the port's CdGetSector did not read the drive's FIFO.
-    foreach(area 44 45 46)
-        add_test(NAME shop_warp_back_${area} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
-            --skip-frontend --teleport ${area} --frames 300 --max-vblanks 4000)
-        set_tests_properties(shop_warp_back_${area} PROPERTIES PASS_REGULAR_EXPRESSION
-            "Teleported: area ${area}.*FDAT_002\\.BIN \\(area 0\\).*reached 300 main-loop frames")
-    endforeach()
-    if(ST_STATE_COMPARE)
-        # the reported way in: the tablet in area 5 (Hidden Region) to area 44 and back, by the
-        # schedule s_tablet (tools/state-compare; its pokes in the port's layout: poke_map.py)
-        add_test(NAME tablet_warp COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start st
-            --input ${CMAKE_SOURCE_DIR}/tools/state-compare/scripts/s_tablet.txt --input-sync 1528
-            --poke "1700:viewer:0:628:5,1700:viewer:0:629:67,1700:viewer:0:630:63,1700:viewer:0:631:62,1700:viewer:0:632:167,1700:viewer:0:633:6,1700:viewer:0:634:192,1700:viewer:0:635:9,1700:viewer:0:636:67,1700:viewer:0:637:0,1700:viewer:0:638:0,1700:viewer:0:639:12,1701:viewer:0:43:1"
-            --frames 400 --max-vblanks 8000)
-        set_tests_properties(tablet_warp PROPERTIES PASS_REGULAR_EXPRESSION
-            "FDAT_442\\.BIN \\(area 44\\).*FDAT_052\\.BIN \\(area 5\\).*reached 400 main-loop frames")
-        # with the input replay (its state is in the comparison build's states): the menu open
-        # (SELECT), then moved in after the state was saved
-        st_state_test(menu 1000 1500
-            "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
-        # an in-game state loaded in the pause menu and on the memory card screen (LOAD DATA, no card);
-        # a state saved and loaded on the card screen
-        set(card_input "--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_card.txt;--input-sync;1528")
-        st_state_test(from_menu 2000 2500 "--start;st" 1400
-            "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
-        st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
-        st_state_test(card 1700 2200 "--start;st;${card_input}")
+# Without one (CI has no game data) they are still registered, and each reports itself skipped.
+if(ST_TEST_DISC AND EXISTS "${ST_TEST_DISC}")
+    set(ST_HAVE_DISC ON)
+else()
+    set(ST_HAVE_DISC OFF)
+endif()
+# add_test(NAME name ...) for a test that needs the disc: without it, a test that reports itself skipped
+# (the other arguments must hold no list: st_state_test registers its own)
+function(st_disc_test name)
+    if(ST_HAVE_DISC)
+        add_test(NAME ${name} ${ARGN})
+    else()
+        add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -E echo "SKIP: needs the retail disc (ST_TEST_DISC or ST_DISC)")
+        set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: needs the retail disc")
     endif()
+endfunction()
+st_disc_test(boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
+    --max-vblanks 20000)
+# the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
+# back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
+st_disc_test(frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
+st_disc_test(frontend_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title --until-program str
+    --max-vblanks 3000)
+st_disc_test(frontend_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start optxt --until-program st
+    --max-vblanks 4000)
+st_disc_test(frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
+    --max-vblanks 12000)
+# their sound (docs/AUDIO.md, "Clocks"): the boot movies are heard (CdInit's CD_initvol; PCSX-Redux
+# plays them with either BIOS), at the CD volume CD_initvol sets, and the movies, the title music
+# and the opening text's XA have no click (a gap or drop in the XA stream). Each run writes a WAV
+# that st_wav_check reads; the times are in the dump's own (simulated) seconds.
+set(audio_dir ${CMAKE_BINARY_DIR}/test_audio)
+file(MAKE_DIRECTORY ${audio_dir})
+st_disc_test(frontend_str_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --until-program title --max-vblanks 12000 --dump-audio ${audio_dir}/str.wav)
+st_disc_test(frontend_str_audio COMMAND st_wav_check ${audio_dir}/str.wav 12 80 2000 6000)
+st_disc_test(frontend_title_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start title --until-program str --max-vblanks 3000 --dump-audio ${audio_dir}/title.wav)
+st_disc_test(frontend_title_audio COMMAND st_wav_check ${audio_dir}/title.wav 0.1 12 1500 6000)
+st_disc_test(frontend_optxt_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start optxt --until-program st --max-vblanks 4000 --dump-audio ${audio_dir}/optxt.wav)
+st_disc_test(frontend_optxt_audio COMMAND st_wav_check ${audio_dir}/optxt.wav 0.1 40 1500 6000)
+foreach(t str title optxt)
+    set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
+    set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
+endforeach()
+
+# save state round trips (docs/SAVE_STATES.md, "Tests"): run, save at A and B; load A, save at B;
+# the two B states hold the same game. NAME, then SAVE_AT, CHECK_AT, the runs' options, and
+# optionally where the second run loads (a vblank of its own run, or start) and its own options.
+set(state_dir ${CMAKE_BINARY_DIR}/test_states)
+file(MAKE_DIRECTORY ${state_dir})
+function(st_state_test name save_at check_at args)
+    if(NOT ST_HAVE_DISC)
+        st_disc_test(state_${name})
+        return()
+    endif()
+    set(extra "")
+    if(ARGC GREATER 4)
+        string(REPLACE ";" "\;" load_args "${ARGV5}") # (kept one argument in the list `extra`)
+        list(APPEND extra "-DLOAD_ARGS=${load_args}")
+        if(NOT ARGV4 STREQUAL "start")
+            list(APPEND extra -DLOAD_AT=${ARGV4})
+        endif()
+    endif()
+    add_test(NAME state_${name}
+        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DTOOL=$<TARGET_FILE:st_state_tool>
+            -DDIR=${state_dir} -DNAME=${name} -DDISC=${ST_TEST_DISC} "-DARGS=${args}"
+            -DSAVE_AT=${save_at} -DCHECK_AT=${check_at} ${extra}
+            -P ${CMAKE_SOURCE_DIR}/cmake/state_round_trip.cmake)
+endfunction()
+# area 0 standing still, loaded at the start and in a run of its own
+st_state_test(area0 1000 2000 "--skip-frontend")
+st_state_test(area0_mid 1000 2000 "--skip-frontend" 300 "--skip-frontend")
+# during an area change (its CD reads in flight) and just after it (the teleport, then none)
+st_state_test(area_loading 235 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
+st_state_test(area_changed 300 900 "--skip-frontend;--teleport;3:2" start "--skip-frontend")
+# a creature attacking (area 20's arrival point is in reach of one: HP falls from vblank ~300)
+st_state_test(combat 400 1000 "--skip-frontend;--teleport;20" start "--skip-frontend")
+# across an overlay switch: saved in area 4, loaded while area 0's overlay is in
+st_state_test(overlay_switch 280 900 "--skip-frontend;--teleport;4" 150 "--skip-frontend")
+# the front end: the boot movies (MDEC, XA), the title music, the opening text's XA
+st_state_test(movies 400 900 "--start;str")
+st_state_test(title 300 800 "--start;title")
+st_state_test(optxt 300 900 "--start;optxt")
+# an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
+# the boot movie's first frames, in the opening movie with its XA, in the title
+st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
+st_state_test(from_movie 1000 2000 "--skip-frontend" 1500 "")
+st_state_test(from_title 1000 2000 "--skip-frontend" 300 "--start;title")
+# no click where a state loads in the title music (the output cross-fades from its last sample)
+st_disc_test(state_audio_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
+    --max-vblanks 402 --save-state-at 400:${state_dir}/title400.ststate)
+st_disc_test(state_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start title
+    --max-vblanks 1000 --load-state 650:${state_dir}/title400.ststate --dump-audio ${state_dir}/title_load.wav)
+st_disc_test(state_audio COMMAND st_wav_check ${state_dir}/title_load.wav 9 12 1500 6000)
+# (they end at the vblank limit, exit 2)
+set_tests_properties(state_audio_save PROPERTIES FIXTURES_SETUP state_audio_1
+    PASS_REGULAR_EXPRESSION "wrote [^ ]*title400")
+set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
+    PASS_REGULAR_EXPRESSION "State loaded")
+set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)
+# nor where an in-game state loads in the opening movie's XA (25 s in), the game's sound after it
+st_disc_test(state_audio_movie_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --skip-frontend --max-vblanks 1002 --save-state-at 1000:${state_dir}/game1000.ststate)
+st_disc_test(state_audio_movie_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --max-vblanks 1900 --load-state 1500:${state_dir}/game1000.ststate --dump-audio ${state_dir}/movie_load.wav)
+st_disc_test(state_audio_movie COMMAND st_wav_check ${state_dir}/movie_load.wav 21 31 1000 20000)
+set_tests_properties(state_audio_movie_save PROPERTIES FIXTURES_SETUP state_audio_movie_1
+    PASS_REGULAR_EXPRESSION "wrote [^ ]*game1000")
+set_tests_properties(state_audio_movie_run PROPERTIES FIXTURES_REQUIRED state_audio_movie_1
+    FIXTURES_SETUP state_audio_movie_2 PASS_REGULAR_EXPRESSION "State loaded")
+set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_movie_2)
+# the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
+st_disc_test(state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --skip-frontend --max-vblanks 1002 --press 1000:F5)
+st_disc_test(state_keys_load COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --max-vblanks 1100 --press 5:F7,1050:F2)
+set_tests_properties(state_keys_save PROPERTIES FIXTURES_SETUP state_keys
+    ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "wrote [^ ]*slot1")
+set_tests_properties(state_keys_load PROPERTIES FIXTURES_REQUIRED state_keys
+    ENVIRONMENT "ST_DATA_DIR=${state_dir}/keys" PASS_REGULAR_EXPRESSION "State loaded: slot 1.*Quick saved: slot 1")
+# quick saves: the save image loaded (not the exact state beside it) puts back the area and place
+st_disc_test(quick_image
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${state_dir} -DDISC=${ST_TEST_DISC}
+        -P ${CMAKE_SOURCE_DIR}/cmake/quick_round_trip.cmake)
+# a shop's warp back (player_warp_back): a new character has no Cunes, so the buy shop's keeper
+# sends it away after her XA line, the potion shops after theirs. The XA leaves the drive in
+# whole-sector mode (xa_stop_stream) and the area load back reads through the request ring:
+# it hung there (a black screen) while the port's CdGetSector did not read the drive's FIFO.
+foreach(area 44 45 46)
+    st_disc_test(shop_warp_back_${area} COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --teleport ${area} --frames 300 --max-vblanks 4000)
+    set_tests_properties(shop_warp_back_${area} PROPERTIES PASS_REGULAR_EXPRESSION
+        "Teleported: area ${area}.*FDAT_002\\.BIN \\(area 0\\).*reached 300 main-loop frames")
+endforeach()
+if(ST_STATE_COMPARE)
+    # the reported way in: the tablet in area 5 (Hidden Region) to area 44 and back, by the
+    # schedule s_tablet (tools/state-compare; its pokes in the port's layout: poke_map.py)
+    st_disc_test(tablet_warp COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start st
+        --input ${CMAKE_SOURCE_DIR}/tools/state-compare/scripts/s_tablet.txt --input-sync 1528
+        --poke "1700:viewer:0:628:5,1700:viewer:0:629:67,1700:viewer:0:630:63,1700:viewer:0:631:62,1700:viewer:0:632:167,1700:viewer:0:633:6,1700:viewer:0:634:192,1700:viewer:0:635:9,1700:viewer:0:636:67,1700:viewer:0:637:0,1700:viewer:0:638:0,1700:viewer:0:639:12,1701:viewer:0:43:1"
+        --frames 400 --max-vblanks 8000)
+    set_tests_properties(tablet_warp PROPERTIES PASS_REGULAR_EXPRESSION
+        "FDAT_442\\.BIN \\(area 44\\).*FDAT_052\\.BIN \\(area 5\\).*reached 400 main-loop frames")
+    # with the input replay (its state is in the comparison build's states): the menu open
+    # (SELECT), then moved in after the state was saved
+    st_state_test(menu 1000 1500
+        "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+    # an in-game state loaded in the pause menu and on the memory card screen (LOAD DATA, no card);
+    # a state saved and loaded on the card screen
+    set(card_input "--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_card.txt;--input-sync;1528")
+    st_state_test(from_menu 2000 2500 "--start;st" 1400
+        "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
+    st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
+    st_state_test(card 1700 2200 "--start;st;${card_input}")
 endif()
