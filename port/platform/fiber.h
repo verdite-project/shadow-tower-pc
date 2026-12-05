@@ -10,5 +10,7 @@ void port_fiber_to_game(void);
 void port_fiber_to_host(void);
 /* whether `here` (a local's address) is on the game's stack */
 int port_fiber_on_game(const void *here);
+/* (host) runs the call the game asked for with port_fiber_call_host, if any: 1 when it did */
+int port_fiber_run_host_call(void);
 
 #endif

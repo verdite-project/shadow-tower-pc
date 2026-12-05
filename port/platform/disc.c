@@ -68,6 +68,9 @@ int port_disc_open(const char *path) {
         port_log("[disc] cannot open %s\n", path);
         return -1;
     }
+    /* unbuffered: a read then takes the same path through the C library every time, whatever this
+     * run read before, so it leaves the same bytes below the game's frames (docs/SAVE_STATES.md) */
+    setvbuf(image, NULL, _IONBF, 0);
 #ifdef _WIN32
     _fseeki64(image, 0, SEEK_END);
     size = _ftelli64(image);

@@ -30,6 +30,7 @@
 #include <port/host.h>
 #include <port/overlays.h>
 #include <port/quicksave.h>
+#include <port/savestate.h>
 
 extern int port_program_current; /* game/st_overlay.c */
 
@@ -224,12 +225,17 @@ static void scan(void) {
     }
 }
 
+static void scan_on_host(void *unused) {
+    (void)unused;
+    scan();
+}
+
 int st_teleport_place(int area, int place, PortTeleportPlace *out) {
     if (!st_teleport_ready() || area < 0 || area >= AREAS) {
         return 0;
     }
     if (!scanned) {
-        scan();
+        port_fiber_call_host(scan_on_host, NULL); /* its disc reads and log on the host's stack */
     }
     if (out != NULL && place >= 0 && place < place_count[area]) {
         *out = places[area][place];

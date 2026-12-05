@@ -34,7 +34,7 @@ void port_state_set_slot(int slot);
 /* The last thing a request did ("State saved: slot 1", or why not), and the vblank it was set at. */
 const char *port_state_message(void);
 /* sets the message (a line in the log too) and shows it on the screen for a few seconds */
-void port_state_notify(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void port_state_notify(const char *format, ...) __attribute__((__format__(__printf__, 1, 2)));
 /* the message to draw now, or NULL (port/platform/osd.c) */
 const char *port_state_osd_text(void);
 
@@ -95,6 +95,9 @@ const char *port_card_state_busy(void);
 /* 1 when main RAM (memory.c) and the game's stack (fiber.c) are at their fixed addresses */
 int port_memory_fixed(void);
 int port_fiber_fixed(void);
+/* (game) runs fn(arg) on the host's stack (port/platform/fiber.c), or at once when not on the game's
+ * fiber: host work the game asks for leaves nothing on the game's stack */
+void port_fiber_call_host(void (*fn)(void *), void *arg);
 
 #ifdef __cplusplus
 }

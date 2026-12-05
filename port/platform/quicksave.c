@@ -204,7 +204,7 @@ int port_quick_wanted(void) {
     return active.kind;
 }
 
-void port_quick_refuse(const char *why) {
+static void refuse_now(const char *why) {
     if (active.patient) {
         if (!active.refused_logged) {
             port_log("[quick] waiting: %s\n", why);
@@ -218,12 +218,12 @@ void port_quick_refuse(const char *why) {
     }
 }
 
-void port_quick_fail(const char *why) {
+static void fail_now(const char *why) {
     port_state_notify("%s: %s", kind_names[active.kind], why);
     active.kind = PORT_QUICK_NONE;
 }
 
-int port_quick_write(const void *image, int size, const PortQuickInfo *info) {
+static int write_now(const void *image, int size, const PortQuickInfo *info) {
     char path[1024], exact[1100], name[1100];
     QuickHeader h;
     FILE *f;
@@ -271,7 +271,7 @@ static int read_quick(const char *path, QuickHeader *h, uint8_t *image, size_t m
     return ok;
 }
 
-int port_quick_load_exact(void) {
+static int load_exact_now(void) {
     char path[1024], exact[1100], name[1100];
     QuickHeader h;
     StateHeader s;
@@ -292,7 +292,7 @@ int port_quick_load_exact(void) {
     return 1;
 }
 
-const void *port_quick_read(int size, PortQuickInfo *info) {
+static const void *read_now(int size, PortQuickInfo *info) {
     char path[1024], name[1100];
     QuickHeader h;
 
@@ -321,7 +321,7 @@ void port_quick_teleport_target(int *area, int *place) {
     *place = active.place;
 }
 
-void port_quick_done(const PortQuickInfo *now) {
+static void done_now(const PortQuickInfo *now) {
     char name[1100];
 
     if (active.kind == PORT_QUICK_NONE) {
@@ -341,6 +341,87 @@ void port_quick_done(const PortQuickInfo *now) {
     }
     asked_known = 0;
     active.kind = PORT_QUICK_NONE;
+}
+
+/* The game calls these from its frame hook: each runs on the host's stack (port_fiber_call_host),
+ * so the files and messages leave nothing on the game's. */
+typedef struct {
+    int kind;
+    const char *why;
+    const void *image;
+    int size;
+    const PortQuickInfo *info;
+    PortQuickInfo *out;
+    const void *pointer;
+    int result;
+} HostCall;
+
+enum { CALL_REFUSE, CALL_FAIL, CALL_WRITE, CALL_LOAD_EXACT, CALL_READ, CALL_DONE };
+
+static void host_call(void *arg) {
+    HostCall *c = arg;
+
+    switch (c->kind) {
+    case CALL_REFUSE:
+        refuse_now(c->why);
+        break;
+    case CALL_FAIL:
+        fail_now(c->why);
+        break;
+    case CALL_WRITE:
+        c->result = write_now(c->image, c->size, c->info);
+        break;
+    case CALL_LOAD_EXACT:
+        c->result = load_exact_now();
+        break;
+    case CALL_READ:
+        c->pointer = read_now(c->size, c->out);
+        break;
+    case CALL_DONE:
+        done_now(c->info);
+        break;
+    }
+}
+
+static HostCall *call(HostCall *c) {
+    port_fiber_call_host(host_call, c);
+    return c;
+}
+
+void port_quick_refuse(const char *why) {
+    HostCall c = { CALL_REFUSE, why, NULL, 0, NULL, NULL, NULL, 0 };
+
+    call(&c);
+}
+
+void port_quick_fail(const char *why) {
+    HostCall c = { CALL_FAIL, why, NULL, 0, NULL, NULL, NULL, 0 };
+
+    call(&c);
+}
+
+int port_quick_write(const void *image, int size, const PortQuickInfo *info) {
+    HostCall c = { CALL_WRITE, NULL, image, size, info, NULL, NULL, 0 };
+
+    return call(&c)->result;
+}
+
+int port_quick_load_exact(void) {
+    HostCall c = { CALL_LOAD_EXACT, NULL, NULL, 0, NULL, NULL, NULL, 0 };
+
+    return call(&c)->result;
+}
+
+const void *port_quick_read(int size, PortQuickInfo *info) {
+    HostCall c = { CALL_READ, NULL, NULL, size, NULL, info, NULL, 0 };
+
+    return call(&c)->pointer;
+}
+
+void port_quick_done(const PortQuickInfo *now) {
+    HostCall c = { CALL_DONE, NULL, NULL, 0, now, NULL, NULL, 0 };
+
+    call(&c);
 }
 
 /* ---- Each vblank, and the command line ------------------------------------------------------- */

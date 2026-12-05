@@ -27,6 +27,9 @@
  * The file: port/platform/state_file.h. Written by a thread of its own, so the game waits only for
  * the copy into memory.
  */
+#ifndef _WIN32
+#define _GNU_SOURCE 1 /* dl_iterate_phdr */
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -596,7 +599,7 @@ static void host_vblank(void) {
  * (SDL, the GL driver, the C library) leave on the stack is not on the game's, and a state can be
  * taken or put back there. */
 void port_state_safe_point(void) {
-    int here;
+    int here = 0; /* only its address: where this frame is */
 
     if (!port_fiber_on_game(&here)) {
         host_vblank(); /* (not on the game's fiber: cannot be, but keep the vblank's work) */
@@ -618,7 +621,9 @@ _Noreturn void port_state_run_game(void (*entry)(void)) {
     }
     for (;;) {
         port_fiber_to_game();
-        host_vblank();
+        if (!port_fiber_run_host_call()) {
+            host_vblank();
+        }
     }
 }
 

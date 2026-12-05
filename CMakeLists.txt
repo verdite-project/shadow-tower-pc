@@ -43,6 +43,10 @@ set(ST_GAME_FLAGS
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     list(APPEND ST_GAME_FLAGS -fno-aggressive-loop-optimizations -fno-toplevel-reorder)
 endif()
+# No stack protector in any of the port's code (some distributions' GCC turn it on by default):
+# its canary is per process, and a save state carries the game's stack, frames of host code
+# included, into the next run (docs/SAVE_STATES.md).
+add_compile_options(-fno-stack-protector)
 if(WIN32)
     list(APPEND ST_GAME_FLAGS -mno-ms-bitfields)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
@@ -457,7 +461,9 @@ target_link_options(shadowtower PRIVATE -Wl,--allow-multiple-definition)
 # run (port/platform/savestate.c, docs/SAVE_STATES.md).
 if(NOT WIN32)
     target_link_libraries(shadowtower PRIVATE m)
-    target_link_options(shadowtower PRIVATE -no-pie)
+    # -z now: every library symbol bound at start, not at its first call, whose resolver would run
+    # on the game's stack and leave there what only that run left (docs/SAVE_STATES.md)
+    target_link_options(shadowtower PRIVATE -no-pie -Wl,-z,now)
 else()
     # Save states need the program at the same address every run: no ASLR (docs/SAVE_STATES.md).
     # The base keeps pointer bits 32..47 where ASLR put them (0x7ff6/0x7ff7), not 0x0001 as the
@@ -533,6 +539,7 @@ if(ST_TEST_DISC)
     # the two B states hold the same game. NAME, then SAVE_AT, CHECK_AT, the runs' options, and
     # optionally where the second run loads (a vblank of its own run, or start) and its own options.
     set(state_dir ${CMAKE_BINARY_DIR}/test_states)
+    file(MAKE_DIRECTORY ${state_dir})
     function(st_state_test name save_at check_at args)
         set(extra "")
         if(ARGC GREATER 4)
@@ -569,7 +576,7 @@ if(ST_TEST_DISC)
     add_test(NAME state_audio COMMAND st_wav_check ${state_dir}/title_load.wav 9 12 1500 6000)
     # (they end at the vblank limit, exit 2)
     set_tests_properties(state_audio_save PROPERTIES FIXTURES_SETUP state_audio_1
-        PASS_REGULAR_EXPRESSION "State saved")
+        PASS_REGULAR_EXPRESSION "wrote [^ ]*title400")
     set_tests_properties(state_audio_run PROPERTIES FIXTURES_REQUIRED state_audio_1 FIXTURES_SETUP state_audio_2
         PASS_REGULAR_EXPRESSION "State loaded")
     set_tests_properties(state_audio PROPERTIES FIXTURES_REQUIRED state_audio_2)

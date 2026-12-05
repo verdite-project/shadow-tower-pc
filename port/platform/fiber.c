@@ -270,6 +270,35 @@ void port_fiber_to_host(void) {
     port_fiber_swap(&game_sp, host_sp);
 }
 
+/* Host work the game asks for between vblanks (the quick saves' files and messages, the teleport's
+ * disc scan) runs on the host's stack too: the C library's frames would otherwise leave garbage on
+ * the game's stack that only this run has, and the game reads some locals it never set. */
+static void (*host_call)(void *);
+static void *host_arg;
+
+void port_fiber_call_host(void (*fn)(void *), void *arg) {
+    int here = 0;
+
+    if (!port_fiber_on_game(&here)) {
+        fn(arg);
+        return;
+    }
+    host_call = fn;
+    host_arg = arg;
+    port_fiber_to_host();
+}
+
+int port_fiber_run_host_call(void) {
+    void (*fn)(void *) = host_call;
+
+    if (fn == NULL) {
+        return 0;
+    }
+    host_call = NULL;
+    fn(host_arg);
+    return 1;
+}
+
 int port_fiber_on_game(const void *here) {
     return region != NULL && (const unsigned char *)here >= stack_bottom() &&
            (const unsigned char *)here < stack_top();

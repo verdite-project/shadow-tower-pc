@@ -73,7 +73,15 @@ taken the game is stopped at the same point every time, inside `port_vblank`, an
 is plain memory to copy. Everything else the game points at is at a fixed address too: main RAM is
 mapped at `0x100000000000`, and the program is linked without ASLR (Windows at
 `0x7ff600000000`, Linux `-no-pie`). A pointer in a state therefore means the same in the next run
-of the same build.
+of the same build. Nothing is built with a stack protector (its canary is per process, and the
+game's stack holds frames of host code); on Linux every library symbol is bound at start (`-z now`:
+the lazy resolver would otherwise run on the game's stack at a first call), and the disc image is
+read unbuffered.
+
+Host work the game asks for between vblanks (the quick saves' files and messages, the teleport's
+disc scan) runs on the host's stack too (`port_fiber_call_host`): the game reads some locals it
+never set, so library frames that one run left on its stack would make that run differ from a run
+that loaded a state.
 
 A load copies every part back and switches to the game's restored stack. The audio output
 cross-fades from its last sample over 441 samples (10 ms), so a load does not click.
