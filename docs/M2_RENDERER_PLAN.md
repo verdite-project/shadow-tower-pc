@@ -1,8 +1,9 @@
 # M2: the native renderer (plan, for review)
 
 > **Status: design, not implemented.** Nothing here is built yet except the draw census
-> ([tools/draw-census](../tools/draw-census/README.md)). This document asks for decisions; they are
-> listed in [section 6](#6-risks-and-open-questions). Write comments on the pull request.
+> ([tools/draw-census](../tools/draw-census/README.md)). The open questions were decided by the
+> owner, with Fatalis's input, on PR #14; the decisions are recorded in
+> [section 6](#6-decisions-and-remaining-risks) and folded into the sections they affect.
 
 M2 replaces the M1 reference renderer (`port/gpu`, [RENDERER_ORACLE.md](RENDERER_ORACLE.md)) with a
 renderer that draws what the game means, not the PS1 GPU packets it builds. The goals, set by the
@@ -307,9 +308,15 @@ with objcopy does not reach them. A replacement would also have to reproduce eve
 
 ### 2.4 GPU backend: OpenGL 3.3 core / OpenGL ES 3.0
 
-**Recommendation: stay on the GL 3.3 / GLES 3.0 context M1 already creates
-(`port/platform/platform_sdl.c`, `present_gl.c`). Write the renderer behind a small backend
-interface so a Vulkan backend can be added later if a measured need appears.**
+**Decided: GL 3.3 core / GLES 3.0**, on the context M1 already creates
+(`port/platform/platform_sdl.c`, `present_gl.c`). The team prefers GLES3. The renderer is written
+behind a small backend interface, so a Vulkan backend can still be added later if a measured need
+appears.
+
+**Granite/Vulkan, as KF4 and Eltale use, was considered** (the owner raised it). GL won for the
+reasons below. In short, Vulkan's advantages pay off for a GS-packet-sized load, and Shadow Tower's
+load is two orders of magnitude smaller. Meanwhile the integration cost KF4 paid would be paid in
+full.
 
 - **Load.** Thousands of triangles, a few dozen state changes and one 1 MiB texture is nothing for
   GL. Vulkan's wins (bindless, explicit sync, timestamps, multi-queue) mattered for KF4's GS
@@ -453,8 +460,10 @@ M2 keeps the game's clock exactly as it is: the vblanks and the SPU's samples pe
 changes only presentation:
 
 - after each tick's `world_render_frame` completes, the frame record is closed;
+- the record is stamped with the real time of its tick;
 - while the host waits for the next vblanks, it draws in-between pictures at the display's rate
-  (vsync, or a cap) with an interpolation factor from real time.
+  (vsync, or a cap). The interpolation factor comes from real time and the two records' own
+  timestamps, never from an assumed 20 Hz (section 3.2).
 
 This is KF1's `smooth_present` placement, inside the wait. Rendering stays on the main thread at
 first, because GL contexts are single-threaded and the load is light. If profiling shows the
@@ -474,9 +483,9 @@ hand-off, the shape KF4 ended with.
 | perspective-correct texturing | free: the GPU interpolates with w. **RCpoly subdivision is not reproduced**: the native path draws the face once. `mesh_div` still runs (retail logic, packets unread) | on |
 | near-plane clipping | the GPU clips at a near plane of 16 units. Faces crossing the eye plane are drawn clipped, not dropped (the PS1 drops faces with max z < 128 and those the RCpoly screen clip saturates) | on |
 | widescreen | Hor+: H stays 300 vertically, x is widened. Culling: the native pass ignores the yaw wedge (`vis_build_planes`) and range-cuts by its own frustum over the PVS. Effects and placements are culled by `view.c:view_point_in_near_cone` (24576 units, the same wedge), and that decision is game state: at 16:9 the wedge (45 degrees half-angle, apex about 6144 behind) still covers a 35-degree half-view, but wider FOVs and turning between ticks pop at the edges. M2 lists that as a known edge (section 6) | 16:9 if the window is wider than 4:3 |
-| draw distance | see below | 1x (PS1) |
-| high frame rate | interpolation over the 20 Hz ticks (below) | on, display rate |
-| texture filtering | nearest / bilinear / 3-point, all in the indexed-texture shader | nearest for 2D; bilinear for 3D as the modern default, pending the owner's eye (section 6) |
+| draw distance | an option that scales the fog's far term and the range cut together (below) | **retail**: the fog and range culling are part of the game's atmosphere |
+| high frame rate | interpolation over the game's ticks, at their real timestamps (below) | on, display rate |
+| texture filtering | nearest / bilinear / 3-point, all in the indexed-texture shader | **bilinear for 3D, nearest for 2D**, each with a setting (decided; to be confirmed on M2d captures) |
 | colour depth | 8-bit per channel targets, no 15-bit truncation, no dither | modern |
 | PS1 look (one switch) | 1x (320x240 integer), integer-snapped vertices (the "wobble"), affine texturing with retail's subdivision, OT order with no depth buffer, 15-bit colour with the 4x4 dither on Gouraud and texture-blended faces, nearest filtering, retail fog per face/corner, 20 fps (no interpolation), 4:3 | off |
 
@@ -491,20 +500,39 @@ What limits the view today:
   tested at the block corner). The map key also caps at z = 131072 (`z_ot >= 4096`).
 - **The PVS** (`vis_source_masks`): only blocks visible from the viewer's source cells are drawn.
 
+**Decided: the default is the original look.** The fog, the depth cue and the range culling are
+part of the game's atmosphere, so they stay retail by default. A setting lets the player extend
+the draw distance and the fog together.
+
 Every area's 512 blocks are in RAM, so there is geometry to draw beyond the PS1's range. The
-native option scales the fog's far term and the range cut together, as KF4's
-`DrawDistance_ScaleFog` did: fog is what ends the view. Two open measurements, both done in M2e
-before the option ships:
+option scales the fog's far term and the range cut together, as KF4's `DrawDistance_ScaleFog`
+did: fog is what ends the view. Two measurements are done in M2e before the option ships:
 
 1. Does the PVS include the far blocks? If it does not, a longer draw distance needs either all
    blocks within range (the depth buffer handles occlusion, and 512 blocks are cheap) or a looser
    source set.
-2. Do creatures and objects stop at their own limits? Creatures cap at 12 visible, objects at 96,
-   and the effect cone is 24576 units. Those lists are game state and stay as retail, so a far
-   view shows an empty corridor beyond them. The owner should decide whether that is acceptable
-   (section 6).
+2. How visible is the pop-in? Creatures cap at 12 visible, objects at 96, and the effect cone is
+   24576 units. Those lists are game logic, so **creatures, objects and effects still appear at
+   retail distances** even with an extended map draw distance (decided). Revisit if the pop-in
+   looks jarring in M2e's captures.
 
-### 3.2 High frame rate: interpolation over the 20 Hz logic
+### 3.2 High frame rate: interpolation over the game's ticks
+
+**The game's tick rate.** On the PS1 the game aims for 20 Hz: `gfx_flip` waits with `VSync(3)`
+(`gfx/display.c:157`). When a frame takes too long it slows to 15 or 12 Hz. The per-frame logic is
+fixed: `world_state.frame_rate` is only measured, never used to scale movement, so the whole game
+slows down. The port always runs a steady 20 Hz, because its frames never miss.
+
+**The renderer is tick-rate-agnostic (owner requirement).**
+- Each per-tick frame record carries the real time of its tick: the host time of the vblank that
+  closed it.
+- Interpolation uses the actual interval between the two records it blends, never a hard-coded
+  1/20 s.
+- Snap rules and pacing work on those timestamps too.
+
+So a later option to run the game's logic at another rate (30 or 60 Hz, a separate gameplay
+project that scales the per-tick constants) needs no renderer change. It also handles uneven
+ticks (loading hitches, the front end's per-vblank loops) without special cases.
 
 - **What is interpolated.** Everything that moves between two tick records, matched by identity:
   - **Camera:** eye position lerp, `viewer.rotation` angle-wrapped lerp. Snap on a jump of more
@@ -524,9 +552,9 @@ before the option ships:
     - texture animation, the lighting blend, flicker, the HUD blink and damage numbers stay on
       the tick, as on the PS1;
     - 2D is drawn from the newest tick.
-- **What it costs.** One tick of latency on the picture. Most of the time the picture shows
-  between the last two ticks, as KF1 and KF4 do. Section 6 asks whether camera extrapolation is
-  wanted instead, for the camera only.
+- **What it costs.** Up to one tick of latency on the picture (50 ms at 20 Hz). The picture shows
+  between the last two ticks, as KF1 and KF4 do. **Decided:** this is accepted for now. Camera
+  extrapolation is offered as an option in M2h, and this is revisited if it feels bad.
 - **What it must not touch.** The renderer reads copies made at the hooks. It never writes game
   memory, never calls game code, and is not in a save state: after a load the first picture
   snaps. The state comparison runs with the hooks compiled in and must keep matching on every
@@ -560,8 +588,10 @@ Each fix has a switch back, and all of them are under the single PS1-look switch
 - 15-bit colour, dithering, 5-bit blend saturation;
 - the 16-bit translation halving for distant blocks (`world_transform_parts`): it costs up to
   2^n units, and shows as cracks;
-- `clut_base` applied only on subdivided faces (`mesh_div.c:90,237,381,538`). Is that a retail
-  bug or intended? This needs the owner's look before changing (section 6).
+Kept as retail, by decision: `sp->clut_base` is added only on subdivided (near) model faces
+(`mesh_div.c:90,237,381,538`). The owner believes this is common to all King's Field games, so it
+is intended engine behaviour, not a bug. It is re-evaluated on M2d's captures, once affine wobble
+is gone.
 
 Game-breaking retail bugs, if found, are fixed always-on (the KF4 policy). Gameplay quirks stay.
 
@@ -615,14 +645,14 @@ every schedule is part of every gate.
 
 | phase | scope | gate |
 |---|---|---|
-| **M2a** (this PR) | the draw census and this plan | owner and team review; decisions in section 6 |
+| **M2a** (this PR) | the draw census and this plan | owner and team review (decided, section 6) |
 | **M2b** render core | `port/render/`: frame record types, GL 3.3/GLES3 backend behind a small interface, VRAM store mirrored to an `R16UI` texture, the indexed-texture shader, the depth/blend rules, presentation at window resolution, `--renderer native` (opt-in), native `--dump-frames`. No game hooks yet: native mode shows black plus the OSD | builds and tests pass on Windows and Linux (clang, gcc); state comparison unchanged; a synthetic-records unit test renders known quads against reference PNGs |
 | **M2c** world | decomp PR: `KF_PORT_HOOK` macro plus the `world_draw` hooks. Port: `RCamera`/`RBlock`, block meshes from the face records, lighting (NCCS per face) and depth cue in the shader (per-face/corner in PS1 look, per-pixel modern), own frustum culling over the PVS | census: the four world sites gone in native mode; per-path comparison (world only, PS1 look 1x) within tolerance on s_idle, s_walk, s_area, s_area5; owner sign-off on world look spots |
 | **M2d** models | hooks: `model_draw`, the three part drawers, `player_draw_equipment_model`. Port: `RInstance`/`RPart`, GTE snapshot, identity by address range, shadows, effects and placements, the hands layer, semi-transparent sort | census: every model and effect site gone; comparison within tolerance on s_combat, s_items, s_area5; owner sign-off |
 | **M2e** 2D, frame ops and draw distance | hooks on the 2D helpers and frame functions; DR_MODE state; saved screen; retain; 640x240 pages; HUD anchors; the draw-distance measurements (section 3.1) and option | census: every 2D site gone; s_menus, s_equip_info, s_card, s_death within tolerance; owner sign-off on menus |
 | **M2f** front end and movies | `DrawPrim` items, VRAM-rect-to-screen (15/24-bit), END's staff roll over STAFF.STR, DEMO's CPU blend (already in VRAM), the boot logo | census: zero sites on every schedule including s_main, s_walk, s_soak and s_end. **This is the deletion gate** |
 | **M2g** picture features | supersampling, MSAA, widescreen (Hor+, HUD anchors, culling), filtering, the PS1-look switch, settings plumbing (command line plus a config file; the in-game menu is QoL, later) | owner playtest on the 5080; floor check on an iGPU (Linux) |
-| **M2h** high frame rate | per-tick records, pairing, interpolation, pacing inside the host wait, snap rules, late-picture drop | interpolation checks (section 4); state comparison and save-state tests unchanged; owner playtest |
+| **M2h** high frame rate | per-tick records with real tick timestamps, pairing, interpolation by actual tick intervals, pacing inside the host wait, snap rules, late-picture drop, the camera-extrapolation option; a test that feeds records at uneven intervals (and at 30/60 Hz) | interpolation checks (section 4); state comparison and save-state tests unchanged; owner playtest |
 | **M2i** delete the oracle | flip the default to native, delete `port/gpu` (its README lists the steps), turn `DrawOTag` into a counter, retire or repoint `tools/frame-compare`, update ARCHITECTURE.md | census reports zero; all tests pass; the owner plays a session on native only |
 
 M2g and M2h can overlap M2e/M2f once M2d is in, since they do not depend on 2D. Skipping the
@@ -651,46 +681,50 @@ retail face writers (section 2.1) is not in M2. It is measured after M2i, if eve
 
 ---
 
-## 6. Risks and open questions
+## 6. Decisions and remaining risks
 
-Each item ends with a recommendation. The ones marked **(owner)** need the user's decision before
-M2b starts. The others can be settled in review.
+The owner decided the open questions on PR #14, with Fatalis's input:
 
-1. **Backend: GL 3.3/GLES3 or Vulkan? (owner)** GL covers the load many times over, runs on
-   every target and avoids KF4's Vulkan costs. *Recommend GL behind a thin interface; revisit
-   only with a measurement.*
-2. **Interpolation latency (owner).** Interpolating between the last two ticks adds up to one tick
-   (50 ms) of picture latency, as KF1 and KF4 do. Extrapolating the camera from input would cut
-   it, but it overshoots on stops and turns. *Recommend interpolation, with camera extrapolation as
-   an option to try in M2h.*
-3. **The decomp hook macro (team: Voicedrew, Fatalis).** About 25 one-line `KF_PORT_HOOK` sites
-   in ST.EXE sources, empty in retail and so byte-identical. *Recommend accepting it, as
-   `KF_NULL_READ` and `KF_BUSY_WAIT` were; one decomp PR per phase.*
-4. **Observe, not replace.** Retail drawers keep running, and their packets go unread. This costs
-   a little CPU but makes logic divergence impossible. *Recommend; measure skipping them only
-   after M2i.*
-5. **Draw distance and the game's own lists (owner).** Beyond the PS1 range, creatures (12
-   visible), objects (96) and effects (a 24576-unit cone) still stop where retail stops them,
-   because those lists are game state. *Recommend shipping draw distance for the map first and
-   accepting the empty far view; raising the lists would change game logic and needs its own
-   decision.*
-6. **Widescreen edge pop-in for effects and placements.** Their cone (`view.c`) is game state. At
-   16:9 it covers the view, but at 21:9 or while turning between ticks, effects at the edge
-   appear late. *Recommend accepting this for 16:9 at M2. A port-side widening would change which
-   effects advance (`placement_objects.frame`), so it is out.*
-7. **Default 3D texture filter (owner).** Bilinear softens the PS1's pixel art; KF1 and KF4
-   players were split. *Recommend bilinear for 3D, nearest for 2D, both switchable; the owner
-   decides after M2d's captures.*
-8. **`clut_base` only on subdivided faces (owner).** Models drawn near (subdivided) get the CLUT
-   offset; the same model further away does not. It could be a retail bug (colour changes with
-   distance) or intended. *Recommend showing the owner captures in M2d, then deciding: fix as
-   modern default plus a switch, or keep.*
-9. **Saved-screen memory.** The game's `StoreImage` of the frame buffer will read the VRAM store,
-   not the picture. Nothing but the backdrop reads it, and the state comparison does not watch the
-   packet buffers. *Recommend: no 1x read-back unless a reader turns up.*
-10. **Frame-rate-coupled behaviour stays at 20 Hz.** Texanim, the lighting blend and the
-    `drawn_frames` modulo nodes step at the tick, so they look the same as retail at 240 fps.
-    *Recommend keeping them; smoothing them would need game changes.*
+1. **Backend: GL 3.3 core / GLES 3.0. Decided.** The team prefers GLES3. Granite/Vulkan (KF4,
+   Eltale) was considered at the owner's suggestion and lost on cost against this load
+   (section 2.4). The thin backend interface stays, so Vulkan remains possible.
+2. **Interpolation latency** (up to one tick). **Accepted for now.** Camera extrapolation is an M2h
+   option; revisit if it feels bad.
+3. **Draw distance.** **The default is the original look**: the fog, the depth cue and the range
+   culling stay retail, as part of the game's atmosphere. A setting extends the draw distance and
+   the fog. Creatures, objects and effects still appear at retail distances, because that is game
+   logic, even with the map extended. Revisit if the pop-in looks jarring (section 3.1).
+4. **Texture filtering.** **Bilinear for 3D, nearest for 2D** by default, each with a setting.
+   To be confirmed on M2d's captures.
+5. **`clut_base` only on near, subdivided faces.** **Keep retail behaviour.** The owner believes it
+   is common to all King's Field games, so it is intended engine behaviour. Re-evaluate on M2d's
+   captures once affine wobble is gone.
+6. **New requirement: tick-rate-agnostic renderer.**
+   - Each frame record carries its real tick timestamp.
+   - Interpolation uses actual tick times, never a hard-coded 1/20 s.
+   - So a future option to run the logic at 30 or 60 Hz (a separate gameplay project) needs no
+     renderer change (section 3.2).
+
+Still open, for the team:
+
+7. **The decomp hook macro (Voicedrew, Fatalis).** About 25 one-line `KF_PORT_HOOK` sites in
+   ST.EXE sources, empty in retail and so byte-identical. *Recommend accepting it, as
+   `KF_NULL_READ` and `KF_BUSY_WAIT` were, with one decomp PR per phase.*
+
+Risks noted, with no decision needed now:
+
+8. **Observe, not replace.** Retail drawers keep running and their packets go unread. This costs a
+   little CPU but makes logic divergence impossible. Skipping them is measured only after M2i.
+9. **Widescreen edge pop-in for effects and placements.** Their cone (`view.c`) is game state. It
+   covers the view at 16:9. At 21:9, or while turning between ticks, effects at the edge appear
+   late. Widening it on the port side would change which effects advance
+   (`placement_objects.frame`), so that is out of scope.
+10. **Saved-screen memory.** The game's `StoreImage` of the frame buffer will read the VRAM store,
+    not the picture. Nothing but the backdrop reads it, and the state comparison does not watch the
+    packet buffers. No 1x read-back unless a reader turns up.
+11. **Frame-rate-coupled behaviour stays on the tick.** Texanim, the lighting blend and the
+    `drawn_frames` modulo nodes step once per tick, so they look the same as retail at 240 fps.
+    They would follow a faster logic rate automatically, because they are per-tick game code.
 
 ---
 
