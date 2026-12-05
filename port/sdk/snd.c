@@ -261,7 +261,7 @@ static void vm_flush(void) {
         }
         snd.sreg_dirty[v] = 0;
     }
-    if (audio_trace_enabled() && snd.tick_on) {
+    if (audio_trace_enabled()) {
         if (snd.okof) {
             TRACE("O %06x\n", snd.okof);
         }
@@ -637,6 +637,7 @@ static void vm_init(int n) {
         key_off_now(v);
     }
     snd.okon = 0;
+    snd.okof &= 0xff0000; /* retail clears the low half of the pending key-offs, not the high */
     snd.rev = 0;
     snd.noise = 0;
     snd.max_programs = 128;

@@ -46,7 +46,7 @@ if [ "$mode" != "--port-only" ]; then
         wsl_here=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$here")" | tr -d '\r')
         wsl_card=
         [ -n "${ST_CARD:-}" ] && wsl_card=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$ST_CARD")" | tr -d '\r')
-        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" ST_SPU_TRACE="${ST_SPU_TRACE:-}" \
+        MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" ST_SPU_TRACE="${ST_SPU_TRACE:-}" ST_REDUX_AUDIO="${ST_REDUX_AUDIO:-}" \
             ST_CARD="$wsl_card" \
             bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
     else

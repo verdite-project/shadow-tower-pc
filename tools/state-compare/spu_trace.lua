@@ -16,6 +16,7 @@ local m32 = ffi.cast('int32_t *', mem)
 local band, rshift = bit.band, bit.rshift
 local out = io.open(os.getenv('ST_OUT') .. '/spu.trace', 'w')
 local vb, frames = 0, 0
+out:write('# PCSX-Redux SPU interpolation setting: ' .. tostring(PCSX.settings.spu.Interpolation) .. string.char(10))
 
 local function st_running() return mem[0x103F0] == 3 end
 local function regs() return PCSX.getRegisters().GPR.n end
