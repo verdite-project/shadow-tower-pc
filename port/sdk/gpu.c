@@ -35,9 +35,53 @@ int MoveImage(RECT *rect, int dx, int dy) {
     return 0;
 }
 
-/* GP0(02h): x and w round to 16 pixels; neither the mask nor the drawing area applies */
+/* LIBGPU's _clr, behind ClearImage and ClearImage2 (Psy-Q 4.2, as in TITLE.EXE at 0x8002267c). The
+ * width and height are clipped to 0..1023 and 0..511, so a whole-VRAM clear (1024x512) covers
+ * 1023x511; a raw GP0(02h) of 1024x512 would draw nothing, its sizes being 10 and 9 bits. Then:
+ * - x and w multiples of 64: E6h (no mask) and E1h, then a fill (02h);
+ * - otherwise E3h/E4h (the drawing area opened to all of VRAM), E5h (no offset), E6h, E1h, a TILE
+ *   (60h), then the drawing area and offset put back from GP1(10h)'s GPU info. The mask stays off.
+ * E1h keeps GPUSTAT's draw mode; ClearImage2 (colour bit 31) also allows drawing to the display. */
+static void clear_image(const RECT *rect, u_long color) {
+    u_long code[9];
+    int n = 0;
+    int w = rect->w < 0 ? 0 : rect->w > 1023 ? 1023 : rect->w;
+    int h = rect->h < 0 ? 0 : rect->h > 511 ? 511 : rect->h;
+    u_long xy = ((u_long)(u_short)rect->y << 16) | (u_short)rect->x;
+    u_long wh = ((u_long)(u_short)h << 16) | (u_short)w;
+    u_long mode = 0xe1000000 | gpu_status_mode() | (color >> 31) << 10;
+
+    if ((rect->x & 0x3f) == 0 && (w & 0x3f) == 0) {
+        code[n++] = 0xe6000000;
+        code[n++] = mode;
+        code[n++] = 0x02000000 | (color & 0xffffff);
+        code[n++] = xy;
+        code[n++] = wh;
+        gpu_gp0((const unsigned int *)code, n);
+        return;
+    }
+    {
+        u_long restore[3] = {
+            0xe3000000 | gpu_info(3),
+            0xe4000000 | gpu_info(4),
+            0xe5000000 | gpu_info(5),
+        };
+
+        code[n++] = 0xe3000000;
+        code[n++] = 0xe4ffffff;
+        code[n++] = 0xe5000000;
+        code[n++] = 0xe6000000;
+        code[n++] = mode;
+        code[n++] = 0x60000000 | (color & 0xffffff);
+        code[n++] = xy;
+        code[n++] = wh;
+        gpu_gp0((const unsigned int *)code, n);
+        gpu_gp0((const unsigned int *)restore, 3);
+    }
+}
+
 int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
-    gpu_fill(rect->x, rect->y, rect->w, rect->h, (unsigned int)r | (unsigned int)g << 8 | (unsigned int)b << 16);
+    clear_image(rect, (u_long)r | (u_long)g << 8 | (u_long)b << 16);
     return 0;
 }
 
@@ -52,7 +96,8 @@ int StoreImage2(RECT *rect, u_long *p) {
 }
 
 int ClearImage2(RECT *rect, u_char r, u_char g, u_char b) {
-    return ClearImage(rect, r, g, b);
+    clear_image(rect, 0x80000000u | (u_long)r | (u_long)g << 8 | (u_long)b << 16);
+    return 0;
 }
 
 /* The ordering-table link of a primitive, as setaddr() stores it: the low 24 bits of its address.

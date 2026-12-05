@@ -19,6 +19,10 @@
 --   ST_VRAM_EVERY write the whole VRAM (GPU.getVRAM(), raw) every Nth captured frame to
 --                vram/vram_NNNNNN.bin (tools/frame-compare; optional); with ST_VRAM_AT=vblank at
 --                the vblank after the frame's capture
+--   ST_VRAM_FRAMES write the whole VRAM at these schedule frames (comma-separated) to
+--                vram/at_NNNNNN.bin (frontend_compare.py; optional)
+--   ST_FE_VRAM_EVERY write the whole VRAM every Nth front-end frame (at the program's VSync(0)) to
+--                vram/fe_<run>_<program>_NNNNNN.bin (frontend_compare.py; optional)
 local out = os.getenv('ST_OUT')
 PCSX.settings.spu.Speed = tonumber(os.getenv('ST_SPEED') or '1')
 -- with a card of the run's own (ST_CARD, run_redux.sh) slot 2 is empty, as in the port
@@ -43,10 +47,15 @@ local vram_every = tonumber(os.getenv('ST_VRAM_EVERY') or '') or 0 -- run_case.s
 -- ST_VRAM_AT=vblank: write it at the next vblank instead (the GPU has drawn what it was given)
 local vram_at_vblank = os.getenv('ST_VRAM_AT') == 'vblank'
 local vram_pending = nil
-local function vram_dump(n)
-  local f = Support.File.open(string.format('%s/vram/vram_%06d.bin', out, n), 'TRUNCATE')
+local function vram_dump(n, name)
+  local f = Support.File.open(string.format('%s/vram/%s_%06d.bin', out, name or 'vram', n), 'TRUNCATE')
   f:writeMoveSlice(PCSX.GPU.getVRAM()); f:close()
 end
+-- ST_VRAM_FRAMES=F1,F2,...: the whole VRAM at these schedule frames (vblanks), at the vblank, into
+-- vram/at_NNNNNN.bin, as the port's --vram-frames: screens no capture point reaches (a menu
+-- page's own loop); frontend_compare.py compares them
+local vram_frames = {}
+for f in (os.getenv('ST_VRAM_FRAMES') or ''):gmatch('%d+') do vram_frames[tonumber(f)] = true end
 
 local mem = PCSX.getMemPtr()
 local pad = PCSX.SIO0.slots[1].pads[1]
@@ -431,6 +440,7 @@ local fe_vsync = { [0] = 0x8001908c, [1] = 0x8001fa0c, [2] = 0x80017220, [4] = 0
 -- strCallback and the DECENV of STR.EXE and END.EXE
 local fe_strcb = { [0] = { cb = 0x80012bf0, dec = 0x80032918 }, [4] = { cb = 0x80012aa8, dec = 0x8002fd98 } }
 local movie_slices_keep = tonumber(os.getenv('ST_MOVIE_SLICES') or '600')
+local fe_vram_every = tonumber(os.getenv('ST_FE_VRAM_EVERY') or '') or 0 -- run_case.sh passes it empty through WSL
 local fe_prog, fe_run, fe_frame, fe_vblank0, fe_out = nil, -1, 0, 0, nil
 local movie_txt, movie_bin, movie_slices = nil, nil, 0
 local function program_index() return tobit(m32[rshift(0x10394, 2)]) end
@@ -483,6 +493,13 @@ for prog, addr in pairs(fe_vsync) do
     end
     fe_out:write(string.format('F %d %d %s\nV %d %s\n', fe_frame, frame - fe_vblank0, table.concat(hs, ' '),
       fe_frame, table.concat(vs, ' ')))
+    -- ST_FE_VRAM_EVERY: the whole VRAM, as the port's --fe-vram-out (the frame before was drawn and
+    -- DrawSync'd: TITLE's and OPTXT's loops call DrawSync(0) right before VSync(0))
+    if fe_vram_every > 0 and fe_frame % fe_vram_every == 0 then
+      local f = Support.File.open(string.format('%s/vram/fe_%d_%s_%06d.bin', out, fe_run, FE[prog].name, fe_frame),
+        'TRUNCATE')
+      f:writeMoveSlice(PCSX.GPU.getVRAM()); f:close()
+    end
     fe_frame = fe_frame + 1
     return true
   end)
@@ -525,6 +542,7 @@ end)
 
 Listener = PCSX.Events.createEventListener('GPU::Vsync', function()
   if vram_pending then vram_dump(vram_pending); vram_pending = nil end
+  if vram_frames[frame] then vram_dump(frame, 'at') end
   if timing then vblank_handled() end
   frame = frame + 1
   for b, until_f in pairs(releases) do

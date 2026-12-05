@@ -549,6 +549,8 @@ uint16_t spu_read(uint32_t offset) {
     case SPU_ENDX + 2: return (uint16_t)(spu.endx >> 16);
     case SPU_STAT: return spu.regs[SPU_CNT / 2] & 0x3f;
     case SPU_TRANSFER_ADDR: return (uint16_t)(spu.transfer_addr >> 3);
+    case SPU_CURVOLL: return (uint16_t)(spu.mvol_level[0] >> 1);
+    case SPU_CURVOLR: return (uint16_t)(spu.mvol_level[1] >> 1);
     default: break;
     }
     if (offset >= 0x200 && offset < 0x260) {
@@ -610,7 +612,11 @@ void spu_render(int16_t *out, int frames) {
         int n;
 
         if (!(cnt & 0x8000)) {
-            out[f * 2] = out[f * 2 + 1] = 0; /* SPU disabled */
+            /* SPU disabled: the CD audio still streams in at the drive's pace and is lost */
+            if (spu.cd_source != NULL) {
+                spu.cd_source(&cd_l, &cd_r);
+            }
+            out[f * 2] = out[f * 2 + 1] = 0;
             continue;
         }
         noise_tick();

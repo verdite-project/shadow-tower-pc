@@ -33,6 +33,12 @@ void gpu_store_image(int x, int y, int w, int h, unsigned short *dst);
 void gpu_move_image(int x, int y, int w, int h, int to_x, int to_y);
 void gpu_fill(int x, int y, int w, int h, unsigned int rgb24);
 
+/* What LIBGPU reads back from the GPU: GP1(10h)'s GPU info (index 2: the texture window, 3 and 4:
+ * the drawing area's corners, 5: the offset, as the E2h..E5h commands set them; 0 otherwise) and
+ * GPUSTAT bits 0..10 (the E1h draw mode: texture page, semi-transparency, depth, dither, dfe). */
+unsigned int gpu_info(int index);
+unsigned int gpu_status_mode(void);
+
 /* GP0 command words (one or more whole commands), as a primitive's packet holds them */
 void gpu_gp0(const unsigned int *words, int count);
 /* a primitive: its tag word, then getlen() words of commands; the link is not followed */

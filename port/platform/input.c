@@ -221,6 +221,13 @@ void port_input_sync(unsigned int vblank) {
     }
 }
 
+long port_input_script_frame(unsigned int vblank) {
+    if (!synced || sync_frame < 0) {
+        return -1;
+    }
+    return sync_frame + (long)(vblank - sync_vblank) + port_options.input_delay;
+}
+
 unsigned int port_input_buttons(unsigned int vblank) {
     unsigned int mask = 0;
     long frame;

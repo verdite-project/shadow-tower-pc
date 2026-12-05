@@ -59,6 +59,14 @@ typedef struct {
     const char *vram_out;
     int vram_every;
     int vram_at_vblank; /* at the vblank after the frame's capture */
+    /* tools/state-compare (comparison build): the whole VRAM at every fe_vram_every'th front-end
+     * frame (default 10), into this directory */
+    const char *fe_vram_out;
+    int fe_vram_every;
+    /* the whole VRAM at these script frames (comma-separated), at the vblank's start, into
+     * DIR/at_NNNNNN.bin: screens no capture point reaches (a menu page's own loop) */
+    const char *vram_frames;
+    const char *vram_frames_out;
 } PortOptions;
 
 extern PortOptions port_options;

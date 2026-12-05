@@ -111,7 +111,7 @@ mailbox are host buffers (`port/platform/memory.c`). The SDK heap
 Time is simulated: each `VSync` is one vertical blank (`port_vblank`), at
 which the work of the PS1's interrupt handlers runs: root counter events,
 the controllers and the CD drive. Then the platform layer pumps events, shows
-the picture and, with a window, waits until that vblank's real time (59.94 Hz);
+the picture and, with a window, waits until that vblank's real time (59.826 Hz, the PS1's NTSC vblank);
 headless, nothing waits. The game cannot see the difference.
 
 With `--timing` (the M0 comparison, `tools/state-compare/README.md`) the port
