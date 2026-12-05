@@ -32,10 +32,17 @@
 #include <port/menu.h>
 #include <port/platform.h>
 #include <port/quicksave.h>
-#include <port/savestate.h>
 
 extern "C" {
-// (port/include/port/host.h is C only: _Noreturn)
+// (port/include/port/host.h and savestate.h are C only: _Noreturn) the save states' side the menu uses
+#define PORT_STATE_SLOTS 10
+void port_state_request_save(int slot);
+void port_state_request_load(int slot);
+int port_state_slot(void);
+void port_state_set_slot(int slot);
+const char *port_state_message(void);
+int port_state_pending(void);
+void port_state_slot_file(int slot, char *out, int size);
 void port_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 extern unsigned int port_vblank_count;
 #include <port/overlays.h>
