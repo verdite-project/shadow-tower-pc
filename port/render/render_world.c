@@ -541,8 +541,169 @@ static int select_blocks(const World *o, const World *po, const RCamera *cam, in
     return n;
 }
 
+/* ---- lighting: smooth shading (docs/M2_LIGHTING.md) ------------------------------------------------ */
+
+/* Retail lights an FT face with one normal: a round pillar or a cave wall built of FT facets shows one flat
+ * brightness per facet, distinct steps around the curve. Modern with smooth_shading gives each FT corner the
+ * average of the normals of the FT faces that meet at its position (in the same mesh) and lie within 50 degrees
+ * of the face's own, then lights the corners with the same integer NCCS and draws the face Gouraud. Coplanar
+ * neighbours have the same normal (floors, flat walls: unchanged); creases sharper than 50 degrees (boxes,
+ * steps, door frames) keep their hard edge */
+#define SMOOTH_COS 0.6428 /* cos 50 degrees */
+
+static RWorldVec *sm_out;
+static int sm_out_cap;
+static int *sm_order, *sm_canon, *sm_start, *sm_list;
+static int sm_order_cap, sm_canon_cap, sm_start_cap, sm_list_cap;
+static double (*sm_fn)[3];
+static int sm_fcap;
+static const RWorldVec *sm_sort_v;
+
+static int sm_cmp(const void *a, const void *b) {
+    const RWorldVec *p = &sm_sort_v[*(const int *)a], *q = &sm_sort_v[*(const int *)b];
+
+    if (p->x != q->x) {
+        return p->x < q->x ? -1 : 1;
+    }
+    if (p->y != q->y) {
+        return p->y < q->y ? -1 : 1;
+    }
+    if (p->z != q->z) {
+        return p->z < q->z ? -1 : 1;
+    }
+    return *(const int *)a - *(const int *)b;
+}
+
+static int sm_grow(void **p, int *cap, int n, size_t size) {
+    if (n > *cap) {
+        void *q = realloc(*p, (size_t)n * size);
+
+        if (q == NULL) {
+            return -1;
+        }
+        *p = q;
+        *cap = n;
+    }
+    return 0;
+}
+
+/* the vertex index of FT face f's corner c (FT3 first, then FT4) */
+static int sm_corner(const World *o, const RWorldMesh *m, int f, int c) {
+    if (f < m->n_ft3) {
+        const RWorldFT3 *fc = &faces_ft3(o, m)[f];
+        const r_u16 idx[3] = { fc->i0, fc->i1, fc->i2 };
+
+        return idx[c] / 8;
+    } else {
+        const RWorldFT4 *fc = &faces_ft4(o, m)[f - m->n_ft3];
+        const r_u16 idx[4] = { fc->i0, fc->i1, fc->i2, fc->i3 };
+
+        return idx[c] / 8;
+    }
+}
+
+/* the smoothed corner normals of mesh m's FT faces: FT3's 3 each, then FT4's 4 each; NULL: out of memory */
+static const RWorldVec *smooth_normals(const World *o, const RWorldMesh *m) {
+    int nv = m->n_vertices, nf = m->n_ft3 + m->n_ft4, ncorner = m->n_ft3 * 3 + m->n_ft4 * 4, i, f, c, k;
+
+    if (nf == 0 || nv == 0) {
+        return NULL;
+    }
+    if (sm_grow((void **)&sm_out, &sm_out_cap, ncorner, sizeof *sm_out) != 0 ||
+            sm_grow((void **)&sm_fn, &sm_fcap, nf, sizeof *sm_fn) != 0 ||
+            sm_grow((void **)&sm_order, &sm_order_cap, nv + 1, sizeof(int)) != 0 ||
+            sm_grow((void **)&sm_canon, &sm_canon_cap, nv + 1, sizeof(int)) != 0 ||
+            sm_grow((void **)&sm_start, &sm_start_cap, nv + 1, sizeof(int)) != 0 ||
+            sm_grow((void **)&sm_list, &sm_list_cap, ncorner, sizeof(int)) != 0) {
+        return NULL;
+    }
+    /* one id per distinct position (faces may not share vertex indices) */
+    sm_sort_v = mesh_vertex(o, m, 0);
+    for (i = 0; i < nv; i++) {
+        sm_order[i] = i;
+    }
+    qsort(sm_order, (size_t)nv, sizeof(int), sm_cmp);
+    for (i = 0; i < nv; i++) {
+        const RWorldVec *p = &sm_sort_v[sm_order[i]], *q = i > 0 ? &sm_sort_v[sm_order[i - 1]] : NULL;
+
+        sm_canon[sm_order[i]] = q != NULL && p->x == q->x && p->y == q->y && p->z == q->z ? sm_canon[sm_order[i - 1]]
+                                                                                          : sm_order[i];
+    }
+    /* the faces' normals, and the faces at each position */
+    for (i = 0; i <= nv; i++) {
+        sm_start[i] = 0;
+    }
+    for (f = 0; f < nf; f++) {
+        const RWorldVec *n = mesh_normal(o, m, f < m->n_ft3 ? faces_ft3(o, m)[f].normal
+                                                            : faces_ft4(o, m)[f - m->n_ft3].normal);
+        double len = sqrt((double)n->x * n->x + (double)n->y * n->y + (double)n->z * n->z);
+
+        sm_fn[f][0] = len > 0.0 ? n->x / len : 0.0;
+        sm_fn[f][1] = len > 0.0 ? n->y / len : 0.0;
+        sm_fn[f][2] = len > 0.0 ? n->z / len : 0.0;
+        for (c = 0; c < (f < m->n_ft3 ? 3 : 4); c++) {
+            int v = sm_corner(o, m, f, c);
+
+            if (v < nv) {
+                sm_start[sm_canon[v] + 1]++;
+            }
+        }
+    }
+    for (i = 0; i < nv; i++) {
+        sm_start[i + 1] += sm_start[i];
+    }
+    /* (sm_order is reused as the fill cursor) */
+    for (i = 0; i < nv; i++) {
+        sm_order[i] = sm_start[i];
+    }
+    for (f = 0; f < nf; f++) {
+        for (c = 0; c < (f < m->n_ft3 ? 3 : 4); c++) {
+            int v = sm_corner(o, m, f, c);
+
+            if (v < nv) {
+                sm_list[sm_order[sm_canon[v]]++] = f;
+            }
+        }
+    }
+    /* each corner: its face's normal averaged with the neighbours' within the crease angle */
+    k = 0;
+    for (f = 0; f < nf; f++) {
+        for (c = 0; c < (f < m->n_ft3 ? 3 : 4); c++, k++) {
+            int v = sm_corner(o, m, f, c), j;
+            double s[3] = { sm_fn[f][0], sm_fn[f][1], sm_fn[f][2] }, len;
+
+            if (v < nv) {
+                int cv = sm_canon[v];
+
+                s[0] = s[1] = s[2] = 0.0;
+                for (j = sm_start[cv]; j < sm_start[cv + 1]; j++) {
+                    const double *g = sm_fn[sm_list[j]];
+
+                    if (g[0] * sm_fn[f][0] + g[1] * sm_fn[f][1] + g[2] * sm_fn[f][2] >= SMOOTH_COS) {
+                        s[0] += g[0];
+                        s[1] += g[1];
+                        s[2] += g[2];
+                    }
+                }
+            }
+            len = sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+            if (!(len > 0.0)) {
+                s[0] = sm_fn[f][0];
+                s[1] = sm_fn[f][1];
+                s[2] = sm_fn[f][2];
+                len = 1.0;
+            }
+            sm_out[k].x = (short)floor(s[0] / len * 4096.0 + 0.5);
+            sm_out[k].y = (short)floor(s[1] / len * 4096.0 + 0.5);
+            sm_out[k].z = (short)floor(s[2] / len * 4096.0 + 0.5);
+            sm_out[k].pad = 0;
+        }
+    }
+    return sm_out;
+}
+
 static void modern_world(const World *o, const World *po, const RCamera *cam, int moved, RDrawList *out,
-    float draw_distance, float wide) {
+    float draw_distance, float wide, int smooth) {
     int n = select_blocks(o, po, cam, moved, draw_distance, wide), i, total = 0, pass;
     static int *firsts;
     static int firsts_cap;
@@ -615,6 +776,8 @@ static void modern_world(const World *o, const World *po, const RCamera *cam, in
             const MVertex *mv = &m_verts[firsts[i]];
             const RGteLight *lt = lights[so == o ? 0 : 1];
             int turn = b->turn & 3, k, j;
+            /* lighting: the FT faces' smoothed corner normals (NULL: flat, as retail) */
+            const RWorldVec *sn = smooth && pass < 2 ? smooth_normals(so, m) : NULL;
 
 #define MVV(index) (&mv[(index) / 8u])
 #define NV(index) mesh_normal(so, m, (index))
@@ -633,6 +796,15 @@ static void modern_world(const World *o, const World *po, const RCamera *cam, in
                     m_uv(uv[0], PS_UV(fc->uv0_clut));
                     m_uv(uv[1], PS_UV(fc->uv1_tpage));
                     m_uv(uv[2], fc->uv2);
+                    if (sn != NULL) {
+                        uint8_t c[3][3];
+
+                        for (j = 0; j < 3; j++) {
+                            rg_nccs(&lt[turn], &sn[k * 3 + j], w->rgb, c[j]);
+                        }
+                        m_emit(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
+                        continue;
+                    }
                     rg_nccs(&lt[turn], NV(fc->normal), w->rgb, lit[0]);
                     m_emit(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])lit, 0);
                 }
@@ -652,6 +824,15 @@ static void modern_world(const World *o, const World *po, const RCamera *cam, in
                     m_uv(uv[1], PS_UV(fc->uv1_tpage));
                     m_uv(uv[2], fc->uv2);
                     m_uv(uv[3], fc->uv3);
+                    if (sn != NULL) {
+                        uint8_t c[4][3];
+
+                        for (j = 0; j < 4; j++) {
+                            rg_nccs(&lt[turn], &sn[m->n_ft3 * 3 + k * 4 + j], w->rgb, c[j]);
+                        }
+                        m_emit(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
+                        continue;
+                    }
                     rg_nccs(&lt[turn], NV(fc->normal), w->rgb, lit[0]);
                     m_emit(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])lit, 0);
                 }
@@ -726,5 +907,5 @@ void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
         return;
     }
     modern_world(&o, moved && prev != NULL && world_open(prev, &po) ? &po : NULL, &cam, moved, out,
-        ctx->settings->draw_distance, ctx->wide);
+        ctx->settings->draw_distance, ctx->wide, ctx->settings->smooth_shading);
 }
