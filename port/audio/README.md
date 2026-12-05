@@ -44,8 +44,11 @@ LIBCD's `CdlSetfilter`/`CdlSetmode` (which XA channel plays, XA on/off) stay in 
 ## SDL
 
 `audio_init` initialises only SDL's audio subsystem (`SDL_InitSubSystem(SDL_INIT_AUDIO)`, which is
-reference-counted, so it works whether or not port/platform has initialised SDL first) and opens the
-default device through an `SDL_AudioStream` fed 44,100 Hz stereo. The build uses SDL3 when the
-`SDL3::SDL3` target exists (port/platform's, or the package the top level finds); without it there
-is no device and `--dump-audio` still works. When the game runs ahead of real time (headless,
-`--frames`), at most 200 ms are queued and the rest of each vblank's samples is dropped.
+reference-counted, beside port/platform's `SDL_Init`) and opens the default device through an
+`SDL_AudioStream` fed 44,100 Hz stereo. `port_exit` closes it (`audio_shutdown`) before
+`platform_shutdown` quits SDL. SDL3 is the build's (`cmake/sdl3.cmake`, target `SDL3::SDL3`); with
+`-DST_SDL3=OFF` there is no device and `--dump-audio` still works. A headless run (`--headless`,
+and every comparison run, which port/platform makes headless) never opens the device. On Linux the
+SDL built from source has the audio drivers whose development files are installed (PipeWire,
+PulseAudio, ALSA); with none, there is no device. When the game runs ahead of real time, at most
+200 ms are queued and the rest of each vblank's samples is dropped.

@@ -9,7 +9,9 @@
 #include <signal.h>
 #endif
 
+#include <audio.h>
 #include <port/host.h>
+#include <port/platform.h>
 #include <port/stubs.h>
 
 #ifdef PORT_STATE_COMPARE
@@ -89,6 +91,8 @@ _Noreturn void port_exit(int code, const char *why) {
         port_backtrace();
     }
     port_stubs_report();
+    audio_shutdown(); /* before SDL quits: the audio device is SDL's */
+    platform_shutdown();
 #ifdef PORT_STATE_COMPARE
     port_state_close();
 #endif

@@ -52,12 +52,16 @@ int audio_parse_option(int argc, char **argv, int *i);
 void audio_scan_args(int argc, char **argv);
 /* the usage lines of those options */
 const char *audio_usage(void);
+/* no audio device whatever the options say (a headless run, which a comparison run always is);
+ * before audio_init. --dump-audio and --spu-trace still work */
+void audio_no_device(void);
 /* one simulated vertical blank: renders the samples of the vblank that ends now (port_vblank) */
 void audio_vblank(void);
 /* the SPU event trace (--spu-trace): whether it is on, and one line of it (port/sdk/snd.c) */
 int audio_trace_enabled(void);
 void audio_trace(const char *format, ...) __attribute__((format(printf, 1, 2)));
-/* flushes the WAV file and closes the device (also run at exit) */
+/* flushes the WAV file and closes the device; port_exit runs it before the platform quits SDL
+ * (also run at exit) */
 void audio_shutdown(void);
 
 #endif

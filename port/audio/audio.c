@@ -84,6 +84,10 @@ void audio_scan_args(int argc, char **argv) {
     }
 }
 
+void audio_no_device(void) {
+    au.no_audio = 1;
+}
+
 const char *audio_usage(void) {
     return "  --no-audio        no audio device (also with --headless or ST_NO_AUDIO=1; tests)\n"
            "  --dump-audio FILE write the sound to a WAV file (44,100 Hz stereo, in step with the frames)\n"

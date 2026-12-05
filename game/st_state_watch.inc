@@ -21,9 +21,9 @@ _Static_assert(sizeof(effects.slots[0]) == 112, "watch tables are stale: rerun g
 _Static_assert(sizeof(sound_state) == 17856, "watch tables are stale: rerun gen_watch.py");
 _Static_assert(sizeof(lighting) == 7020, "watch tables are stale: rerun gen_watch.py");
 
-#define WATCH_LEAF_COUNT 4441
+#define WATCH_LEAF_COUNT 4439
 #define WATCH_GROUP_COUNT 21
-#define WATCH_VALUE_COUNT 48626
+#define WATCH_VALUE_COUNT 48690
 #define WATCH_HASH_COUNT 513
 static const WatchLeaf watch_leaves[WATCH_LEAF_COUNT] = {
     { 4, 4, 1, 1 },
@@ -441,8 +441,7 @@ static const WatchLeaf watch_leaves[WATCH_LEAF_COUNT] = {
     { 16, 2, 0, 4 },
     { 24, 1, 0, 4 },
     { 28, 4, 0, 1 },
-    { 32, 1, 0, 2 },
-    { 35, 1, 0, 1 },
+    { 32, 1, 0, 4 },
     { 36, 2, 0, 10 },
     { 56, 1, 0, 2 },
     { 58, 2, 0, 1 },
@@ -1801,8 +1800,7 @@ static const WatchLeaf watch_leaves[WATCH_LEAF_COUNT] = {
     { 80, 1, 0, 6 },
     { 86, 2, 0, 1 },
     { 88, 4, 5, 1 },
-    { 92, 2, 6, 1 },
-    { 94, 2, 0, 1 },
+    { 92, 2, 0, 2 },
     { 0, 1, 0, 72 },
     { 72, 4, 0, 19 },
     { 148, 1, 0, 128 },
@@ -4481,13 +4479,13 @@ static const WatchGroup watch_groups[WATCH_GROUP_COUNT] = {
     { "camera", (const unsigned char *)&world_state, 1, 130264, 390, 11 },
     { "render", (const unsigned char *)&world_state, 1, 130264, 401, 2 },
     { "creature_table", (const unsigned char *)&vis_table_a, 1, 27888, 403, 8 },
-    { "creature", (const unsigned char *)&vis_table_a, 64, 232, 411, 20 },
-    { "object_table", (const unsigned char *)&vis_table_b, 1, 31240, 431, 1335 },
-    { "object", (const unsigned char *)&vis_table_b + 7968, 240, 96, 1766, 11 },
-    { "item_table", (const unsigned char *)&vis_table_c, 1, 17680, 1777, 2517 },
-    { "ground_item", (const unsigned char *)&vis_table_c + 14096, 64, 56, 4294, 7 },
-    { "effect_state", (const unsigned char *)&effects, 1, 18584, 4301, 1 },
-    { "effect", (const unsigned char *)&effects + 4224, 128, 112, 4302, 7 },
-    { "sound_listener", (const unsigned char *)&sound_state, 1, 17856, 4309, 2 },
-    { "lighting", (const unsigned char *)&lighting, 1, 7020, 4311, 130 },
+    { "creature", (const unsigned char *)&vis_table_a, 64, 232, 411, 19 },
+    { "object_table", (const unsigned char *)&vis_table_b, 1, 31240, 430, 1335 },
+    { "object", (const unsigned char *)&vis_table_b + 7968, 240, 96, 1765, 10 },
+    { "item_table", (const unsigned char *)&vis_table_c, 1, 17680, 1775, 2517 },
+    { "ground_item", (const unsigned char *)&vis_table_c + 14096, 64, 56, 4292, 7 },
+    { "effect_state", (const unsigned char *)&effects, 1, 18584, 4299, 1 },
+    { "effect", (const unsigned char *)&effects + 4224, 128, 112, 4300, 7 },
+    { "sound_listener", (const unsigned char *)&sound_state, 1, 17856, 4307, 2 },
+    { "lighting", (const unsigned char *)&lighting, 1, 7020, 4309, 130 },
 };

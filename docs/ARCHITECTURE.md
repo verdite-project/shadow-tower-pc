@@ -1,12 +1,17 @@
-# Architecture (M0)
+# Architecture (M0, M1)
 
 M0 compiles ST.EXE's game code and the 36 FDAT.T map overlays from the decomp
-as one native 64-bit program and runs it headless. There is no renderer and no
-audio yet; the SDK is replaced by host code under `port/sdk/`, and the GTE
-(COP2) by the C GTE in `port/gte/`.
+as one native 64-bit program and runs it headless; the SDK is replaced by host
+code under `port/sdk/`, and the GTE (COP2) by the C GTE in `port/gte/`. M1
+adds the platform layer (SDL3: window, GL, input) and a temporary reference
+renderer, `port/gpu/`, which draws the game's ordering tables the way the PS1's
+GPU did ([RENDERER_ORACLE.md](RENDERER_ORACLE.md)).
 
 ```
-port/platform/   host side: main, logging and crashes, disc image, host buffers, image reset
+port/platform/   host side: main, logging and crashes, disc image, host buffers, image reset;
+                 SDL3: the window and GL context (offscreen with --headless), events, pad input,
+                 showing frames, real-time pacing (port/include/port/platform.h)
+port/gpu/        TEMPORARY (M1): the reference renderer, a software PS1 GPU and its VRAM
 port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
 port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
 port/spu/        the SPU (docs/AUDIO.md)
@@ -105,7 +110,9 @@ mailbox are host buffers (`port/platform/memory.c`). The SDK heap
 
 Time is simulated: each `VSync` is one vertical blank (`port_vblank`), at
 which the work of the PS1's interrupt handlers runs: root counter events,
-the controllers and the CD drive. Nothing waits for real time.
+the controllers and the CD drive. Then the platform layer pumps events, shows
+the picture and, with a window, waits until that vblank's real time (59.94 Hz);
+headless, nothing waits. The game cannot see the difference.
 
 With `--timing` (the M0 comparison, `tools/state-compare/README.md`) the port
 replays a trace of the retail game's timing instead (`port/sdk/timing.c`):
@@ -120,8 +127,8 @@ without a trace the hook returns at once.
 | LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. As LIBCD does, the sync callback follows `CdlSeekL`, `CdlPause`/`CdlStop` and the acknowledge of a non-blocking `CdlReadN`/`CdlReadS`. `CdGetSector` starts at the start of the sector on each call, as the drive's buffer does when LIBCD asks it for the data again |
 | LIBETC | `VSync`, `ResetCallback`, `StopCallback` |
 | LIBAPI, LIBCARD | events and root counter callbacks; the BIOS's memory card and its file system on an image file (`--card`, `port/sdk/card.c`), else no card (every access times out) |
-| LIBPAD | a digital pad: nothing pressed, or the presses of a schedule in the comparison build (`--input`) |
-| LIBGPU | VRAM transfers (`LoadImage`, `StoreImage`, `MoveImage`, `ClearImage`) on a 1024x512 buffer; drawing (`DrawOTag`, `DrawPrim`, `PutDrawEnv`, `PutDispEnv`) counted and dropped |
+| LIBPAD | a digital pad on port 1: the keyboard and the first gamepad (`port/platform`), nothing when headless, or the presses of a schedule in the comparison build (`--input`, which wins) |
+| LIBGPU | the reference renderer's VRAM (`port/gpu`): transfers with the PS1's wrapping and mask rules; `DrawOTag` and `DrawPrim` draw at once (the PS1 drew while the CPU went on; the game waits with `DrawSync` before it reuses a packet); `PutDrawEnv` sends the drawing area, offset, mode, window and background clear as GP0 words; `PutDispEnv` sets the area shown |
 | LIBSND, LIBSPU | (M1) retail's Psy-Q 4.2 voice manager over the SPU of `port/spu`: register writes deferred to the once-per-vblank flush, retail's voice allocation, volume and pitch math, key status, reverb, VAB loading (`SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` returns -2 until the body is all sent). docs/AUDIO.md |
 | LIBPRESS (MDEC) | stubs |
 | LIBGTE, DMPSX | the C GTE (`port/gte`): every COP2 command bit-exact, LIBGTE as literal translations of the retail routines. The game's DMPSX macros store into `POLY_*` members by name (`STGTE_HAVE_LIBGPU`), and `RCpoly*` link primitives into the OT with the same 24-bit link as `setaddr` (`stgte_prim_addr`, set by `ResetGraph`) |
@@ -153,9 +160,12 @@ port follows Sony's.
 
 Known gaps:
 
-- Ordering table links are 24-bit (`setaddr`, `addPrim`): drawing through an
-  OT cannot work on 64-bit pointers. M0 draws nothing; the M2 renderer does
-  not use the OT.
+- Ordering table links are 24-bit (`setaddr`, `addPrim`, and the game's own
+  `mesh_set_ot`: the low 24 bits of the address). The reference renderer
+  (`port/gpu/gpu_link.c`) maps a link back to the host address in the
+  program's image, the main-RAM arena or the drawing caller's stack whose
+  low 24 bits it holds; the nearest wins if two regions offer one (counted;
+  none seen). The M2 renderer does not use the OT.
 - About 35 places cast a primitive or creature pointer to a 32-bit integer
   (mostly OT linking, also `effect_random_offset`'s seed and
   `player_kill`'s unused argument); they compile with a warning.

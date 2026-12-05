@@ -61,8 +61,8 @@ also runs once per vblank; no program uses them.
 
 The M0 bookkeeping the game observes is kept (the slot `SsVabOpenHeadSticky` picks,
 `SsVabTransBodyPartly`'s -2). `SsUtKeyOn` now returns the voice retail's allocator picks instead
-of always 0; the voices the game stores are excluded from the state comparison (`sound_voice`), and
-nothing in the game's logic depends on them.
+of always 0, and the voices the game stores (each creature's and sound object's) are part of the
+state comparison again, every frame.
 
 ## The SPU (port/spu)
 

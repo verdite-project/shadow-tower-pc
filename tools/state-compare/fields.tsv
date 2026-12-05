@@ -499,8 +499,7 @@ creature	spawn_chance	u8	0x0	0x0	1	raw	16
 creature	drop_item0	u16	0x10	0x10	2	raw	4
 creature	script_index	u8	0x18	0x18	1	raw	4
 creature	status.word	u32	0x1c	0x1c	4	raw	1
-creature	unk20	u8	0x20	0x20	1	raw	2
-creature	unk23	u8	0x23	0x23	1	raw	1
+creature	unk20	u8	0x20	0x20	1	raw	4
 creature	unk24	s16	0x24	0x24	2	raw	10
 creature	unk38	u8	0x38	0x38	1	raw	2
 creature	sound_id	u16	0x3a	0x3a	2	raw	1
@@ -518,7 +517,6 @@ creature	unkC0[0]	u8	0xc0	0xd0	1	raw	20
 creature	anim_slot	skipped				union with a pointer	0
 creature	script	skipped				pointer	0
 creature	chain_script	skipped				pointer	0
-creature	voice	skipped				the SPU voice LIBSND gave its script sound (the M0 port is silent and has no voices); the game only hands it back to LIBSND and clears it when the voice's key status is off (world_draw_creatures)	0
 object_table	types[0].kind	u8	0x0	0x0	1	raw	4
 object_table	types[0].radius	u16	0x4	0x4	2	raw	6
 object_table	types[0].unk10[0]	u8	0x10	0x10	1	raw	2
@@ -1867,8 +1865,7 @@ object	rotation.vx	int16_t	0x34	0x34	2	raw	8
 object	params.snd.width	u8	0x48	0x50	1	raw	6
 object	params.snd.period	u16	0x4e	0x56	2	raw	1
 object	kind_data.snd.next_tick	s32	0x50	0x58	4	sound_tick	1
-object	kind_data.snd.voice	s16	0x54	0x5c	2	sound_voice	1
-object	kind_data.snd.unk56	s16	0x56	0x5e	2	raw	1
+object	kind_data.snd.voice	s16	0x54	0x5c	2	raw	2
 object	anim_slot	skipped				union with a pointer	0
 item_table	ground_item_counts[0]	u8	0x0	0x0	1	raw	72
 item_table	placed_bits[0]	u32	0x48	0x48	4	raw	19

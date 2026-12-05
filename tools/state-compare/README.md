@@ -33,6 +33,7 @@ emulator come from your machine.
 - **The port**, built with the comparison: `cmake --preset windows-clang-compare` (or
   `linux-clang-compare`; `-DST_STATE_COMPARE=ON`), so `out/windows-clang-compare` or
   `out/linux-clang-compare`. A normal build has no replay or capture (`docs/BUILDING.md`).
+  `run_case.sh` runs it with `--headless` (the comparison options imply it too): no window.
 
 PCSX-Redux runs headless and silent: `-no-ui -testmode`, `SDL_AUDIODRIVER=dummy`, no `DISPLAY`. It
 runs at about real speed (a 600-frame case takes a minute; `ST_SPEED=16` lifts the speed limit, and
@@ -127,14 +128,14 @@ root after the decomp moves (it reads the submodule's headers with clang).
 Groups: the vsync clock (`cd_state`), the rand seed and play time, the player (`viewer`), the pad
 state and buffers, settings, inventory, progress, the area, the camera, render counters, the
 creature table and its 64 creatures, the object table and its 240 objects, the ground-item table
-and its 64 items, the effect slots (128), the sound listener and the lighting: 48,626 values a
+and its 64 items, the effect slots (128), the sound listener and the lighting: 48,690 values a
 frame.
 
 Kinds: a value that depends on how long the PS1 took to load rather than on the game's logic is
 compared relative to frame 0 (`rel`: the vsync clock, play time) or to frame 0's vsync count
 (`tick`: timers holding a vsync count; `sound_tick`: an object's timer word while it is a sound
-source). `sound_voice`: the SPU voice LIBSND gave a sound object is left out, as the port is
-silent.
+source). The SPU voices LIBSND gives creatures' and objects' sounds are compared raw: the port's
+LIBSND allocates them as retail's does (docs/AUDIO.md).
 
 ## Timing replay
 
