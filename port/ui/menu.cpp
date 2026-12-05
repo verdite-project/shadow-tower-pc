@@ -292,6 +292,7 @@ void apply_style(float scale) {
     style.GrabRounding = 4.0f;
     style.TabRounding = 4.0f;
     style.WindowBorderSize = 1.0f;
+    style.DisabledAlpha = 0.4f; // (a setting that cannot apply now is clearly greyed)
     style.Colors[ImGuiCol_WindowBg].w = 0.94f;
     style.ScaleAllSizes(scale);
     style.FontScaleMain = scale;

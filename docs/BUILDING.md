@@ -78,6 +78,7 @@ software at its own resolution, scaled 4:3 to the window
 | `--quick-image-only` | quick loads use the save image even when this build's exact state is beside it |
 | `--teleport [VBLANK:]AREA[:PLACE]` | warp to arrival point PLACE (from 1) of AREA once in play |
 | `--press VBLANK:KEY[,...]` | press a save state key (F2 F4 F5 F6 F7 F9 F10, `S-F6`) at that vblank (tests) |
+| `--ui-open TAB`, `--ui-shot TAB@VBLANK[,...]`, `--ui-shot-dir DIR`, `--ui-set VBLANK:KEY=VALUE[,...]` | the F1 menu open, its pictures headless, a setting changed as it does ([F1_MENU.md](F1_MENU.md)) |
 
 Controls (pad 1; a gamepad in SDL's standard layout works as the PS1 pad, left
 stick as the d-pad):
@@ -90,7 +91,8 @@ stick as the d-pad):
 | L2 / R2 | Z / C | triggers |
 | START / SELECT | Enter / Backspace | start / back |
 
-F11 or Alt+Enter toggles full screen; holding Tab runs as fast as it goes.
+F11 or Alt+Enter toggles full screen; holding Tab runs as fast as it goes. F1 (or a controller's L3 + R3)
+opens the settings menu, which also has the save states and the teleport ([F1_MENU.md](F1_MENU.md)).
 Closing the window ends the run.
 
 Save states and quick saves ([SAVE_STATES.md](SAVE_STATES.md)); a line at the top left says
