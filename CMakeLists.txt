@@ -307,13 +307,37 @@ if(ST_STATE_COMPARE)
 endif()
 st_game_target(st_sdk)
 
+# port/gpu: the M1 reference renderer (TEMPORARY, port/gpu/README.md): a software PS1 GPU that LIBGPU
+# (port/sdk/gpu.c) draws into. Host code. Deleted once the M2 renderer draws everything.
+add_library(st_gpu OBJECT
+    port/gpu/dump.c
+    port/gpu/gp0.c
+    port/gpu/gpu_link.c
+    port/gpu/raster.c)
+target_include_directories(st_gpu PUBLIC port/include)
+target_compile_options(st_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# port/platform: SDL3 (cmake/sdl3.cmake), the window and GL context, input, the frame shown. Without SDL3
+# (-DST_SDL3=OFF) the program is headless only.
+option(ST_SDL3 "Build the platform layer on SDL3 (window, GL, input); OFF: headless only" ON)
+if(ST_SDL3)
+    include(cmake/sdl3.cmake)
+endif()
+
 add_library(st_platform STATIC
     port/platform/disc.c
     port/platform/host.c
     port/platform/images.c
     port/platform/memory.c
     port/platform/stubs.c
+    $<TARGET_OBJECTS:st_gpu>
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
+if(ST_SDL3)
+    target_sources(st_platform PRIVATE port/platform/platform_sdl.c port/platform/present_gl.c)
+    target_link_libraries(st_platform PUBLIC SDL3::SDL3)
+else()
+    target_sources(st_platform PRIVATE port/platform/platform_none.c)
+endif()
 if(ST_STATE_COMPARE)
     target_sources(st_platform PRIVATE port/platform/input.c port/platform/state_out.c port/platform/timing_load.c)
 endif()
@@ -330,6 +354,11 @@ if(NOT WIN32)
     target_link_libraries(shadowtower PRIVATE m)
     target_link_options(shadowtower PRIVATE -no-pie)
 endif()
+if(ST_SDL3 AND WIN32)
+    # the MinGW package's SDL3.dll beside the program
+    add_custom_command(TARGET shadowtower POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:shadowtower>)
+endif()
 
 # ---- Tests ---------------------------------------------------------------------------------------
 # (port/gte registers st_gte_test_gte, st_gte_test_libgte and st_gte_test_libgte_retail; the last
@@ -344,5 +373,5 @@ add_test(NAME st_duplicates
 # boots headless with the retail disc, when one is given (-DST_TEST_DISC=... or ST_DISC in the environment)
 set(ST_TEST_DISC "$ENV{ST_DISC}" CACHE FILEPATH "Retail disc image (.bin/.cue) for the boot test")
 if(ST_TEST_DISC)
-    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --frames 300 --max-vblanks 20000)
+    add_test(NAME boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --frames 300 --max-vblanks 20000)
 endif()

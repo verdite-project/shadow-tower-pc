@@ -14,6 +14,8 @@
 #include <port/host.h>
 #include <port/replay.h>
 
+#include "../gpu/gpu.h"
+
 static FILE *out;
 static FILE *full;
 
@@ -60,6 +62,20 @@ void port_state_write(unsigned int frame, unsigned int vblank_rel, const unsigne
     }
     if ((frame & 63) == 0) {
         fflush(out);
+    }
+    /* tools/frame-compare: the whole VRAM, every --vram-every'th frame (PCSX-Redux's state.lua
+     * writes the same frames with ST_VRAM_EVERY) */
+    if (port_options.vram_out != NULL) {
+        unsigned int every = port_options.vram_every > 0 ? (unsigned int)port_options.vram_every : 10;
+
+        if (frame % every == 0) {
+            char path[1024];
+
+            snprintf(path, sizeof path, "%s/vram_%06u.bin", port_options.vram_out, frame);
+            if (gpu_dump_vram(path) != 0) {
+                port_log("[state] cannot write %s\n", path);
+            }
+        }
     }
 }
 

@@ -36,6 +36,16 @@ typedef struct {
     /* --card: the raw 128 KiB image (PCSX-Redux's .mcd) of the memory card in slot 1, created
      * formatted when missing and kept current as the game writes (port/sdk/card.c); NULL: no card */
     const char *card_path;
+    /* the platform layer (port/platform): no visible window, no pacing (tests, dumps) */
+    int headless;
+    /* the M1 reference renderer (port/gpu, TEMPORARY): a PNG of the display area per frame
+     * shown, every dump_every'th (default 1), into this directory */
+    const char *dump_frames;
+    int dump_every;
+    /* tools/frame-compare (comparison build): the whole VRAM at every vram_every'th captured
+     * frame, into this directory */
+    const char *vram_out;
+    int vram_every;
 } PortOptions;
 
 extern PortOptions port_options;

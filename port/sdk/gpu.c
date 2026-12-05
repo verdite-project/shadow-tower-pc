@@ -1,91 +1,43 @@
 /*
- * LIBGPU. M0 has no renderer: VRAM is kept (1024x512 16-bit pixels), so what
- * the game uploads, copies and reads back behaves, and the drawing calls are
- * counted and dropped. The environment and primitive helpers fill their
- * records as LIBGPU does.
+ * LIBGPU on the M1 reference renderer (port/gpu, TEMPORARY): VRAM transfers,
+ * the drawing and display environments, primitives and ordering tables are
+ * handed to the software GPU, which draws them into its VRAM as the PS1's GPU
+ * would. The environment and primitive helpers fill their records as LIBGPU
+ * does.
  */
 #include <kf/lib/null.h>
 #include <LIBGPU.H>
 #include <LIBGTE.H>
 #include <MEMORY.H>
 #include <port/stubs.h>
+#include "../gpu/gpu.h"
 
 typedef __typeof__(sizeof(0)) usize; /* size_t, without the host headers */
 
-#define VRAM_W 1024
-#define VRAM_H 512
-
-static u_short vram[VRAM_W * VRAM_H];
-
-/* a rectangle clipped to VRAM: 0 if nothing is left */
-static int clip(const RECT *r, int *x, int *y, int *w, int *h) {
-    *x = r->x & (VRAM_W - 1);
-    *y = r->y & (VRAM_H - 1);
-    *w = r->w;
-    *h = r->h;
-    if (*x + *w > VRAM_W) {
-        *w = VRAM_W - *x;
-    }
-    if (*y + *h > VRAM_H) {
-        *h = VRAM_H - *y;
-    }
-    return *w > 0 && *h > 0;
-}
-
 int LoadImage(RECT *rect, u_long *p) {
-    const u_short *src = (const u_short *)p;
-    int x, y, w, h, row;
-
-    if (clip(rect, &x, &y, &w, &h)) {
-        for (row = 0; row < h; row++) {
-            memcpy(&vram[(y + row) * VRAM_W + x], src + row * rect->w, (usize)w * 2);
-        }
+    if (rect->w > 0 && rect->h > 0) {
+        gpu_load_image(rect->x, rect->y, rect->w, rect->h, (const unsigned short *)p);
     }
     return 0;
 }
 
 int StoreImage(RECT *rect, u_long *p) {
-    u_short *dst = (u_short *)p;
-    int x, y, w, h, row;
-
-    if (clip(rect, &x, &y, &w, &h)) {
-        for (row = 0; row < h; row++) {
-            memcpy(dst + row * rect->w, &vram[(y + row) * VRAM_W + x], (usize)w * 2);
-        }
+    if (rect->w > 0 && rect->h > 0) {
+        gpu_store_image(rect->x, rect->y, rect->w, rect->h, (unsigned short *)p);
     }
     return 0;
 }
 
 int MoveImage(RECT *rect, int dx, int dy) {
-    RECT to = { (short)dx, (short)dy, rect->w, rect->h };
-    int x, y, w, h, tx, ty, tw, th, row;
-
-    if (clip(rect, &x, &y, &w, &h) && clip(&to, &tx, &ty, &tw, &th)) {
-        w = w < tw ? w : tw;
-        h = h < th ? h : th;
-        for (row = 0; row < h; row++) {
-            /* rows may overlap: memmove's order */
-            int r = ty > y ? h - 1 - row : row;
-            u_short line[VRAM_W];
-
-            memcpy(line, &vram[(y + r) * VRAM_W + x], (usize)w * 2);
-            memcpy(&vram[(ty + r) * VRAM_W + tx], line, (usize)w * 2);
-        }
+    if (rect->w > 0 && rect->h > 0) {
+        gpu_move_image(rect->x, rect->y, rect->w, rect->h, dx, dy);
     }
     return 0;
 }
 
+/* GP0(02h): x and w round to 16 pixels; neither the mask nor the drawing area applies */
 int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
-    u_short pixel = (u_short)(((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
-    int x, y, w, h, row, col;
-
-    if (clip(rect, &x, &y, &w, &h)) {
-        for (row = 0; row < h; row++) {
-            for (col = 0; col < w; col++) {
-                vram[(y + row) * VRAM_W + x + col] = pixel;
-            }
-        }
-    }
+    gpu_fill(rect->x, rect->y, rect->w, rect->h, (unsigned int)r | (unsigned int)g << 8 | (unsigned int)b << 16);
     return 0;
 }
 
@@ -95,8 +47,11 @@ static uint32_t gpu_prim_link(const void *prim) {
     return (uint32_t)(usize)prim & 0xffffffu;
 }
 
+/* the GPU's state (not VRAM) back to power-on: the display is blanked until SetDispMask(1) */
 int ResetGraph(int mode) {
-    (void)mode;
+    if (mode != 1) {
+        gpu_reset();
+    }
     stgte_prim_addr = gpu_prim_link;
     return 0;
 }
@@ -107,7 +62,7 @@ int SetGraphDebug(int level) {
 }
 
 void SetDispMask(int mask) {
-    (void)mask;
+    gpu_set_display_enabled(mask != 0);
 }
 
 int DrawSync(int mode) {
@@ -115,29 +70,66 @@ int DrawSync(int mode) {
     return 0;
 }
 
-/* the frame's ordering table: counted, not drawn (M0 has no renderer) */
+/* Drawing is synchronous: the table is drawn before DrawOTag returns, where the PS1's GPU
+ * drew it while the CPU went on. The game waits with DrawSync before it touches the packets
+ * again, so nothing it can see differs. */
 void DrawOTag(u_long *p) {
-    (void)p;
-    PORT_STUB();
+    gpu_draw_otag(p);
 }
 
 void DrawPrim(void *p) {
-    (void)p;
-    PORT_STUB();
+    gpu_draw_prim(p);
 }
 
-static DRAWENV draw_env;
-static DISPENV disp_env;
+/* GP0(E2h)'s window from a RECT (0 for none) */
+static u_long texture_window(const RECT *tw) {
+    return ((u_long)(((-tw->w) & 0xff) >> 3)) | ((u_long)(((-tw->h) & 0xff) >> 3) << 5) |
+           ((u_long)((tw->x >> 3) & 0x1f) << 10) | ((u_long)((tw->y >> 3) & 0x1f) << 15);
+}
 
+/* The drawing area, offset, mode and texture window, then the background clear when isbg:
+ * a fill (GP0(02h)) when the area's x and width are multiples of 64, else a TILE, which the
+ * offset moves and so is placed back by it (LIBGPU's SetDrawEnv). */
 DRAWENV *PutDrawEnv(DRAWENV *env) {
-    draw_env = *env;
-    PORT_STUB();
+    u_long code[8];
+    int n = 0;
+    int x0 = env->clip.x, y0 = env->clip.y;
+    int x1 = env->clip.x + env->clip.w - 1, y1 = env->clip.y + env->clip.h - 1;
+
+    x0 = x0 < 0 ? 0 : x0 > 1023 ? 1023 : x0;
+    y0 = y0 < 0 ? 0 : y0 > 511 ? 511 : y0;
+    x1 = x1 < 0 ? 0 : x1 > 1023 ? 1023 : x1;
+    y1 = y1 < 0 ? 0 : y1 > 511 ? 511 : y1;
+    code[n++] = 0xe3000000 | (u_long)x0 | (u_long)y0 << 10;
+    code[n++] = 0xe4000000 | (u_long)x1 | (u_long)y1 << 10;
+    code[n++] = 0xe5000000 | ((u_long)env->ofs[0] & 0x7ff) | ((u_long)env->ofs[1] & 0x7ff) << 11;
+    code[n++] = 0xe1000000 | (env->dtd ? 0x200 : 0) | (env->dfe ? 0x400 : 0) | (env->tpage & 0x9ff);
+    code[n++] = 0xe2000000 | (env->tw.w || env->tw.h ? texture_window(&env->tw) : 0);
+    if (env->isbg) {
+        int w = env->clip.w < 0 ? 0 : env->clip.w > 1023 ? 1023 : env->clip.w;
+        int h = env->clip.h < 0 ? 0 : env->clip.h > 511 ? 511 : env->clip.h;
+        u_long rgb = (u_long)env->r0 | (u_long)env->g0 << 8 | (u_long)env->b0 << 16;
+
+        if ((env->clip.x & 0x3f) == 0 && (w & 0x3f) == 0) {
+            code[n++] = 0x02000000 | rgb;
+            code[n++] = ((u_long)(u_short)env->clip.y << 16) | (u_short)env->clip.x;
+        } else {
+            code[n++] = 0x60000000 | rgb;
+            code[n++] = ((u_long)(u_short)(env->clip.y - env->ofs[1]) << 16) | (u_short)(env->clip.x - env->ofs[0]);
+        }
+        code[n++] = ((u_long)(u_short)h << 16) | (u_short)w;
+    }
+    gpu_gp0((const unsigned int *)code, n);
     return env;
 }
 
+/* The display area: in 24-bit mode disp.w counts halfwords, 3 of them for 2 pixels. Each call
+ * shows a new frame (counted, and dumped with --dump-frames). */
 DISPENV *PutDispEnv(DISPENV *env) {
-    disp_env = *env;
-    PORT_STUB();
+    int w = env->isrgb24 ? env->disp.w * 2 / 3 : env->disp.w;
+
+    gpu_set_display(env->disp.x, env->disp.y, w, env->disp.h, env->isinter, env->isrgb24);
+    gpu_frame_shown();
     return env;
 }
 
@@ -171,12 +163,8 @@ DISPENV *SetDefDispEnv(DISPENV *env, int x, int y, int w, int h) {
 
 /* GP0 0xe1 (draw mode) and 0xe2 (texture window) */
 void SetDrawMode(DR_MODE *p, int dfe, int dtd, int tpage, RECT *tw) {
-    u_long window = 0;
+    u_long window = tw != NULL ? texture_window(tw) : 0;
 
-    if (tw != NULL) {
-        window = ((u_long)(((-tw->w) & 0xff) >> 3)) | ((u_long)(((-tw->h) & 0xff) >> 3) << 5) |
-                 ((u_long)((tw->x >> 3) & 0x1f) << 10) | ((u_long)((tw->y >> 3) & 0x1f) << 15);
-    }
     setlen(p, 2);
     p->code[0] = 0xe1000000 | (dtd ? 0x200 : 0) | (dfe ? 0x400 : 0) | (tpage & 0x9ff);
     p->code[1] = 0xe2000000 | window;
