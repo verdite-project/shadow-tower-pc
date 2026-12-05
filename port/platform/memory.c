@@ -35,6 +35,9 @@ _Alignas(64) unsigned char port_scratchpad[PORT_SCRATCHPAD_BYTES];
 unsigned char port_mailbox[16];
 /* read where retail reads through a NULL pointer (kf/lib/abi.h, KF_NULL_READ) */
 const unsigned char port_null_page[64];
+/* where retail forms a record's address past its table's end and never reads through it (kf/lib/abi.h,
+ * KF_PAST_END_ADDRESS): nothing may read it; an ASan build poisons it (port_asan_init) */
+_Alignas(64) unsigned char port_unread_record[64];
 
 #ifndef _WIN32
 extern char __data_start[];
