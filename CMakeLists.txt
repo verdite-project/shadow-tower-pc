@@ -381,6 +381,9 @@ add_executable(st_libgpu_test port/sdk/tests/test_libgpu.c $<TARGET_OBJECTS:st_l
     $<TARGET_OBJECTS:st_gpu>)
 target_include_directories(st_libgpu_test PRIVATE port/include)
 target_link_libraries(st_libgpu_test PRIVATE st_gte)
+if(NOT WIN32)
+    target_link_options(st_libgpu_test PRIVATE -no-pie) # gpu.c is compiled like the game: -fno-pie
+endif()
 
 # port/platform: SDL3 (cmake/sdl3.cmake), the window and GL context, input, the frame shown. Without SDL3
 # (-DST_SDL3=OFF) the program is headless only.
