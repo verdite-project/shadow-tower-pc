@@ -1,0 +1,8 @@
+# Mouse look in an --input replay (CMakeLists.txt, kbm_input_look; docs/CONTROLS.md): `<frame> look <yaw> <pitch>`
+# lines, whole units (4096 a turn), given at the first player_update_look at or after the frame. Frames from
+# 300000, ST.EXE's first main-loop frame (--input-sync 300000).
+300200 look -100 0
+300210 look 0 40
+300220 press UP 30
+300260 look 25 -10
+300260 look 25 0

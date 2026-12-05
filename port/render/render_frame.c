@@ -81,6 +81,8 @@ static int fe_stale;         /* a transfer into its buffer came after the copy (
 static int fe_since_disp;    /* a front-end record was opened or closed since the last PutDispEnv */
 static int fe_env[4] = { 0, 0, 320, 240 }; /* the last drawing area put */
 
+void (*render_frame_close_hook)(RFrame *f);
+
 static RFrame *frame_new(void) {
     RFrame *f = calloc(1, sizeof *f);
 
@@ -153,6 +155,10 @@ static void frame_close(void) {
     f->clip_empty = (r_u8)pend_clip_empty;
     f->saved_id = saved_id;
     f->tex_gen = tex_gen;
+    f->mouse_yaw = f->mouse_pitch = 0;
+    if (render_frame_close_hook != NULL) {
+        render_frame_close_hook(f); /* (the PC controls: the mouse turn of the tick) */
+    }
     pend_base = -1;
     pend_clip_empty = 0;
     pend_cleared = 0;

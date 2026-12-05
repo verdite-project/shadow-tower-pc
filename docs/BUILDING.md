@@ -79,16 +79,19 @@ software at its own resolution, scaled 4:3 to the window
 | `--teleport [VBLANK:]AREA[:PLACE]` | warp to arrival point PLACE (from 1) of AREA once in play |
 | `--press VBLANK:KEY[,...]` | press a save state key (F2 F4 F5 F6 F7 F9 F10, `S-F6`) at that vblank (tests) |
 
-Controls (pad 1; a gamepad in SDL's standard layout works as the PS1 pad, left
-stick as the d-pad):
+Controls: the keyboard and mouse, and a gamepad in SDL's standard layout as the PS1 pad (left stick as the
+d-pad), all at once. The full table, rebinding (`settings.ini`'s `[controls]` section) and mouse look are in
+[CONTROLS.md](CONTROLS.md). The defaults:
 
-| PS1 | Keyboard | Gamepad |
+| Does | Keyboard / mouse | Gamepad |
 | --- | --- | --- |
-| d-pad | arrows, W A S D | d-pad, left stick |
-| CROSS / CIRCLE / SQUARE / TRIANGLE | K or Space / L / J / I | south / east / west / north |
-| L1 / R1 | Q / E | shoulders |
-| L2 / R2 | Z / C | triggers |
-| START / SELECT | Enter / Backspace | start / back |
+| walk, step sideways | W S, A D | d-pad, left stick; L1 / R1 |
+| turn, look | Q E or Left Right, R V or PageUp PageDown; the mouse | d-pad; L2 / R2 |
+| right hand (attack), left hand | Space or left button, Left Ctrl or right button | triangle, square |
+| a hand's magic | 1 / 2, the side buttons | circle, then the hand |
+| examine, take, confirm | F, middle button | cross |
+| quick items / cancel, the menu, pause | X, Escape, Return | circle, select, start |
+| let the mouse go / take it back | F8 (or click) | |
 
 F11 or Alt+Enter toggles full screen; holding Tab runs as fast as it goes.
 Closing the window ends the run.

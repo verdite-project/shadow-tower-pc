@@ -1,13 +1,15 @@
 /*
  * The port's version of the decomp's kf/lib/port_hook.h (searched first; the guard is the
  * decomp's): KF_PORT_HOOK(name, args...) calls port_hook_<name>(args), declared in
- * port/include/port/render_hooks.h. Retail expands it to nothing. The GNU `args...` spelling is
+ * port/include/port/render_hooks.h (the renderer's) and port/include/port/controls.h (the input hook,
+ * player_update_look). Retail expands it to nothing. The GNU `args...` spelling is
  * the decomp's (its retail preprocessors predate C99's __VA_ARGS__); a call with only the name
  * passes no arguments.
  */
 #ifndef KF_PORT_HOOK_H
 #define KF_PORT_HOOK_H
 
+#include <port/controls.h>
 #include <port/render_hooks.h>
 
 #define KF_PORT_HOOK(name, args...) port_hook_##name(args)

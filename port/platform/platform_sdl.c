@@ -12,6 +12,7 @@
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
 
+#include <port/controls.h>
 #include <port/host.h>
 #include <port/platform.h>
 
@@ -72,24 +73,7 @@ enum {
     PAD_SQUARE = 1 << 15,
 };
 
-/* the keyboard (docs/BUILDING.md lists it) */
-static const struct {
-    SDL_Scancode key;
-    unsigned int button;
-} key_map[] = {
-    { SDL_SCANCODE_UP, PAD_UP }, { SDL_SCANCODE_W, PAD_UP },
-    { SDL_SCANCODE_DOWN, PAD_DOWN }, { SDL_SCANCODE_S, PAD_DOWN },
-    { SDL_SCANCODE_LEFT, PAD_LEFT }, { SDL_SCANCODE_A, PAD_LEFT },
-    { SDL_SCANCODE_RIGHT, PAD_RIGHT }, { SDL_SCANCODE_D, PAD_RIGHT },
-    { SDL_SCANCODE_K, PAD_CROSS }, { SDL_SCANCODE_SPACE, PAD_CROSS },
-    { SDL_SCANCODE_L, PAD_CIRCLE },
-    { SDL_SCANCODE_J, PAD_SQUARE },
-    { SDL_SCANCODE_I, PAD_TRIANGLE },
-    { SDL_SCANCODE_Q, PAD_L1 }, { SDL_SCANCODE_E, PAD_R1 },
-    { SDL_SCANCODE_Z, PAD_L2 }, { SDL_SCANCODE_C, PAD_R2 },
-    { SDL_SCANCODE_RETURN, PAD_START },
-    { SDL_SCANCODE_BACKSPACE, PAD_SELECT },
-};
+/* the keyboard and the mouse: port/platform/controls.c (docs/CONTROLS.md) */
 
 static const struct {
     SDL_GamepadButton button;
@@ -180,6 +164,7 @@ int platform_init(int flags) {
         return -1;
     }
     gl_ready = 1;
+    port_controls_set_window(window); /* (the mouse is held in it while playing) */
     /* M2h: vsync (the default: one picture per display refresh) or not (the frame cap, or as many as it draws) */
     SDL_GL_SetSwapInterval(render_settings.vsync ? 1 : 0);
     pace_start = SDL_GetTicksNS();
@@ -232,10 +217,17 @@ static void state_key(SDL_Scancode key, int shift) {
 void platform_pump(void) {
     SDL_Event e;
 
-    if (!sdl_up || headless) {
+    if (!sdl_up || (headless && !port_controls_synthetic())) {
         return;
     }
+    port_controls_vblank(); /* (--kbm-events: the synthetic events due now, into SDL's queue) */
     while (SDL_PollEvent(&e)) {
+        if (port_controls_event(&e)) {
+            continue; /* (the controls' own: a rebinding press, the click that takes the mouse back) */
+        }
+        if (headless) {
+            continue;
+        }
         switch (e.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -266,18 +258,14 @@ unsigned int platform_pad_buttons(int port) {
     unsigned int held = 0;
     size_t i;
 
-    if (!sdl_up || headless || port < 0 || port > 1) {
+    if (!sdl_up || port < 0 || port > 1) {
         return 0;
     }
     if (port == 0) {
-        const bool *keys = SDL_GetKeyboardState(NULL);
-        SDL_Keymod mod = SDL_GetModState();
-
-        for (i = 0; i < sizeof key_map / sizeof key_map[0]; i++) {
-            if (keys[key_map[i].key] && !(key_map[i].key == SDL_SCANCODE_RETURN && (mod & SDL_KMOD_ALT))) {
-                held |= key_map[i].button;
-            }
-        }
+        held |= port_controls_pad_buttons(); /* the keyboard and the mouse (nothing headless without --kbm-events) */
+    }
+    if (headless) {
+        return held;
     }
     if (gamepads[port] != NULL) {
         SDL_Gamepad *g = gamepads[port];
@@ -403,6 +391,7 @@ static void display_loop(unsigned int shown) {
             start = now;
         }
         picture_ns = start;
+        port_controls_sample_mouse(); /* (the mouse's movement so far: the camera's lead) */
         platform_present();
         /* wait for the GPU (and with vsync the swap's refresh): the next picture's time is then the display's */
         render_finish();
