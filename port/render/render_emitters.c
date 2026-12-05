@@ -29,4 +29,5 @@ static void prim_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *pr
 const RenderEmitter render_emitters[R_EMIT_COUNT] = {
     [R_EMIT_PRIM] = { "prim", R_PATH_TEST, prim_draw },
     [R_EMIT_WORLD] = { "world", R_PATH_WORLD, render_world_draw },
+    [R_EMIT_MODEL] = { "model", R_PATH_MODEL, render_model_draw },
 };

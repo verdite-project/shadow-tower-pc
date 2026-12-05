@@ -23,6 +23,7 @@
 #include <port/render_record.h>
 #include <port/render_world.h>
 #include <port/render_hooks.h>
+#include "st_render_mesh.h"
 
 /* the face records' layouts are the decomp's */
 typedef char world_ft3_size[sizeof(RWorldFT3) == sizeof(MeshFaceFT3) ? 1 : -1];
@@ -66,60 +67,6 @@ void port_hook_world_draw_pvs(void) {
         pvs_ids[i] = vis[i];
     }
     pvs_count = n;
-}
-
-static r_u32 align8(r_u32 n) {
-    return (n + 7u) & ~7u;
-}
-
-static void copy_bytes(void *to, const void *from, r_u32 n) {
-    u8 *d = to;
-    const u8 *s = from;
-
-    while (n--) {
-        *d++ = *s++;
-    }
-}
-
-/* the bytes of a part's normals the faces reference: one past the highest normal offset */
-static r_u32 normal_bytes(const MeshHeader *h, const u8 *faces) {
-    r_u32 top = 0;
-    int k;
-    const MeshFaceFT3 *f3 = (const MeshFaceFT3 *)faces;
-    const MeshFaceFT4 *f4 = (const MeshFaceFT4 *)(f3 + h->n_ft3);
-    const MeshFaceGT3 *g3 = (const MeshFaceGT3 *)(f4 + h->n_ft4);
-    const MeshFaceGT4 *g4 = (const MeshFaceGT4 *)(g3 + h->n_gt3);
-
-#define TOP(o)                                                                                     \
-    do {                                                                                           \
-        if ((r_u32)(o) + 8u > top) {                                                               \
-            top = (r_u32)(o) + 8u;                                                                 \
-        }                                                                                          \
-    } while (0)
-    for (k = 0; k < h->n_ft3; k++) {
-        TOP(f3[k].normal);
-    }
-    for (k = 0; k < h->n_ft4; k++) {
-        TOP(f4[k].normal);
-    }
-    for (k = 0; k < h->n_gt3; k++) {
-        TOP(g3[k].n0);
-        TOP(g3[k].n1);
-        TOP(g3[k].n2);
-    }
-    for (k = 0; k < h->n_gt4; k++) {
-        TOP(g4[k].n0);
-        TOP(g4[k].n1);
-        TOP(g4[k].n2);
-        TOP(g4[k].n3);
-    }
-#undef TOP
-    return top;
-}
-
-static r_u32 face_bytes(const MeshHeader *h) {
-    return h->n_ft3 * sizeof(MeshFaceFT3) + h->n_ft4 * sizeof(MeshFaceFT4) + h->n_gt3 * sizeof(MeshFaceGT3) +
-           h->n_gt4 * sizeof(MeshFaceGT4);
 }
 
 static void copy_matrix(short to[3][3], const short from[3][3]) {
@@ -182,7 +129,7 @@ void port_hook_world_draw(const void *trans_arg) {
         }
         tick = 1;
     }
-    size = align8(sizeof(RWorldView)) + align8(n * sizeof(RWorldBlock)) + align8(pvs_count * sizeof(r_u16));
+    size = st_render_align8(sizeof(RWorldView)) + st_render_align8(n * sizeof(RWorldBlock)) + st_render_align8(pvs_count * sizeof(r_u16));
     for (i = 0; i < n; i++) {
         const MapBlock *rec = &vis_records[vis[i]];
 
@@ -191,13 +138,13 @@ void port_hook_world_draw(const void *trans_arg) {
             mesh_slot[rec->part] = (r_u16)meshes++;
         }
     }
-    size += align8(meshes * sizeof(RWorldMesh));
+    size += st_render_align8(meshes * sizeof(RWorldMesh));
     for (k = 0; k < 256; k++) {
         if (mesh_tick[k] == tick) {
             const MeshHeader *h = MODEL_PARTS(model) + k;
             const u8 *faces = model + MODEL_HEADER_SIZE + h->faces;
 
-            size += align8(h->n_vertices * sizeof(SVECTOR)) + align8(normal_bytes(h, faces)) + align8(face_bytes(h));
+            size += st_render_align8(h->n_vertices * sizeof(SVECTOR)) + st_render_align8(st_render_normal_bytes(h, faces)) + st_render_align8(st_render_face_bytes(h));
         }
     }
     base = render_rec_alloc(R_EMIT_WORLD, R_ID(R_KIND_WORLD, 0, 0, 0), size);
@@ -248,7 +195,7 @@ void port_hook_world_draw(const void *trans_arg) {
     w->n_meshes = (r_u16)meshes;
     w->pad3 = 0;
     w->size = size;
-    at = align8(sizeof(RWorldView));
+    at = st_render_align8(sizeof(RWorldView));
 
     /* the blocks retail drew, in vis_lists order (the drawers walk it from the end) */
     w->blocks = at;
@@ -270,26 +217,26 @@ void port_hook_world_draw(const void *trans_arg) {
         b->trans[1] = trans[i].vy;
         b->trans[2] = trans[i].vz;
     }
-    at += align8(n * sizeof(RWorldBlock));
+    at += st_render_align8(n * sizeof(RWorldBlock));
 
     w->pvs = at;
     pvs = (r_u16 *)(base + at);
     for (i = 0; i < pvs_count; i++) {
         pvs[i] = pvs_ids[i];
     }
-    at += align8(pvs_count * sizeof(r_u16));
+    at += st_render_align8(pvs_count * sizeof(r_u16));
 
     /* the meshes, in slot order */
     w->meshes = at;
     mesh = (RWorldMesh *)(base + at);
-    at += align8(meshes * sizeof(RWorldMesh));
+    at += st_render_align8(meshes * sizeof(RWorldMesh));
     for (k = 0; k < 256; k++) {
         if (mesh_tick[k] == tick) {
             const MeshHeader *h = MODEL_PARTS(model) + k;
             const u8 *faces = model + MODEL_HEADER_SIZE + h->faces;
             RWorldMesh *m = &mesh[mesh_slot[k]];
-            r_u32 nb = normal_bytes(h, faces);
-            r_u32 fb = face_bytes(h);
+            r_u32 nb = st_render_normal_bytes(h, faces);
+            r_u32 fb = st_render_face_bytes(h);
 
             m->part = (r_u16)k;
             m->n_vertices = (r_u16)h->n_vertices;
@@ -300,14 +247,14 @@ void port_hook_world_draw(const void *trans_arg) {
             m->n_gt4 = h->n_gt4;
             m->pad = 0;
             m->vertices = at;
-            copy_bytes(base + at, model + MODEL_HEADER_SIZE + h->vertices, h->n_vertices * sizeof(SVECTOR));
-            at += align8(h->n_vertices * sizeof(SVECTOR));
+            st_render_copy(base + at, model + MODEL_HEADER_SIZE + h->vertices, h->n_vertices * sizeof(SVECTOR));
+            at += st_render_align8(h->n_vertices * sizeof(SVECTOR));
             m->normals = at;
-            copy_bytes(base + at, model + MODEL_HEADER_SIZE + h->normals, nb);
-            at += align8(nb);
+            st_render_copy(base + at, model + MODEL_HEADER_SIZE + h->normals, nb);
+            at += st_render_align8(nb);
             m->faces = at;
-            copy_bytes(base + at, faces, fb);
-            at += align8(fb);
+            st_render_copy(base + at, faces, fb);
+            at += st_render_align8(fb);
         }
     }
 }

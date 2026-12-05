@@ -33,7 +33,23 @@ void port_hook_world_draw_pvs(void);
  * the tick's R_EMIT_WORLD chunk, the projection and the depth cue. */
 void port_hook_world_draw(const void *trans);
 
-/* M2d adds the model hooks here, M2e the 2D and frame hooks. */
+/* M2d, the models (game/render/st_render_model.c; docs/M2_MODELS.md):
+ * model/model_draw.c player_draw_equipment_model, after its early return: the first-person model of
+ * `slot` (0 the weapon, 1 the shield) is about to be drawn (into ot2). Sets the owner of the parts
+ * that follow. */
+void port_hook_player_draw_equipment_model(unsigned slot);
+/* model/model_draw.c model_draw, at entry: `pos` and `anim` point into the owner's record (their
+ * address range says what it is: creature, object, item, effect, placement, or a shadow's stack
+ * copy); `view` NULL means camera space. Sets the owner of the parts that follow. */
+void port_hook_model_draw(unsigned model, const void *pos, const void *anim, const void *view, unsigned part);
+/* model/mesh.c mesh_draw_part, model/mesh_nccs.c mesh_draw_part_nccs, model/mesh_div.c
+ * mesh_div_draw_part, after their four face drawers: one part, as the drawers had it (the
+ * scratchpad, the GTE); records an R_EMIT_MODEL chunk. */
+void port_hook_mesh_draw_part(unsigned part, unsigned flags);
+void port_hook_mesh_draw_part_nccs(unsigned part, unsigned flags);
+void port_hook_mesh_div_draw_part(unsigned part, unsigned flags);
+
+/* M2e adds the 2D and frame hooks here. */
 
 #ifdef __cplusplus
 }

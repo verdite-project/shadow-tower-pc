@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <port/host.h>
 #include <port/savestate.h>
@@ -298,6 +299,24 @@ static void upload_vram(void) {
     }
 }
 
+/* ST_RENDER_STATS=1 (environment): the CPU time render_build takes per picture (every emitter, the
+ * ordering, the vertices), reported at exit with the primitive count and the record's size.A measurement aid (docs/M2_CORE.md
+ * "Performance"); it changes nothing else. */
+static struct {
+    int on;
+    long pictures;
+    double total_ms, max_ms;
+    double prims;
+    double rec_bytes, rec_max;
+} build_stats = { -1, 0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+
+static double stats_now_ms(void) {
+    struct timespec ts;
+
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
+
 /* the newest record into target `slot` at w x h */
 static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_only, uint64_t now_ns, const RFrame *which) {
     static const float black[3] = { 0.0f, 0.0f, 0.0f };
@@ -317,7 +336,27 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     ctx.t = cur != NULL && prev != NULL ? render_tick_factor(prev->tick_ns, cur->tick_ns, now_ns, 250000000ull) : 1.0f;
     ctx.settings = &s;
     list.path_mask = draw_only;
-    render_build(&ctx, &list, &out);
+    if (build_stats.on < 0) {
+        const char *e = getenv("ST_RENDER_STATS");
+
+        build_stats.on = e != NULL && *e != '\0' && *e != '0';
+    }
+    if (build_stats.on) {
+        double t0 = stats_now_ms(), ms;
+
+        render_build(&ctx, &list, &out);
+        ms = stats_now_ms() - t0;
+        build_stats.pictures++;
+        build_stats.total_ms += ms;
+        build_stats.max_ms = ms > build_stats.max_ms ? ms : build_stats.max_ms;
+        build_stats.prims += list.count;
+        if (cur != NULL) {
+            build_stats.rec_bytes += cur->used;
+            build_stats.rec_max = cur->used > build_stats.rec_max ? cur->used : build_stats.rec_max;
+        }
+    } else {
+        render_build(&ctx, &list, &out);
+    }
     memset(&u, 0, sizeof u);
     u.screen_w = cur != NULL ? (float)cur->screen_w : 320.0f;
     u.screen_h = cur != NULL ? (float)cur->screen_h : 240.0f;
@@ -458,6 +497,12 @@ static void compare_report(void) {
 
 void render_report(void) {
     compare_report();
+    if (build_stats.on > 0 && build_stats.pictures > 0) {
+        port_log("[render] build: %ld pictures, %.4f ms mean, %.3f ms max, %.0f primitives mean; record %.1f KiB mean, %.1f KiB max\n",
+            build_stats.pictures, build_stats.total_ms / (double)build_stats.pictures, build_stats.max_ms,
+            build_stats.prims / (double)build_stats.pictures, build_stats.rec_bytes / (double)build_stats.pictures / 1024.0,
+            build_stats.rec_max / 1024.0);
+    }
 }
 
 void render_frame_shown(unsigned int n) {

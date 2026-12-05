@@ -83,7 +83,8 @@ typedef enum {
     R_EMIT_PRIM = 0,   /* M2b: one ready primitive (RPrim below): tests, debug, and any phase whose
                           items need no per-picture work */
     R_EMIT_WORLD,      /* M2c: the map blocks of one tick (port/render_world.h; port/render/render_world.c) */
-    /* M2d: R_EMIT_MODEL_PART, ...; M2e: R_EMIT_ITEM_2D, ... */
+    R_EMIT_MODEL,      /* M2d: one model part (port/render_model.h; port/render/render_model.c) */
+    /* M2e: R_EMIT_ITEM_2D, ... */
     R_EMIT_COUNT
 } RenderEmitterId;
 

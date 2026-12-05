@@ -145,6 +145,8 @@ typedef struct {
 
 /* the emitters' draw functions, one file each (render_world.c: R_EMIT_WORLD, M2c) */
 void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* render_model.c: R_EMIT_MODEL, M2d */
+void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 
 /* render_emitters.c: indexed by RenderEmitterId */
 extern const RenderEmitter render_emitters[R_EMIT_COUNT];

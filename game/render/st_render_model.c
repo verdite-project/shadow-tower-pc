@@ -1,0 +1,178 @@
+/*
+ * The native models' hooks (M2d; docs/M2_MODELS.md). Game-side code (st_sdk, compiled with the
+ * decomp's headers) that copies what the retail part drawers were given into the open frame record
+ * (port/include/port/render_model.h); port/render/render_model.c draws it.
+ *
+ * - KF_PORT_HOOK(player_draw_equipment_model, slot) and KF_PORT_HOOK(model_draw, ...) say whose
+ *   parts follow (the owner's identity, its draw path and layer);
+ * - KF_PORT_HOOK(mesh_draw_part / mesh_draw_part_nccs / mesh_div_draw_part, part, flags), after
+ *   each part drawer's face loops, record one R_EMIT_MODEL chunk: the GTE's matrices and lighting,
+ *   the vertices (model space and as the face loops read them), the normals and the faces.
+ *
+ * Hook rules (docs/M2_CORE.md "Hooks"): observe only, the same work whatever renderer is selected
+ * (this runs on the game's stack), no library calls, no allocation: plain copies into the record.
+ * The GTE's registers are read through port/gte (stgte_cfc2), never by running a command. The
+ * owner is kept in this file's statics (host memory, not game memory).
+ */
+#include <kf/lib/types.h>
+#include <sys/types.h>
+#include <LIBGTE.H>
+#include <LIBGPU.H>
+#include <INLINE_C.H>
+#include <game/core/data.h>
+#include <game/gfx/gfx.h>
+#include <game/core/scratch.h>
+#include <game/model/mesh.h>
+#include <game/world/vis.h>
+#include <game/effect/effect.h>
+#include <port/render_record.h>
+#include <port/render_model.h>
+#include <port/render_hooks.h>
+#include "st_render_mesh.h"
+
+typedef char model_vertex_size[sizeof(RModelVertex) == sizeof(MeshVertex) ? 1 : -1];
+
+/* the owner of the parts that follow (set by the two entry hooks) */
+static int owner_kind = R_KIND_NONE;
+static int owner_slot;
+static int owner_model;
+static int owner_path = R_PATH_MODEL;
+static int owner_layer = R_LAYER_SCENE;
+static int owner_camera;
+/* the last creature drawn: its shadow (a stack copy of the position, no animation) follows it */
+static int last_creature;
+
+#define IN_TABLE(p, table) ((const u8 *)(p) >= (const u8 *)(table) && (const u8 *)(p) < (const u8 *)(table) + sizeof(table))
+#define TABLE_SLOT(p, table) ((int)(((const u8 *)(p) - (const u8 *)(table)) / sizeof((table)[0])))
+
+void port_hook_player_draw_equipment_model(unsigned slot) {
+    owner_kind = R_KIND_HANDS;
+    owner_slot = (int)slot;
+    owner_model = (int)slot + 32; /* world_state.model_files[slot + 32] */
+    owner_path = R_PATH_MODEL;
+    owner_layer = R_LAYER_HANDS;
+    owner_camera = 0;
+}
+
+void port_hook_model_draw(unsigned model, const void *pos, const void *anim, const void *view, unsigned part) {
+    (void)part;
+    owner_model = (int)model;
+    owner_layer = R_LAYER_SCENE;
+    owner_path = R_PATH_MODEL;
+    owner_camera = view == NULL;
+    if (IN_TABLE(pos, vis_table_a.entries)) {
+        owner_kind = R_KIND_CREATURE;
+        owner_slot = TABLE_SLOT(pos, vis_table_a.entries);
+        last_creature = owner_slot;
+    } else if (IN_TABLE(pos, vis_table_b.entries)) {
+        owner_kind = R_KIND_OBJECT;
+        owner_slot = TABLE_SLOT(pos, vis_table_b.entries);
+    } else if (IN_TABLE(pos, vis_table_c.entries)) {
+        owner_kind = R_KIND_ITEM;
+        owner_slot = TABLE_SLOT(pos, vis_table_c.entries);
+    } else if (IN_TABLE(pos, effects.slots)) {
+        owner_kind = R_KIND_EFFECT;
+        owner_slot = TABLE_SLOT(pos, effects.slots);
+        owner_path = R_PATH_EFFECT;
+    } else if (IN_TABLE(pos, placement_objects.objects)) {
+        owner_kind = R_KIND_PLACEMENT;
+        owner_slot = TABLE_SLOT(pos, placement_objects.objects);
+        owner_path = R_PATH_EFFECT;
+    } else if (anim != NULL && IN_TABLE(anim, vis_table_b.entries)) {
+        /* an area object's shadow (world_draw_objects: a stack copy of the position, the object's
+         * animation slot) */
+        owner_kind = R_KIND_SHADOW;
+        owner_slot = 0x100 + TABLE_SLOT(anim, vis_table_b.entries);
+    } else {
+        /* a creature's shadow (world_draw_creatures: a stack copy of the position, no animation) */
+        owner_kind = R_KIND_SHADOW;
+        owner_slot = last_creature;
+    }
+}
+
+static void model_part(int drawer, unsigned part, unsigned flags) {
+    ScratchPad *sp = SCRATCHPAD;
+    const MeshHeader *h = sp->header;
+    const u8 *faces;
+    r_u32 nv, nb, fb, size, at;
+    u8 *base;
+    RModelPart *m;
+    int k;
+
+    if (sp->model == NULL || h == NULL) {
+        return;
+    }
+    faces = sp->model + MODEL_HEADER_SIZE + h->faces;
+    nv = h->n_vertices;
+    nb = st_render_normal_bytes(h, faces);
+    fb = st_render_face_bytes(h);
+    size = st_render_align8(sizeof(RModelPart)) + st_render_align8(nv * sizeof(SVECTOR)) +
+           st_render_align8(nv * sizeof(MeshVertex)) + st_render_align8(nb) + st_render_align8(fb);
+    base = render_rec_alloc(R_EMIT_MODEL, R_ID(owner_kind, owner_slot, owner_model, part), size);
+    if (base == NULL) {
+        return;
+    }
+    m = (RModelPart *)base;
+    m->drawer = (r_u8)drawer;
+    m->layer = (r_u8)owner_layer;
+    m->path = (r_u8)owner_path;
+    m->mode = MESH_MODE;
+    m->flags = (r_u8)flags;
+    m->camera = (r_u8)owner_camera;
+    m->rgb[0] = sp->rgb.r;
+    m->rgb[1] = sp->rgb.g;
+    m->rgb[2] = sp->rgb.b;
+    m->pad0 = 0;
+    m->part = (r_u16)part;
+    m->model = (r_u16)owner_model;
+    m->ot_base = (int)(sp->ot - (owner_layer == R_LAYER_HANDS ? world_state.ot2_cur : world_state.ot_cur));
+    m->near_z = sp->near_z;
+    m->far_z = sp->far_z;
+    m->clut_base = sp->clut_base;
+    m->pad1 = 0;
+    m->pad2 = 0;
+    st_render_gte_matrix(m->rt, 0);
+    st_render_gte_matrix(m->llm, 8);
+    st_render_gte_matrix(m->lcm, 16);
+    for (k = 0; k < 3; k++) {
+        m->tr[k] = (int)stgte_cfc2(5 + k);
+        m->bk[k] = (int)stgte_cfc2(13 + k);
+        m->fc[k] = (int)stgte_cfc2(21 + k);
+    }
+    m->h = (int)(stgte_cfc2(26) & 0xffff);
+    m->ofx = (int)stgte_cfc2(24);
+    m->ofy = (int)stgte_cfc2(25);
+    m->depth_cue_near = sp->depth_cue_near;
+    m->depth_cue_far = sp->depth_cue_far;
+    m->n_vertices = (r_u16)nv;
+    m->n_normals = (r_u16)(nb / 8u);
+    m->n_ft3 = h->n_ft3;
+    m->n_ft4 = h->n_ft4;
+    m->n_gt3 = h->n_gt3;
+    m->n_gt4 = h->n_gt4;
+    m->size = size;
+    at = st_render_align8(sizeof(RModelPart));
+    m->vertices = at;
+    st_render_copy(base + at, sp->local_vertices, nv * sizeof(SVECTOR));
+    at += st_render_align8(nv * sizeof(SVECTOR));
+    m->screen = at;
+    st_render_copy(base + at, sp->vertices, nv * sizeof(MeshVertex));
+    at += st_render_align8(nv * sizeof(MeshVertex));
+    m->normals = at;
+    st_render_copy(base + at, sp->normals, nb);
+    at += st_render_align8(nb);
+    m->faces = at;
+    st_render_copy(base + at, faces, fb);
+}
+
+void port_hook_mesh_draw_part(unsigned part, unsigned flags) {
+    model_part(R_MODEL_NCDS, part, flags);
+}
+
+void port_hook_mesh_draw_part_nccs(unsigned part, unsigned flags) {
+    model_part(R_MODEL_NCCS, part, flags);
+}
+
+void port_hook_mesh_div_draw_part(unsigned part, unsigned flags) {
+    model_part(R_MODEL_DIV, part, flags);
+}

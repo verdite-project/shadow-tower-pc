@@ -366,6 +366,7 @@ add_library(st_sdk STATIC
     game/st_quicksave.c
     game/st_teleport.c
     game/render/st_render_world.c
+    game/render/st_render_model.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
 if(ST_STATE_COMPARE)
     target_sources(st_sdk PRIVATE port/sdk/timing.c game/st_state_watch.c game/st_timing_stages.c
@@ -438,6 +439,8 @@ add_library(st_render OBJECT
     port/render/render_compare.c
     port/render/render_emitters.c
     port/render/render_world.c
+    port/render/render_model.c
+    port/render/render_mesh.c
     port/render/render_frame.c
     port/render/render_pipeline.c)
 if(ST_SDL3)
@@ -603,6 +606,24 @@ if(ST_TEST_DISC)
             --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_world_stairs
             --draw-only world)
         set_tests_properties(render_compare_world_stairs PROPERTIES PASS_REGULAR_EXPRESSION
+            "compare: [1-9][0-9]* pictures, [01] over the limit")
+        # M2d, the models alone (docs/M2_MODELS.md "Comparison"): creatures, objects, items and the
+        # hands in the PS1 look against the oracle's model primitives. Area 0 idle (the hands, the
+        # doors); area 0 with the tour's walk and attack (the swing); the snake lady's shop in area 44 (an NPC)
+        add_test(NAME render_compare_model COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+            --frames 600 --max-vblanks 20000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model --draw-only model)
+        set_tests_properties(render_compare_model PROPERTIES PASS_REGULAR_EXPRESSION
+            "compare: [1-9][0-9]* pictures, [01] over the limit")
+        add_test(NAME render_compare_model_walk COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --teleport 0:1 --input ${CMAKE_SOURCE_DIR}/tools/state_tests/world_walk.txt --input-sync 300000
+            --frames 450 --max-vblanks 5000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_walk
+            --draw-only world,model)
+        set_tests_properties(render_compare_model_walk PROPERTIES PASS_REGULAR_EXPRESSION
+            "compare: [1-9][0-9]* pictures, [01] over the limit")
+        add_test(NAME render_compare_model_npc COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --teleport 44:1 --frames 300 --max-vblanks 5000
+            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_model_npc --draw-only world,model)
+        set_tests_properties(render_compare_model_npc PROPERTIES PASS_REGULAR_EXPRESSION
             "compare: [1-9][0-9]* pictures, [01] over the limit")
     endif()
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
