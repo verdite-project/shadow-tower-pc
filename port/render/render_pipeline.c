@@ -201,7 +201,12 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
             if (e->draw == NULL) {
                 continue;
             }
-            e->draw(ctx, c, ctx->prev != NULL ? render_find_pair(ctx->prev, c->emitter, c->id) : NULL, list);
+            /* the same identity's chunk of the previous record (M2h: a repeated identity pairs in order) */
+            e->draw(ctx, c,
+                ctx->prev != NULL && c->id != 0
+                    ? render_find_pair_nth(ctx->prev, c->emitter, c->id, render_chunk_rank(ctx->cur, i))
+                    : NULL,
+                list);
         }
     }
     if (!grow((void **)&order, &order_cap, list->count, sizeof *order) ||

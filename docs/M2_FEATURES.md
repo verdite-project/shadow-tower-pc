@@ -255,6 +255,8 @@ real iGPU (Linux) is still the check the plan asks for (not possible here).
 
 ## 11. For M2h (high frame rate)
 
+(Done: [M2_HIGHFPS.md](M2_HIGHFPS.md). The notes below were M2g's hand-over, kept for the record.)
+
 - **What a picture is now.** `render_present` -> `draw_picture(0, w, h, ..., wide)` -> `draw_record`:
   begin (clear or keep), `view` (the 4:3 box of a pillarboxed record), the base (blit / `vram_rect`),
   then `draw_prims` -> `render_build` -> `render_draw_out_ms` (the 3D multisampled, resolved, then the

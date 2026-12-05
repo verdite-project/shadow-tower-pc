@@ -443,6 +443,7 @@ add_library(st_render OBJECT
     port/render/render_2d.c
     port/render/render_mesh.c
     port/render/render_frame.c
+    port/render/render_interp.c
     port/render/render_pipeline.c)
 if(ST_SDL3)
     target_sources(st_render PRIVATE port/render/render_gl.c)
@@ -695,6 +696,21 @@ if(ST_TEST_DISC)
         --max-vblanks 900 --renderer native --window 640x360 --aspect 21:9 --supersample 2 --render-filter 3point
         --render-filter-picture sharp --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_features --dump-every 100)
     set_tests_properties(render_native_dump_features PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
+    # M2h, the high frame rate (docs/M2_HIGHFPS.md): play at a simulated 240 Hz display, the pictures between the
+    # 20 Hz ticks interpolated (the camera walking in; a creature in area 20) and none in the PS1 look (20 fps)
+    add_test(NAME render_highfps COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 300 --max-vblanks 20000 --renderer native --display-hz 240)
+    set_tests_properties(render_highfps PROPERTIES PASS_REGULAR_EXPRESSION
+        "pictures: [0-9]+ presented, [1-9][0-9][0-9]+ interpolated, [0-9]+ snapped .interpolate 1.")
+    add_test(NAME render_highfps_extrapolate COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start st --teleport 20 --frames 60 --max-vblanks 20000 --renderer native --display-hz 144
+        --extrapolate-camera 1 --window 1280x720)
+    set_tests_properties(render_highfps_extrapolate PROPERTIES PASS_REGULAR_EXPRESSION
+        "pictures: [0-9]+ presented, [1-9][0-9]+ interpolated")
+    add_test(NAME render_highfps_ps1 COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 300 --max-vblanks 20000 --renderer native --display-hz 240 --ps1-look)
+    set_tests_properties(render_highfps_ps1 PROPERTIES PASS_REGULAR_EXPRESSION
+        "pictures: [0-9]+ presented, 0 interpolated, 0 snapped .interpolate 0, the PS1 look.")
     add_test(NAME render_settings_file COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
         --frames 60 --max-vblanks 20000 --render-settings ${CMAKE_SOURCE_DIR}/tools/state_tests/render_settings.ini
         --msaa 2)
@@ -776,6 +792,10 @@ if(ST_TEST_DISC)
     # M2g: the same with the picture features on (16:9, 4x MSAA, 2x supersampling: presentation only)
     st_state_test(area0_wide 1000 2000 "--skip-frontend;--renderer;native;--window;1280x720;--supersample;2")
     st_state_test(title_wide 300 800 "--start;title;--renderer;native;--window;1280x720;--msaa;8")
+    # M2h: the same with in-between pictures at a simulated 240 Hz display (interpolated, and extrapolated)
+    st_state_test(area0_highfps 1000 2000 "--skip-frontend;--renderer;native;--display-hz;240")
+    st_state_test(combat_highfps 400 1000 "--skip-frontend;--teleport;20;--renderer;native;--display-hz;240;--extrapolate-camera;1"
+        start "--skip-frontend;--renderer;native;--display-hz;240")
     # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
     # the boot movie's first frames, in the opening movie with its XA, in the title
     st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")

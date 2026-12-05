@@ -519,6 +519,7 @@ void *render_rec_alloc(RenderEmitterId emitter, RId id, r_u32 size) {
     c->path = (r_u16)render_emitters[emitter].path;
     c->seq = f->chunk_count;
     c->pad = 0;
+    f->pair_built = 0; /* (the 2D walk adds to a closed record: its pairing is built again when asked) */
     f->offsets[f->chunk_count++] = f->used;
     f->used += need;
     return c + 1;
@@ -866,50 +867,105 @@ static r_u32 pair_hash(int emitter, RId id) {
     return (r_u32)(h ^ (h >> 32));
 }
 
-const RChunk *render_find_pair(const RFrame *cf, int emitter, RId id) {
+/* builds the pairing table of `f` (host side, once per record) */
+static int pair_build(RFrame *f) {
+    r_u32 i, mask, cap = 1024;
+
+    if (f->pair_built) {
+        return 1;
+    }
+    while (cap < f->chunk_count * 2) {
+        cap *= 2;
+    }
+    if (cap > f->pair_cap) {
+        free(f->pair_slots);
+        f->pair_slots = malloc(cap * sizeof *f->pair_slots);
+        if (f->pair_slots == NULL) {
+            f->pair_cap = 0;
+            return 0;
+        }
+        f->pair_cap = cap;
+    }
+    if (f->pair_next == NULL) {
+        f->pair_next = malloc(RENDER_RECORD_CHUNKS * sizeof *f->pair_next);
+        f->pair_rank = malloc(RENDER_RECORD_CHUNKS * sizeof *f->pair_rank);
+        if (f->pair_next == NULL || f->pair_rank == NULL) {
+            free(f->pair_next);
+            free(f->pair_rank);
+            f->pair_next = NULL;
+            f->pair_rank = NULL;
+            return 0;
+        }
+    }
+    memset(f->pair_slots, 0xff, f->pair_cap * sizeof *f->pair_slots);
+    mask = f->pair_cap - 1;
+    for (i = 0; i < f->chunk_count; i++) {
+        const RChunk *c = render_chunk(f, i);
+        r_u32 s;
+
+        f->pair_next[i] = 0xffffffffu;
+        f->pair_rank[i] = 0;
+        if (c->id == 0) {
+            continue;
+        }
+        for (s = pair_hash(c->emitter, c->id) & mask; f->pair_slots[s] != 0xffffffffu; s = (s + 1) & mask) {
+            const RChunk *o = render_chunk(f, f->pair_slots[s]);
+
+            if (o->id == c->id && o->emitter == c->emitter) {
+                break;
+            }
+        }
+        if (f->pair_slots[s] == 0xffffffffu) {
+            f->pair_slots[s] = i; /* the first with this identity */
+        } else {
+            /* a repeated identity (M2h): chained after the others, in order */
+            r_u32 j = f->pair_slots[s];
+
+            while (f->pair_next[j] != 0xffffffffu) {
+                j = f->pair_next[j];
+            }
+            f->pair_next[j] = i;
+            f->pair_rank[i] = (r_u16)(f->pair_rank[j] + 1);
+        }
+    }
+    f->pair_built = 1;
+    return 1;
+}
+
+const RChunk *render_find_pair_nth(const RFrame *cf, int emitter, RId id, int nth) {
     RFrame *f = (RFrame *)cf;
     r_u32 i, mask;
 
-    if (f == NULL || id == 0) {
+    if (f == NULL || id == 0 || !pair_build(f)) {
         return NULL;
-    }
-    if (!f->pair_built) {
-        r_u32 cap = 1024;
-
-        while (cap < f->chunk_count * 2) {
-            cap *= 2;
-        }
-        if (cap > f->pair_cap) {
-            free(f->pair_slots);
-            f->pair_slots = malloc(cap * sizeof *f->pair_slots);
-            if (f->pair_slots == NULL) {
-                f->pair_cap = 0;
-                return NULL;
-            }
-            f->pair_cap = cap;
-        }
-        memset(f->pair_slots, 0xff, f->pair_cap * sizeof *f->pair_slots);
-        mask = f->pair_cap - 1;
-        for (i = 0; i < f->chunk_count; i++) {
-            const RChunk *c = render_chunk(f, i);
-            r_u32 s;
-
-            if (c->id == 0) {
-                continue;
-            }
-            for (s = pair_hash(c->emitter, c->id) & mask; f->pair_slots[s] != 0xffffffffu; s = (s + 1) & mask) {
-            }
-            f->pair_slots[s] = i; /* a repeated identity: the first wins (lookups stop at it) */
-        }
-        f->pair_built = 1;
     }
     mask = f->pair_cap - 1;
     for (i = pair_hash(emitter, id) & mask; f->pair_slots[i] != 0xffffffffu; i = (i + 1) & mask) {
-        const RChunk *c = render_chunk(f, f->pair_slots[i]);
+        r_u32 j = f->pair_slots[i];
+        const RChunk *c = render_chunk(f, j);
 
         if (c->id == id && c->emitter == emitter) {
-            return c;
+            while (nth-- > 0) {
+                j = f->pair_next[j];
+                if (j == 0xffffffffu) {
+                    return NULL;
+                }
+            }
+            return render_chunk(f, j);
         }
     }
     return NULL;
+}
+
+const RChunk *render_find_pair(const RFrame *f, int emitter, RId id) {
+    return render_find_pair_nth(f, emitter, id, 0);
+}
+
+int render_chunk_rank(const RFrame *cf, r_u32 i) {
+    RFrame *f = (RFrame *)cf;
+
+    if (f == NULL || i >= f->chunk_count || !pair_build(f)) {
+        return 0;
+    }
+    return f->pair_rank[i];
 }

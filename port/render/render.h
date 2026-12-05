@@ -46,6 +46,16 @@ typedef struct {
                              (4/3: no widescreen) */
     int window_w, window_h; /* the window's first size (headless: the offscreen picture's size) */
     int fullscreen;       /* start in (desktop) fullscreen */
+    /* M2h, high frame rate (docs/M2_HIGHFPS.md); the PS1 look turns interpolation off (20 fps) */
+    int interpolate;      /* in-between pictures interpolated over the game's ticks (1, default) or the newest
+                             tick shown as it is (0) */
+    int vsync;            /* with a window: wait for the display's refresh at each picture (1, default) */
+    int frame_cap;        /* pictures a second at most (0: none: the display's rate with vsync, else uncapped) */
+    int extrapolate_camera; /* the camera is extrapolated one tick ahead (no latency on turns; 0, default) */
+    int display_hz;       /* headless (tests): pictures at this fixed simulated display rate (0: one per frame
+                             shown, as before) */
+    int realtime;         /* headless (timing harness): paced at real time like a window, pictures capped by
+                             frame_cap (no vsync offscreen), each finished on the GPU */
 } RenderSettings;
 
 extern RenderSettings render_settings;
@@ -113,10 +123,13 @@ typedef struct {
     r_u32 used;           /* arena bytes */
     r_u32 offsets[RENDER_RECORD_CHUNKS]; /* each chunk's header */
     unsigned char *arena;
-    /* pairing (host side, built when first asked): open addressing over (emitter, id) */
+    /* pairing (host side, built when first asked): open addressing over (emitter, id); M2h: each chunk's next
+     * chunk of the same identity and its rank among them (repeated identities pair in order) */
     r_u32 *pair_slots;
     r_u32 pair_cap;
     int pair_built;
+    r_u32 *pair_next;
+    r_u16 *pair_rank;
 } RFrame;
 
 static inline const RChunk *render_chunk(const RFrame *f, r_u32 i) {
@@ -154,6 +167,10 @@ unsigned int render_draw_mode(void);
 
 /* the chunk of `f` with this emitter and identity (NULL: none, or id 0) */
 const RChunk *render_find_pair(const RFrame *f, int emitter, RId id);
+/* M2h: the same, the nth chunk with that identity (a placement drawn twice in a tick: they pair in order) */
+const RChunk *render_find_pair_nth(const RFrame *f, int emitter, RId id, int nth);
+/* M2h: how many chunks of `f` before chunk i have its emitter and identity (0: the first) */
+int render_chunk_rank(const RFrame *f, r_u32 i);
 /* forget every record (a save state was loaded, the program changed): the next picture snaps */
 void render_records_reset(void);
 /* (host, every vblank) stamps the records closed since the last call with `now_ns` */
@@ -169,14 +186,76 @@ float render_tick_factor(uint64_t prev_ns, uint64_t latest_ns, uint64_t now_ns, 
 
 /* ---- record -> draw ------------------------------------------------------------------------- */
 
+/* ---- M2h: interpolation (render_interp.c; docs/M2_HIGHFPS.md) ------------------------------------ */
+
+/* a camera: a world point p is at r (p - eye) + t in camera space (GTE units). r is the view rotation
+ * (1.0 = unit; world_state.view_matrix / 4096), q[k] r times the k-th quarter turn of a map block (the
+ * record's view_quarter_turns / 4096). The tick's own camera keeps the record's values exactly (scaled by
+ * a power of two, so its pictures are bit-identical to drawing from the integers). */
+typedef struct {
+    int valid;
+    int exact;            /* the record's own camera, not interpolated */
+    double eye[3];
+    double r[3][3];
+    double t[3];
+    double q[4][3][3];
+} RCamera;
+
+/* a pose: model space -> some space (camera or world), m the rotation with its scale (1.0 = unit) */
+typedef struct {
+    double m[3][3];
+    double t[3];
+} RPose;
+
+/* the snap rules (docs/M2_RENDERER_PLAN.md 3.2, KF1's thresholds) */
+#define R_SNAP_CAMERA_DIST 4000.0 /* the eye moved more than this in a tick: a warp, a cut */
+#define R_SNAP_CAMERA_TURN 0.7071 /* cos of the half angle of a quarter turn: turned more than 90 degrees */
+#define R_SNAP_PART_DIST 3000.0   /* a part moved more than this: a new occupant of the slot, a warp */
+#define R_TICK_GAP_NS 250000000ull /* ticks further apart than this are not interpolated (a hitch, a load) */
+
+/* how a picture between two ticks is drawn */
+typedef struct {
+    float t;              /* the factor between the records (0: the previous tick, 1: the latest) */
+    float tcam;           /* the camera's factor (t, or 1 + t when extrapolated) */
+    int on;               /* the picture interpolates (the cameras pair, no snap, t < 1 or extrapolated) */
+    int snap;             /* the camera jumped between the ticks: the latest tick is drawn as it is */
+    RCamera cur, prev;    /* the ticks' cameras (valid: the record draws the world) */
+    RCamera view;         /* the picture's camera (cur when not interpolating) */
+} RInterp;
+
+/* the camera a record's world chunk holds (0: none) */
+int render_camera_of(const RFrame *f, RCamera *c);
+/* the picture's interpolation from the two records' cameras: snaps by the rules above */
+void render_interp_setup(RInterp *ip, const RFrame *cur, const RFrame *prev, float t, float tcam);
+/* the camera between a (s = 0) and b (s = 1), extrapolated past b for s > 1: the eye and translation
+ * lerped, the rotation slerped; the quarter turns are b's turned with it */
+void render_camera_lerp(const RCamera *a, const RCamera *b, double s, RCamera *out);
+/* a pose between two (s 0..1): translation lerped, rotation slerped with its column scales lerped
+ * (elementwise when the matrix is not a rotation times a scale) */
+void render_pose_lerp(const RPose *a, const RPose *b, double s, RPose *out);
+/* camera space <-> world space through a camera */
+void render_pose_to_world(const RCamera *c, const RPose *in, RPose *out);
+void render_pose_to_camera(const RCamera *c, const RPose *in, RPose *out);
+/* a rotation's unit quaternion (w, x, y, z; w >= 0): the picture log */
+void render_rotation_quat(const double m[3][3], double q[4]);
+/* the cosine of half the angle between two rotations (1: the same, 0: half a turn) */
+double render_rotation_cos_half(const double a[3][3], const double b[3][3]);
+
 /* what emitters see while they turn a chunk into primitives */
 typedef struct {
     const RFrame *cur, *prev; /* prev may be NULL */
-    float t;                  /* render_tick_factor (M2h interpolates with it; 1 until then) */
+    float t;                  /* render_tick_factor (1: the latest tick as it is) */
     const RenderSettings *settings;
     float wide;               /* M2g: the picture's width over a 4:3 one's (Hor+: the world draws the blocks the
                                  wider view sees); 1: 4:3 */
+    const RInterp *ip;        /* M2h: the picture's interpolation (NULL: none: the PS1 look, the comparison, the
+                                 saved screen, interpolation off) */
 } RDrawCtx;
+
+/* M2h: a model part's pose for a picture (render_model.c): camera space as it is drawn, and world space
+ * (*world_ok 0: a camera-space part, or no camera); 0: not a 3D model part */
+int render_model_pose(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RPose *cam, RPose *world,
+    int *world_ok);
 
 /* the primitives of one picture, before ordering */
 typedef struct {
@@ -244,6 +323,9 @@ int render_ready(void);
 /* draws the picture into framebuffer `fbo` (0: the window) of target_w x target_h, with the OSD;
  * now_ns is the picture's time (real, or simulated when headless) */
 void render_present(unsigned int fbo, int target_w, int target_h, uint64_t now_ns);
+/* M2h: pictures presented so far; waits until the GPU has drawn them (the headless timing harness) */
+unsigned long render_pictures_presented(void);
+void render_finish(void);
 /* a frame was shown (PutDispEnv): native --dump-frames and --render-compare work here; n is the
  * frames-shown count before it */
 void render_frame_shown(unsigned int n);

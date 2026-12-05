@@ -405,16 +405,21 @@ static int m_ot_key(const MVertex *const *v, int n, int depth_bias) {
  * potentially visible ones it did not draw that lie within the extended range: retail's measure
  * (vis_cull_by_range: squared 2048-unit steps from the eye to the block's corner, against
  * (depth_cue_far / 2048 + 2) squared) with the depth cue's far distance scaled */
-static int *sel;
+typedef struct {
+    const World *o;        /* M2h: the record the block comes from (the latest, or the previous one's blocks the
+                              interpolated camera sees) */
+    int i;
+} Sel;
+static Sel *sel;
 static int sel_cap;
 
 /* M2g: whether a block lies at least partly inside the native view: the PS1's 4:3 screen widened to
  * `wide` (Hor+, around the screen's centre) and the near plane. A sphere around the block's mesh, in camera
  * space, against the frustum's planes (conservative: only blocks wholly outside one plane are dropped). */
-static int block_in_view(const World *o, const RWorldBlock *b, float wide) {
+static int block_in_view(const World *o, const RCamera *cam, const RWorldBlock *b, float wide) {
     const RWorldView *w = o->w;
     const RWorldMesh *m = &o->meshes[b->mesh];
-    const short (*q)[3] = (const short(*)[3])w->quarter[b->turn & 3];
+    const double (*q)[3] = cam->q[b->turn & 3];
     double lo[3] = { 1e9, 1e9, 1e9 }, hi[3] = { -1e9, -1e9, -1e9 }, c[3], d[3], t[3], r = 0.0;
     double h = w->h > 0 ? (double)w->h : 300.0, ox = (double)w->ofx / 65536.0, oy = (double)w->ofy / 65536.0;
     double sx[2], sy[2];
@@ -435,13 +440,12 @@ static int block_in_view(const World *o, const RWorldBlock *b, float wide) {
     for (a = 0; a < 3; a++) {
         c[a] = (lo[a] + hi[a]) * 0.5;
         r += (hi[a] - lo[a]) * (hi[a] - lo[a]) * 0.25;
-        d[a] = (double)b->cell[a] - (double)w->eye[a];
+        d[a] = (double)b->cell[a] - cam->eye[a];
     }
     r = sqrt(r) + 64.0;
     for (a = 0; a < 3; a++) {
-        t[a] = (double)w->view_t[a] +
-               ((double)w->view_m[a][0] * d[0] + (double)w->view_m[a][1] * d[1] + (double)w->view_m[a][2] * d[2] +
-                   (double)q[a][0] * c[0] + (double)q[a][1] * c[1] + (double)q[a][2] * c[2]) / 4096.0;
+        t[a] = cam->t[a] + (cam->r[a][0] * d[0] + cam->r[a][1] * d[1] + cam->r[a][2] * d[2] + q[a][0] * c[0] +
+                               q[a][1] * c[1] + q[a][2] * c[2]);
     }
     if (t[2] + r < 16.0) {
         return 0; /* behind the near plane */
@@ -459,14 +463,36 @@ static int block_in_view(const World *o, const RWorldBlock *b, float wide) {
     return 1;
 }
 
-static int select_blocks(const World *o, float draw_distance, float wide) {
+/* the extra blocks are added when they lie within the range and the view; `seen` marks the identities chosen */
+static unsigned char seen[65536 / 8];
+
+static int add_block(int n, const World *o, int i) {
+    sel[n].o = o;
+    sel[n].i = i;
+    seen[o->blocks[i].id >> 3] |= (unsigned char)(1u << (o->blocks[i].id & 7));
+    return n + 1;
+}
+
+static int block_seen(const RWorldBlock *b) {
+    return (seen[b->id >> 3] >> (b->id & 7)) & 1;
+}
+
+/* the blocks modern draws: retail's (the latest tick's); with the extended draw distance or a wider view
+ * the PVS blocks it did not draw that are in range and view; M2h, when the camera interpolates: those seen
+ * from the picture's camera, and the previous tick's blocks the latest did not draw (they are static: one
+ * pairs by its vis_records index) */
+static int select_blocks(const World *o, const World *po, const RCamera *cam, int moved, float draw_distance,
+    float wide) {
     const RWorldView *w = o->w;
-    int more = draw_distance > 1.0f || wide > 1.0001f;
-    int n = w->n_blocks, total = w->n_blocks + (more ? w->n_extra : 0), i;
+    int more = draw_distance > 1.0f || wide > 1.0001f || moved;
+    int total = w->n_blocks + (more ? w->n_extra : 0), n = 0, i, pass;
     long r, range;
 
+    if (po != NULL) {
+        total += po->w->n_blocks + po->w->n_extra;
+    }
     if (total > sel_cap) {
-        int *p = realloc(sel, (size_t)total * sizeof *p);
+        Sel *p = realloc(sel, (size_t)total * sizeof *p);
 
         if (p == NULL) {
             return 0;
@@ -474,34 +500,54 @@ static int select_blocks(const World *o, float draw_distance, float wide) {
         sel = p;
         sel_cap = total;
     }
+    memset(seen, 0, sizeof seen);
     for (i = 0; i < w->n_blocks; i++) {
-        sel[i] = i;
+        n = add_block(n, o, i);
     }
-    if (total == w->n_blocks) {
+    if (!more) {
         return n;
     }
     r = (long)((double)w->depth_cue_far * draw_distance) / 2048 + 2;
     range = r * r;
-    for (i = w->n_blocks; i < total; i++) {
-        const RWorldBlock *b = &o->blocks[i];
-        long dx = (b->cell[0] - w->eye[0]) / 2048, dy = (b->cell[1] - w->eye[1]) / 2048, dz = (b->cell[2] - w->eye[2]) / 2048;
+    for (pass = 0; pass < 2; pass++) {
+        const World *src = pass == 0 ? o : po;
+        int first = pass == 0 ? src->w->n_blocks : 0, end;
 
-        /* M2g: within the range, and inside the native view (the widescreen picture sees past retail's wedge) */
-        if (dx * dx + dy * dy + dz * dz <= range && block_in_view(o, b, wide > 1.0f ? wide : 1.0f)) {
-            sel[n++] = i;
+        if (src == NULL) {
+            continue;
+        }
+        end = src->w->n_blocks + (pass == 0 || more ? src->w->n_extra : 0);
+        for (i = first; i < end; i++) {
+            const RWorldBlock *b = &src->blocks[i];
+            long dx = (long)floor(((double)b->cell[0] - cam->eye[0]) / 2048.0);
+            long dy = (long)floor(((double)b->cell[1] - cam->eye[1]) / 2048.0);
+            long dz = (long)floor(((double)b->cell[2] - cam->eye[2]) / 2048.0);
+
+            if (cam->exact) {
+                /* (the tick's own camera: retail's integer measure, as M2e/M2g chose them) */
+                dx = (b->cell[0] - w->eye[0]) / 2048;
+                dy = (b->cell[1] - w->eye[1]) / 2048;
+                dz = (b->cell[2] - w->eye[2]) / 2048;
+            }
+            if (block_seen(b) || b->mesh >= src->w->n_meshes) {
+                continue;
+            }
+            /* M2g: within the range, and inside the native view (the widescreen picture sees past retail's wedge) */
+            if (dx * dx + dy * dy + dz * dz <= range && block_in_view(src, cam, b, wide > 1.0f ? wide : 1.0f)) {
+                n = add_block(n, src, i);
+            }
         }
     }
     return n;
 }
 
-static void modern_world(const World *o, RDrawList *out, float draw_distance, float wide) {
-    const RWorldView *w = o->w;
-    int n = select_blocks(o, draw_distance, wide), i, total = 0, pass;
+static void modern_world(const World *o, const World *po, const RCamera *cam, int moved, RDrawList *out,
+    float draw_distance, float wide) {
+    int n = select_blocks(o, po, cam, moved, draw_distance, wide), i, total = 0, pass;
     static int *firsts;
     static int firsts_cap;
-    double view[3][3];
     MFace f;
-    RGteLight lights[4];
+    RGteLight lights[2][4];
 
     if (n > firsts_cap) {
         int *p = realloc(firsts, (size_t)n * sizeof *p);
@@ -514,7 +560,7 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
     }
     for (i = 0; i < n; i++) {
         firsts[i] = total;
-        total += o->meshes[o->blocks[sel[i]].mesh].n_vertices;
+        total += sel[i].o->meshes[sel[i].o->blocks[sel[i].i].mesh].n_vertices;
     }
     if (total > m_cap) {
         MVertex *p = realloc(m_verts, (size_t)total * sizeof *p);
@@ -525,35 +571,36 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
         m_verts = p;
         m_cap = total;
     }
-    for (i = 0; i < 9; i++) {
-        view[i / 3][i % 3] = w->view_m[i / 3][i % 3] / 4096.0;
-    }
     /* camera space: the block's quarter turn of the view on its vertices, plus the view on the
      * block's offset from the eye, in double (retail halves the offset to 16 bits and rounds) */
     for (i = 0; i < n; i++) {
-        const RWorldBlock *b = &o->blocks[sel[i]];
-        const RWorldMesh *m = &o->meshes[b->mesh];
-        const short (*q)[3] = (const short(*)[3])w->quarter[b->turn & 3];
+        const World *so = sel[i].o;
+        const RWorldBlock *b = &so->blocks[sel[i].i];
+        const RWorldMesh *m = &so->meshes[b->mesh];
+        const double (*q)[3] = cam->q[b->turn & 3];
         double d[3], t[3];
         int k, r;
 
         for (k = 0; k < 3; k++) {
-            d[k] = (double)b->cell[k] - (double)w->eye[k];
+            d[k] = (double)b->cell[k] - cam->eye[k];
         }
         for (r = 0; r < 3; r++) {
-            t[r] = w->view_t[r] + view[r][0] * d[0] + view[r][1] * d[1] + view[r][2] * d[2];
+            t[r] = cam->t[r] + cam->r[r][0] * d[0] + cam->r[r][1] * d[1] + cam->r[r][2] * d[2];
         }
         for (k = 0; k < m->n_vertices; k++) {
-            const RWorldVec *v = mesh_vertex(o, m, (unsigned)k * 8u);
+            const RWorldVec *v = mesh_vertex(so, m, (unsigned)k * 8u);
             MVertex *c = &m_verts[firsts[i] + k];
 
-            c->x = (float)(t[0] + (q[0][0] * (double)v->x + q[0][1] * (double)v->y + q[0][2] * (double)v->z) / 4096.0);
-            c->y = (float)(t[1] + (q[1][0] * (double)v->x + q[1][1] * (double)v->y + q[1][2] * (double)v->z) / 4096.0);
-            c->z = (float)(t[2] + (q[2][0] * (double)v->x + q[2][1] * (double)v->y + q[2][2] * (double)v->z) / 4096.0);
+            c->x = (float)(t[0] + (q[0][0] * (double)v->x + q[0][1] * (double)v->y + q[0][2] * (double)v->z));
+            c->y = (float)(t[1] + (q[1][0] * (double)v->x + q[1][1] * (double)v->y + q[1][2] * (double)v->z));
+            c->z = (float)(t[2] + (q[2][0] * (double)v->x + q[2][1] * (double)v->y + q[2][2] * (double)v->z));
         }
     }
     memset(&f, 0, sizeof f);
-    world_lights(w, lights);
+    world_lights(o->w, lights[0]);
+    if (po != NULL) {
+        world_lights(po->w, lights[1]);
+    }
     f.out = out;
     f.path = R_PATH_WORLD;
     f.layer = R_LAYER_SCENE;
@@ -561,15 +608,18 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
     /* every face once, lit, in the drawers' order (only semi-transparent faces care) */
     for (pass = 0; pass < 4; pass++) {
         for (i = n - 1; i >= 0; i--) {
-            const RWorldBlock *b = &o->blocks[sel[i]];
-            const RWorldMesh *m = &o->meshes[b->mesh];
+            const World *so = sel[i].o;
+            const RWorldView *w = so->w;
+            const RWorldBlock *b = &so->blocks[sel[i].i];
+            const RWorldMesh *m = &so->meshes[b->mesh];
             const MVertex *mv = &m_verts[firsts[i]];
+            const RGteLight *lt = lights[so == o ? 0 : 1];
             int turn = b->turn & 3, k, j;
 
 #define MVV(index) (&mv[(index) / 8u])
-#define NV(index) mesh_normal(o, m, (index))
+#define NV(index) mesh_normal(so, m, (index))
             if (pass == 0) {
-                const RWorldFT3 *fc = faces_ft3(o, m);
+                const RWorldFT3 *fc = faces_ft3(so, m);
 
                 for (k = 0; k < m->n_ft3; k++, fc++) {
                     const MVertex *v[3] = { MVV(fc->i0), MVV(fc->i1), MVV(fc->i2) };
@@ -583,11 +633,11 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
                     m_uv(uv[0], PS_UV(fc->uv0_clut));
                     m_uv(uv[1], PS_UV(fc->uv1_tpage));
                     m_uv(uv[2], fc->uv2);
-                    rg_nccs(&lights[turn], NV(fc->normal), w->rgb, lit[0]);
+                    rg_nccs(&lt[turn], NV(fc->normal), w->rgb, lit[0]);
                     m_emit(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])lit, 0);
                 }
             } else if (pass == 1) {
-                const RWorldFT4 *fc = faces_ft4(o, m);
+                const RWorldFT4 *fc = faces_ft4(so, m);
 
                 for (k = 0; k < m->n_ft4; k++, fc++) {
                     const MVertex *v[4] = { MVV(fc->i0), MVV(fc->i1), MVV(fc->i2), MVV(fc->i3) };
@@ -602,11 +652,11 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
                     m_uv(uv[1], PS_UV(fc->uv1_tpage));
                     m_uv(uv[2], fc->uv2);
                     m_uv(uv[3], fc->uv3);
-                    rg_nccs(&lights[turn], NV(fc->normal), w->rgb, lit[0]);
+                    rg_nccs(&lt[turn], NV(fc->normal), w->rgb, lit[0]);
                     m_emit(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])lit, 0);
                 }
             } else if (pass == 2) {
-                const RWorldGT3 *fc = faces_gt3(o, m);
+                const RWorldGT3 *fc = faces_gt3(so, m);
 
                 for (k = 0; k < m->n_gt3; k++, fc++) {
                     const MVertex *v[3] = { MVV(fc->i0), MVV(fc->i1), MVV(fc->i2) };
@@ -622,12 +672,12 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
                     m_uv(uv[1], PS_UV(fc->uv1_tpage));
                     m_uv(uv[2], fc->uv2);
                     for (j = 0; j < 3; j++) {
-                        rg_nccs(&lights[turn], nv[j], w->rgb, c[j]);
+                        rg_nccs(&lt[turn], nv[j], w->rgb, c[j]);
                     }
                     m_emit(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
                 }
             } else {
-                const RWorldGT4 *fc = faces_gt4(o, m);
+                const RWorldGT4 *fc = faces_gt4(so, m);
 
                 for (k = 0; k < m->n_gt4; k++, fc++) {
                     const MVertex *v[4] = { MVV(fc->i0), MVV(fc->i1), MVV(fc->i2), MVV(fc->i3) };
@@ -644,7 +694,7 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
                     m_uv(uv[2], fc->uv2);
                     m_uv(uv[3], fc->uv3);
                     for (j = 0; j < 4; j++) {
-                        rg_nccs(&lights[turn], nv[j], w->rgb, c[j]);
+                        rg_nccs(&lt[turn], nv[j], w->rgb, c[j]);
                     }
                     m_emit(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
                 }
@@ -656,15 +706,25 @@ static void modern_world(const World *o, RDrawList *out, float draw_distance, fl
 }
 
 void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out) {
-    World o;
+    World o, po;
+    const RInterp *ip = ctx->ip;
+    RCamera cam;
+    int moved;
 
-    (void)prev; /* M2h: the camera (eye, rot, view_m) interpolates; the blocks are static */
     if (!world_open(chunk, &o)) {
         return;
     }
     if (ctx->settings->ps1_look) {
         ps_world(&o, ctx->cur, out);
-    } else {
-        modern_world(&o, out, ctx->settings->draw_distance, ctx->wide);
+        return;
     }
+    /* M2h: the picture's camera (interpolated between the ticks; the blocks are static), else the tick's */
+    moved = ip != NULL && ip->on && ip->view.valid && !ip->view.exact;
+    if (moved) {
+        cam = ip->view;
+    } else if (!render_camera_of(ctx->cur, &cam)) {
+        return;
+    }
+    modern_world(&o, moved && prev != NULL && world_open(prev, &po) ? &po : NULL, &cam, moved, out,
+        ctx->settings->draw_distance, ctx->wide);
 }

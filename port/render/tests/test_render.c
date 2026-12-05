@@ -2,7 +2,8 @@
  * The native renderer's core tests (port/render; docs/M2_CORE.md "Comparison").
  *
  * Without GL: the VRAM store's dirty tiles, tick factors at uneven tick intervals (nothing assumes
- * 20 Hz), frame records and pairing by identity, and the depth/order rules.
+ * 20 Hz), frame records and pairing by identity, and the depth/order rules; M2h's interpolation
+ * (test_interp.inc: records at 20, 30, 60 Hz and uneven intervals, the snap rules, repeated identities).
  *
  * With a hidden GL context (else exit 77, ctest's "skipped"): synthetic records drawn through the
  * whole native path (records -> emitter -> ordering -> GL) at 1x in the PS1 look, against the same
@@ -170,6 +171,8 @@ static void test_records(void) {
     render_records_reset();
     CHECK(render_latest() == NULL && render_previous() == NULL, "reset");
 }
+
+#include "test_interp.inc"
 
 static void test_order(void) {
     RDrawList l;
@@ -765,6 +768,7 @@ int main(int argc, char **argv) {
     test_tick_factor();
     test_records();
     test_order();
+    test_interp();
 #ifdef ST_HAVE_GL
     gl = gl_tests();
 #endif

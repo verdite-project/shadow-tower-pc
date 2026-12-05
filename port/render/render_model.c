@@ -350,11 +350,120 @@ static r_u16 m_clut(const Part *o, r_u32 uv0_clut, int split) {
     return (r_u16)((uv0_clut >> 16) + (split ? o->m->clut_base : 0));
 }
 
-static void modern_part(const Part *o, RDrawList *out) {
+/* ---- M2h: the part's pose between two ticks ---------------------------------------------------------- */
+
+/* the pose the part drawer had (model space -> camera space), from the GTE's integers (scaled by a power of
+ * two: the vertices come out as from the integers) */
+static void part_pose(const RModelPart *m, RPose *p) {
+    int i, j;
+
+    for (i = 0; i < 3; i++) {
+        p->t[i] = (double)m->tr[i];
+        for (j = 0; j < 3; j++) {
+            p->m[i][j] = (double)m->rt[i][j] / 4096.0;
+        }
+    }
+}
+
+/* the previous tick's part that pairs with this one (same identity, the same mesh), or NULL */
+static const RModelPart *part_prev(const RChunk *chunk, const RChunk *prev) {
+    const RModelPart *m = render_chunk_payload(chunk), *p;
+
+    if (prev == NULL || prev->size < sizeof *p) {
+        return NULL;
+    }
+    p = render_chunk_payload(prev);
+    if (p->size > prev->size || p->camera != m->camera || p->layer != m->layer || p->part != m->part ||
+            p->model != m->model) {
+        return NULL;
+    }
+    return p;
+}
+
+/* how far the pose interpolates (0..1: from the previous tick's; 1: the latest's), the camera-space pose to
+ * draw and its world pose (*world_ok: there is a camera). Hands are camera space: they interpolate there. */
+static double part_interp(const RDrawCtx *ctx, const RChunk *chunk, const RModelPart *pm, RPose *cam, RPose *world,
+    int *world_ok) {
+    const RInterp *ip = ctx->ip;
+    const RModelPart *m = render_chunk_payload(chunk);
+    int hands = R_ID_KIND(chunk->id) == R_KIND_HANDS || m->layer == R_LAYER_HANDS;
+    RPose cur, prv, wc, wp;
+    double s = 1.0, d2 = 0.0;
+    int i;
+
+    part_pose(m, &cur);
+    *cam = cur;
+    *world_ok = 0;
+    if (ip == NULL || ip->snap || m->camera) {
+        return 1.0;
+    }
+    if (hands) {
+        /* camera space, by slot */
+        if (ip->on && pm != NULL) {
+            part_pose(pm, &prv);
+            for (i = 0; i < 3; i++) {
+                double d = cur.t[i] - prv.t[i];
+
+                d2 += d * d;
+            }
+            if (d2 <= R_SNAP_PART_DIST * R_SNAP_PART_DIST) {
+                s = ip->t;
+                render_pose_lerp(&prv, &cur, s, cam);
+            }
+        }
+        return s;
+    }
+    if (!ip->cur.valid) {
+        return 1.0;
+    }
+    render_pose_to_world(&ip->cur, &cur, &wc);
+    *world = wc;
+    *world_ok = 1;
+    if (!ip->on) {
+        return 1.0; /* (the tick itself: drawn from the integers) */
+    }
+    if (pm != NULL && ip->prev.valid) {
+        part_pose(pm, &prv);
+        render_pose_to_world(&ip->prev, &prv, &wp);
+        for (i = 0; i < 3; i++) {
+            double d = wc.t[i] - wp.t[i];
+
+            d2 += d * d;
+        }
+        if (d2 <= R_SNAP_PART_DIST * R_SNAP_PART_DIST) {
+            s = ip->t;
+            render_pose_lerp(&wp, &wc, s, world);
+        }
+    }
+    /* a new identity, or one that jumped: the latest pose, seen from the picture's camera */
+    render_pose_to_camera(&ip->view, world, cam);
+    return s;
+}
+
+int render_model_pose(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RPose *cam, RPose *world,
+    int *world_ok) {
+    const RModelPart *m;
+
+    if (chunk->emitter != R_EMIT_MODEL || chunk->size < sizeof *m) {
+        return 0;
+    }
+    m = render_chunk_payload(chunk);
+    if (m->size > chunk->size) {
+        return 0;
+    }
+    (void)part_interp(ctx, chunk, part_prev(chunk, prev), cam, world, world_ok);
+    return 1;
+}
+
+static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, double s, RDrawList *out) {
     const RModelPart *m = o->m;
     int n = m->n_vertices, k, j, semi = part_semi(m), div = m->drawer == R_MODEL_DIV;
     r_u32 abr = part_abr(m);
     double pull = 0.0;
+    /* M2h: vertex-animated parts (the posed vertices change) lerp their vertices when the counts match */
+    const RWorldVec *pv = pm != NULL && s < 1.0 && pm->n_vertices == m->n_vertices
+                              ? (const RWorldVec *)(const void *)((const unsigned char *)pm + pm->vertices)
+                              : NULL;
     MFace f;
 
     if (n > m_cap) {
@@ -374,9 +483,16 @@ static void modern_part(const Part *o, RDrawList *out) {
     for (k = 0; k < n; k++) {
         const RWorldVec *v = part_vertex(o, (unsigned)k * 8u);
         MVertex *c = &m_verts[k];
-        double x = m->tr[0] + (m->rt[0][0] * (double)v->x + m->rt[0][1] * (double)v->y + m->rt[0][2] * (double)v->z) / 4096.0;
-        double y = m->tr[1] + (m->rt[1][0] * (double)v->x + m->rt[1][1] * (double)v->y + m->rt[1][2] * (double)v->z) / 4096.0;
-        double z = m->tr[2] + (m->rt[2][0] * (double)v->x + m->rt[2][1] * (double)v->y + m->rt[2][2] * (double)v->z) / 4096.0;
+        double vx = v->x, vy = v->y, vz = v->z, x, y, z;
+
+        if (pv != NULL) {
+            vx = pv[k].x + (vx - pv[k].x) * s;
+            vy = pv[k].y + (vy - pv[k].y) * s;
+            vz = pv[k].z + (vz - pv[k].z) * s;
+        }
+        x = pose->t[0] + (pose->m[0][0] * vx + pose->m[0][1] * vy + pose->m[0][2] * vz);
+        y = pose->t[1] + (pose->m[1][0] * vx + pose->m[1][1] * vy + pose->m[1][2] * vz);
+        z = pose->t[2] + (pose->m[2][0] * vx + pose->m[2][1] * vy + pose->m[2][2] * vz);
 
         if (pull != 0.0 && z > 64.0) {
             double s = (z - (4.0 + z / 512.0)) / z;
@@ -487,7 +603,8 @@ static void modern_part(const Part *o, RDrawList *out) {
 void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out) {
     Part o;
 
-    (void)prev; /* M2h: a part pairs by (kind, slot, model, part) and interpolates its transform */
+    /* M2h: a part pairs by (kind, slot, model, part) and its rank (render_find_pair_nth) and interpolates its
+     * pose (part_interp) */
     if (!part_open(chunk, &o)) {
         return;
     }
@@ -509,6 +626,11 @@ void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
             out->prims[k].flags |= R_PRIM_NO_DEPTH;
         }
     } else {
-        modern_part(&o, out);
+        const RModelPart *pm = part_prev(chunk, prev);
+        RPose cam, world;
+        int world_ok;
+        double s = part_interp(ctx, chunk, pm, &cam, &world, &world_ok);
+
+        modern_part(&o, &cam, s < 1.0 ? pm : NULL, s, out);
     }
 }

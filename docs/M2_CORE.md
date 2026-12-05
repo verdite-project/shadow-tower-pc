@@ -7,7 +7,8 @@ exists, where, and how to plug into it.
 
 **Status:** the core is in, with M2c's world ([M2_WORLD.md](M2_WORLD.md)), M2d's models
 ([M2_MODELS.md](M2_MODELS.md)), M2e's 2D, frame operations and draw distance
-([M2_2D.md](M2_2D.md)) and M2f's front end and movies ([M2_FRONTEND.md](M2_FRONTEND.md)) on top of
+([M2_2D.md](M2_2D.md)) and M2f's front end and movies ([M2_FRONTEND.md](M2_FRONTEND.md)), M2g's picture features
+([M2_FEATURES.md](M2_FEATURES.md)) and M2h's high frame rate ([M2_HIGHFPS.md](M2_HIGHFPS.md)) on top of
 it: `--renderer native` shows every picture the game makes (the world, the models and effects, the
 HUD, text, menus, shops, tints, the loading picture, the logos, the movies, the title and the
 ending) and the OSD, `--render-debug vram` shows the VRAM store live, and the oracle stays the default. The
@@ -32,6 +33,7 @@ draws (coverage exact on axis-aligned edges, colours within one 5-bit step).
 | `port/render/render_world.c`, `port/include/port/render_world.h`, `game/render/st_render_world.c` | M2c: the world emitter, its payload, its hooks ([M2_WORLD.md](M2_WORLD.md)) |
 | `port/render/render_model.c`, `port/include/port/render_model.h`, `game/render/st_render_model.c` | M2d: the model emitter, its payload, its hooks ([M2_MODELS.md](M2_MODELS.md)) |
 | `port/render/render_mesh.{h,c}`, `game/render/st_render_mesh.h` | M2d: the 3D helpers the world and model emitters share (GTE colour arithmetic, RTPS, NCLIP, RCpoly, the emits), and the game-side copy helpers |
+| `port/render/render_interp.c` | M2h: the picture's camera between two ticks, the snap rules, pose lerp and slerp ([M2_HIGHFPS.md](M2_HIGHFPS.md)) |
 | `port/render/tests/test_render.c` | `st_render_test`: core unit tests, then native vs oracle on synthetic records |
 
 ## 2. How a picture is made
@@ -168,7 +170,9 @@ natively: the game only clears them.
 4. The hook fills it with `render_rec_alloc(R_EMIT_<NAME>, R_ID(...), sizeof payload)`.
 5. `draw(ctx, chunk, prev, out)`: read `render_chunk_payload(chunk)`, and for each face
    `RPrim *p = render_list_add(out, path)` (NULL: filtered out by `--draw-only`, skip), fill it.
-   `ctx->t` and `prev` are there for interpolation (M2h); until M2h use the current chunk alone.
+   `ctx->t` and `prev` are there for interpolation; since M2h `ctx->ip` (`RInterp`, NULL when the picture
+   is a tick as it is) carries the picture's camera and the snap state: draw through `ctx->ip->view`
+   and pair parts with `prev` as `render_model.c` does ([M2_HIGHFPS.md](M2_HIGHFPS.md) section 2).
    `ctx->settings->ps1_look` selects PS1 behaviour (per-face fog, OT order) where an emitter must
    differ.
 
@@ -189,6 +193,7 @@ per-picture work (most 2D).
 | `--render-debug vram` | off | the VRAM store over the picture |
 | `--render-settings FILE\|none` | the data folder's `settings.ini` (with a window) | the settings file: `key = value` lines of every key of `set_option`; written with the defaults when missing; the command line wins ([M2_FEATURES.md](M2_FEATURES.md) section 6) |
 | `--draw-distance N` (settings `draw_distance`) | 1 | 1..16: scales the modern depth-cue far distance and, in modern only, draws world blocks past retail's range (M2e, [M2_2D.md](M2_2D.md) section 4); models stay at retail's set |
+| `--interpolate`, `--vsync`, `--frame-cap N`, `--extrapolate-camera`, `--display-hz N`, `--realtime`, `--picture-log FILE`, `--dump-pictures DIR` | 1, 1, 0, 0, 0, off | M2h's high frame rate: [M2_HIGHFPS.md](M2_HIGHFPS.md) section 4 |
 | `--draw-only PATHS` | all | `world,model,effect,2d,frontend,other,all,none` |
 | `--render-compare DIR` | off | see below |
 
@@ -259,7 +264,8 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
   the transfers: [M2_FRONTEND.md](M2_FRONTEND.md) section 2).
 - (Fixed in M2e: a record that a texture transfer follows keeps a copy of VRAM as it was, so the
   arrival picture of a warp is drawn with its own textures.)
-- Interpolation is plumbed (`ctx->t`, `prev`, real tick timestamps) but no emitter uses it (M2h).
+- (Done in M2h: the camera, the world and the models interpolate between ticks; 2D and camera-space
+  effect sprites are per tick. [M2_HIGHFPS.md](M2_HIGHFPS.md).)
 - Depth is a 24-bit buffer with a standard projection (near 16, far 2^20 GTE units); reversed-Z
   float depth (`ARB_clip_control`) was left out of M2g (no z-fighting seen at 4K; see M2_FEATURES.md).
   M2g added MSAA (resolved before the 2D), supersampling and widescreen (Hor+): [M2_FEATURES.md](M2_FEATURES.md).
@@ -279,7 +285,7 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
 
 `ST_RENDER_STATS=1` (environment) times `render_build` (every emitter, the ordering, the vertices)
 per picture and prints at exit `[render] build: N pictures, X ms mean, Y ms max, P primitives mean;
-record R KiB mean, M KiB max`. M2c's, M2d's, M2e's and M2f's numbers are in their files'
+record R KiB mean, M KiB max`. M2c's, M2d's, M2e's, M2f's, M2g's and M2h's numbers are in their files'
 "Performance" sections.
 
 ### M2b
