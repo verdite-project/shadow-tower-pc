@@ -121,6 +121,15 @@ endfunction()
 # - st.xa declares LIBC's memcpy itself with an int size (src/game/sound/xa.c): it gets the port's
 #   port_memcpy_int (port/sdk/libc.c), and MEMORY.H leaves its own memcpy out of that unit.
 set(ST_UNIT_PORT_DEFINES_st.xa PORT_UNIT_DECLARES_MEMCPY "memcpy=port_memcpy_int")
+# Replacements in a unit's source (ST_UNIT_PORT_PATCH_<unit>: old new ..., no ';' in them), for a
+# retail quirk the pinned decomp spells in a way no define can redirect:
+# - end.main: play_staff_roll reads staff_page_frames[7] once the last page has faded out, a row past
+#   the table: on the PS1 the next 8 bytes of END.EXE's .data, LIBCD's register pointers 0x1f801800
+#   and 0x1f801801, so the roll never fades back in. The port gives the table that eighth row
+#   (docs/FRONTEND_AND_MOVIES.md); the decomp change that spells it (KF_PAST_END_ROW) retires this.
+set(ST_UNIT_PORT_PATCH_end.main
+    "int staff_page_frames[7][2] = {" "int staff_page_frames[8][2] = {"
+    "    { 958, 1050 },\n}" "    { 958, 1050 },\n    { 0x1f801800, 0x1f801801 }, /* retail: past the end */\n}")
 
 # Each unit is compiled as one translation unit, like kf's build/gen/tu/: a wrapper that includes its
 # sources in link order. A unit's `defines` are its wrapper's.
@@ -137,7 +146,39 @@ function(st_unit_wrapper unit out)
         endif()
     endforeach()
     foreach(src IN LISTS ST_UNIT_${unit}_SOURCES)
-        string(APPEND text "#include \"${ST_SRC}/${src}\"\n")
+        if(DEFINED ST_UNIT_PORT_PATCH_${unit})
+            # a retail quirk the pinned decomp spells in a way the port cannot redirect: the source is
+            # copied into the build tree with the listed replacements (old;new;old;new...), each of
+            # which must match, or the build stops (the decomp has changed: drop the patch)
+            file(READ ${ST_SRC}/${src} body)
+            set(pairs ${ST_UNIT_PORT_PATCH_${unit}})
+            list(LENGTH pairs n)
+            math(EXPR n "${n} / 2 - 1")
+            foreach(k RANGE ${n})
+                math(EXPR ko "${k} * 2")
+                math(EXPR kn "${k} * 2 + 1")
+                list(GET pairs ${ko} old)
+                list(GET pairs ${kn} new)
+                string(FIND "${body}" "${old}" at)
+                if(at EQUAL -1)
+                    message(FATAL_ERROR "the port's patch of ${src} (unit ${unit}) no longer matches: ${old}")
+                endif()
+                string(REPLACE "${old}" "${new}" body "${body}")
+            endforeach()
+            set(copy ${ST_TU_DIR}/${stem}.patched.c)
+            set(body "#line 1 \"${ST_SRC}/${src}\"\n${body}")
+            set(was "")
+            if(EXISTS ${copy})
+                file(READ ${copy} was)
+            endif()
+            if(NOT was STREQUAL body)
+                file(WRITE ${copy} "${body}")
+            endif()
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ST_SRC}/${src})
+            string(APPEND text "#include \"${copy}\"\n")
+        else()
+            string(APPEND text "#include \"${ST_SRC}/${src}\"\n")
+        endif()
     endforeach()
     file(CONFIGURE OUTPUT ${path} CONTENT "${text}" @ONLY)
     set(${out} ${path} PARENT_SCOPE)

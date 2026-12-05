@@ -100,8 +100,12 @@ if [ -n "${ST_CARD:-}" ]; then
         echo "card: the images differ in $(cmp -l "$r/home/.config/pcsx-redux/memcard1.mcd" "$p/card.mcd" | wc -l) bytes (cmp -l $r/home/.config/pcsx-redux/memcard1.mcd $p/card.mcd; OpenBIOS's _card_clear leaves 2 in frame 63, README.md)"
 fi
 echo "port: $(grep '\[port\] exit' "$p/stdout.log")"
-"$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"
-code=$?
+if [ "${ST_FRONTEND_ONLY:-0}" = 1 ]; then
+    code=0
+else
+    "$py" "$here/compare.py" "$r/state.txt" "$p/state.txt" --frames "$frames"
+    code=$?
+fi
 # the front-end programs' frames and the movies' MDEC output (reported, not part of the exit code)
 "$py" "$here/frontend_compare.py" "$r" "$p"
 exit $code

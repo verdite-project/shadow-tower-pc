@@ -53,4 +53,8 @@ void port_busy_wait(void);
  * pinned decomp spells it through this macro, game/st_retail_page.c maps the address instead. */
 #define KF_FIXED_ADDRESS(type, address, name) (&(name))
 
+/* a row retail reads past a table's end (END.EXE's staff_page_frames[7]: LIBCD's register pointers on
+ * the PS1): the port defines it. Until the pinned decomp spells it, CMakeLists.txt patches it in. */
+#define KF_PAST_END_ROW(a, b) , { a, b }
+
 #endif

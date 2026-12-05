@@ -532,6 +532,10 @@ Listener = PCSX.Events.createEventListener('GPU::Vsync', function()
       local to, from = band(tonumber(p1), 0x1fffff), band(tonumber(p2), 0x1fffff)
       m32[rshift(to, 2)] = m32[rshift(from, 2)]
       L(string.format('f=%d copy32 %s %s', frame, p1, p2))
+    elseif cmd == 'poke8' then
+      -- poke8 <address> <value>: a byte of RAM written (s_end: the mailbox as ST.EXE leaves it)
+      m8[band(tonumber(p1), 0x1fffff)] = tonumber(p2)
+      L(string.format('f=%d poke8 %s %s', frame, p1, p2))
     elseif cmd == 'save' then
       local s = PCSX.createSaveState()
       local f = Support.File.open(out .. '/' .. p1 .. '.sstate', 'TRUNCATE'); f:writeMoveSlice(s); f:close()

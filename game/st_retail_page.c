@@ -7,6 +7,7 @@
  * listed in docs/FRONTEND_AND_MOVIES.md), the host maps the 64 KiB around it
  * before END.EXE runs, so the store lands somewhere harmless. Host code.
  */
+#include <stddef.h>
 #include <stdint.h>
 
 #include <port/host.h>

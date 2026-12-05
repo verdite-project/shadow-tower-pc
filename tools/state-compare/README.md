@@ -57,7 +57,8 @@ group entity), `state.txt.full`, and for PCSX-Redux `drive.log` (presses, the sy
 `timing.txt` (below).
 
 Schedules: one command per line, at a PCSX-Redux frame (vblank) counted from power-on:
-`press <BUTTON> <frames>`, `load <state>`, `save <name>`, `quit`. `${VAR}` expands an environment
+`press <BUTTON> <frames>`, `load <state>`, `save <name>`, `copy32 <to> <from>` (a RAM word),
+`poke8 <address> <value>` (a RAM byte), `quit`. `${VAR}` expands an environment
 variable.
 
 | Schedule | Starts from | What it plays |
@@ -145,6 +146,10 @@ game over (s_death, s_soak) through TITLE and OPTXT, on both sides. A schedule t
 - `frontend_compare.py <retail run> <port run>` (run_case.sh calls it after compare.py; it does not
   change the exit code) prints per run the frames that match and the first difference by group and
   word, and for the movies how many transfers match and how the kept pixels differ.
+- **s_end** plays END.EXE: it loads `r_optxt_end`, has PSX.EXE load END.EXE in ST.EXE's slot
+  (`copy32` of its path) and leaves the mailbox as ST.EXE does on its way out (`poke8`). It never
+  reaches ST.EXE, so run it with `ST_FRONTEND_ONLY=1 ST_PORT_ARGS="--start end --until-program
+  title --max-vblanks 12000" ./run_case.sh s_end 1`: only the front-end and movie comparisons run.
 
 ## The watch list
 
