@@ -176,7 +176,9 @@ int present_gl_init(int es) {
     return 0;
 }
 
-int present_gl_offscreen(void) {
+int present_gl_offscreen(int w, int h) {
+    fbo_w = w > 0 ? w : 640;
+    fbo_h = h > 0 ? h : 480;
     glGenTextures(1, &fbo_texture);
     glBindTexture(GL_TEXTURE_2D, fbo_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fbo_w, fbo_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -193,6 +195,14 @@ int present_gl_offscreen(void) {
     return 0;
 }
 
+unsigned int present_gl_target(int *w, int *h) {
+    if (fbo != 0) {
+        *w = fbo_w;
+        *h = fbo_h;
+    }
+    return fbo;
+}
+
 void present_gl_draw(int target_w, int target_h) {
     int w, h, vw, vh;
 
@@ -200,6 +210,7 @@ void present_gl_draw(int target_w, int target_h) {
         target_w = fbo_w;
         target_h = fbo_h;
     }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo); /* (the native renderer binds its own targets) */
     glViewport(0, 0, target_w, target_h);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);

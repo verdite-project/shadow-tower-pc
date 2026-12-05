@@ -1,0 +1,786 @@
+/*
+ * The native renderer's core tests (port/render; docs/M2_CORE.md "Comparison").
+ *
+ * Without GL: the VRAM store's dirty tiles, tick factors at uneven tick intervals (nothing assumes
+ * 20 Hz), frame records and pairing by identity, and the depth/order rules; M2h's interpolation
+ * (test_interp.inc: records at 20, 30, 60 Hz and uneven intervals, the snap rules, repeated identities).
+ *
+ * With a hidden GL context (else exit 77, ctest's "skipped"): synthetic records drawn through the
+ * whole native path (records -> emitter -> ordering -> GL) at 1x in the PS1 look, against the same
+ * primitives drawn by the M1 oracle into VRAM, per case ("path"), with the comparison's tolerance:
+ * at most 1% of pixels more than one 5-bit step off, coverage differences along edges aside.
+ * Pictures of a failing case go to argv[1] (oracle, native, heat map).
+ */
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <port/host.h>
+#include <port/render_hooks.h>
+
+#include "../../gpu/gpu.h"
+#include "../render.h"
+#include "../render_png.h"
+#ifdef ST_HAVE_GL
+#include <SDL3/SDL.h>
+#endif
+
+/* what the renderer takes from the rest of the port */
+PortOptions port_options;
+unsigned char *port_main_ram;
+unsigned int port_vblank_count;
+int port_program_current = 3; /* (game/st_overlay.c: ST.EXE; render_frame.c brackets the front end's records otherwise) */
+void port_log(const char *format, ...) {
+    va_list args;
+
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+}
+_Noreturn void port_exit(int code, const char *why) {
+    fprintf(stderr, "exit %d: %s\n", code, why);
+    exit(code);
+}
+int render_oracle_draws(void) {
+    return 1;
+}
+
+static int failures;
+static const char *out_dir = ".";
+
+#define CHECK(cond, ...)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                                   \
+            fprintf(stderr, __VA_ARGS__);                                                          \
+            fprintf(stderr, "\n");                                                                 \
+            failures++;                                                                            \
+        }                                                                                          \
+    } while (0)
+
+/* ---- without GL ---------------------------------------------------------------------------------- */
+
+static void test_dirty_tiles(void) {
+    VramRect r[64];
+    int n;
+
+    (void)vram_store_take_dirty(r, 64);
+    vram_store_touch(70, 40, 10, 10); /* inside tile (1, 1) */
+    n = vram_store_take_dirty(r, 64);
+    CHECK(n == 1 && r[0].x == 64 && r[0].y == 32 && r[0].w == 64 && r[0].h == 32, "one tile: %d (%d,%d %dx%d)", n,
+        r[0].x, r[0].y, r[0].w, r[0].h);
+    CHECK(vram_store_take_dirty(r, 64) == 0, "the map is cleared");
+    vram_store_touch(1020, 500, 8, 20); /* wraps both ways: four corners */
+    n = vram_store_take_dirty(r, 64);
+    CHECK(n == 4, "a wrapping rectangle marks the four corners: %d", n);
+    vram_store_touch(0, 0, 128, 64); /* two tiles wide, two rows: merged into one rectangle */
+    n = vram_store_take_dirty(r, 64);
+    CHECK(n == 1 && r[0].w == 128 && r[0].h == 64, "runs merge vertically: %d %dx%d", n, r[0].w, r[0].h);
+    vram_store_touch_all();
+    n = vram_store_take_dirty(r, 64);
+    CHECK(n == 1 && r[0].w == 1024 && r[0].h == 512, "all: %d %dx%d", n, r[0].w, r[0].h);
+    vram_store_touch_all();
+    n = vram_store_take_dirty(r, 1);
+    CHECK(n == 1 && r[0].w == 1024 && r[0].h == 512, "one rectangle at most: %d %dx%d", n, r[0].w, r[0].h);
+    {
+        unsigned short px[4] = { 1, 2, 3, 0x8004 }, back[4];
+
+        vram_store_load(1022, 511, 2, 2, px, 0, 0, NULL, 0); /* the second row wraps to y 0 */
+        vram_store_read(1022, 511, 2, 2, back);
+        CHECK(memcmp(px, back, sizeof px) == 0 && vram_store[1022] == 3 && vram_store[1023] == 0x8004,
+            "load/read wrap");
+        vram_store_load(1022, 511, 2, 2, px, 0x8000, 1, NULL, 0); /* the mask check keeps 0x8004 */
+        CHECK(vram_store[1023] == 0x8004 && vram_store[1022] == 0x8003, "mask: %04x %04x", vram_store[1023],
+            vram_store[1022]);
+    }
+}
+
+static void test_tick_factor(void) {
+    const uint64_t ms = 1000000ull, gap = 250 * ms;
+
+    /* 20 Hz ticks: halfway through the next interval */
+    CHECK(fabsf(render_tick_factor(100 * ms, 150 * ms, 175 * ms, gap) - 0.5f) < 1e-4f, "20 Hz half");
+    /* 30 Hz and 60 Hz ticks: the factor follows the records' own interval */
+    CHECK(fabsf(render_tick_factor(100 * ms, 133 * ms, 149500000ull, gap) - 0.5f) < 1e-3f, "30 Hz half");
+    CHECK(fabsf(render_tick_factor(1000 * ms, 1016 * ms, 1020 * ms, gap) - 0.25f) < 1e-3f, "60 Hz quarter");
+    /* an uneven pair (a 12 Hz tick after a slow frame) */
+    CHECK(fabsf(render_tick_factor(0 + 1, 83 * ms + 1, 124500000ull + 1, gap) - 0.5f) < 1e-3f, "12 Hz half");
+    CHECK(render_tick_factor(100 * ms, 150 * ms, 150 * ms, gap) == 0.0f, "at the tick: the previous record");
+    CHECK(render_tick_factor(100 * ms, 150 * ms, 900 * ms, gap) == 1.0f, "late: clamped to the latest");
+    CHECK(render_tick_factor(100 * ms, 600 * ms, 610 * ms, gap) == 1.0f, "a hitch over the gap: snap");
+    CHECK(render_tick_factor(0, 150 * ms, 160 * ms, gap) == 1.0f, "no previous: the latest");
+}
+
+static RPrim quad_prim(int x0, int y0, int x1, int y1, int r, int g, int b) {
+    RPrim p;
+    int i;
+
+    memset(&p, 0, sizeof p);
+    p.flags = R_PRIM_QUAD;
+    p.space = R_SPACE_SCREEN;
+    p.layer = R_LAYER_2D;
+    p.path = 0xff;
+    for (i = 0; i < 4; i++) {
+        p.v[i].x = (float)(i & 1 ? x1 : x0);
+        p.v[i].y = (float)(i & 2 ? y1 : y0);
+        p.v[i].r = (r_u8)r;
+        p.v[i].g = (r_u8)g;
+        p.v[i].b = (r_u8)b;
+    }
+    return p;
+}
+
+static void test_records(void) {
+    RPrim p = quad_prim(0, 0, 10, 10, 1, 2, 3);
+    const RFrame *f, *g;
+    const RChunk *c;
+
+    render_records_init();
+    CHECK(render_latest() == NULL, "no record yet");
+    render_rec_prim(R_ID(R_KIND_TEST, 1, 0, 0), &p); /* no record open: dropped */
+    port_vblank_count = 10;
+    port_hook_frame_begin();
+    render_rec_prim(R_ID(R_KIND_TEST, 1, 0, 0), &p);
+    p.v[0].r = 9;
+    render_rec_prim(R_ID(R_KIND_TEST, 2, 0, 0), &p);
+    port_vblank_count = 12;
+    port_hook_frame_draw();
+    f = render_latest();
+    CHECK(f != NULL && f->chunk_count == 2 && f->vblank_open == 10 && f->vblank_close == 12, "first record");
+    CHECK(render_previous() == NULL, "no previous record yet");
+    render_records_stamp(5000);
+    CHECK(f->tick_ns == 5000, "stamped: %llu", (unsigned long long)f->tick_ns);
+    render_records_stamp(6000);
+    CHECK(f->tick_ns == 5000, "stamped once");
+    port_hook_frame_begin();
+    render_rec_prim(R_ID(R_KIND_TEST, 2, 0, 0), &p);
+    port_hook_frame_draw();
+    g = render_latest();
+    CHECK(g != f && render_previous() == f && g->chunk_count == 1 && g->index == 1, "second record");
+    c = render_find_pair(f, R_EMIT_PRIM, R_ID(R_KIND_TEST, 2, 0, 0));
+    CHECK(c != NULL && ((const RPrim *)render_chunk_payload(c))->v[0].r == 9, "paired by identity");
+    CHECK(render_find_pair(f, R_EMIT_PRIM, R_ID(R_KIND_TEST, 3, 0, 0)) == NULL, "no such identity");
+    CHECK(render_find_pair(f, R_EMIT_PRIM, 0) == NULL, "identity 0 never pairs");
+    /* the ring keeps the two newest closed records while the third is built */
+    port_hook_frame_begin();
+    CHECK(render_latest() == g && render_previous() == f, "building leaves the closed records alone");
+    port_hook_frame_draw();
+    CHECK(render_previous() == g, "rotated");
+    render_records_reset();
+    CHECK(render_latest() == NULL && render_previous() == NULL, "reset");
+}
+
+#include "test_interp.inc"
+
+static void test_order(void) {
+    RDrawList l;
+    int order[16], first[R_LAYER_COUNT + 1], opaque_end[R_LAYER_COUNT], n, i;
+    /* scene: two opaque, three semi (keys 5, 9, 5); 2D: two at key 0 */
+    static const struct {
+        int layer, semi, key;
+    } in[] = {
+        { R_LAYER_SCENE, 0, 7 }, { R_LAYER_2D, 0, 0 }, { R_LAYER_SCENE, 1, 5 }, { R_LAYER_SCENE, 1, 9 },
+        { R_LAYER_SCENE, 0, 2 }, { R_LAYER_SCENE, 1, 5 }, { R_LAYER_2D, 0, 0 },
+    };
+    static const int modern[] = { 0, 4, 3, 5, 2, 6, 1 }; /* opaque in insertion order; semi 9, then 5s last-first */
+    static const int ps1[] = { 3, 0, 5, 2, 4, 6, 1 };    /* all by OT: 9, 7, 5 (last first), 5, 2; 2D last first */
+
+    memset(&l, 0, sizeof l);
+    l.path_mask = R_PATH_ALL;
+    for (i = 0; i < (int)(sizeof in / sizeof in[0]); i++) {
+        RPrim *p = render_list_add(&l, R_PATH_TEST);
+
+        p->layer = (r_u8)in[i].layer;
+        p->flags = in[i].semi ? R_PRIM_SEMI : 0;
+        p->ot_key = in[i].key;
+    }
+    n = render_order(&l, 0, order, first, opaque_end);
+    CHECK(n == 7 && memcmp(order, modern, sizeof modern) == 0, "modern order: %d %d %d %d %d %d %d", order[0], order[1],
+        order[2], order[3], order[4], order[5], order[6]);
+    CHECK(opaque_end[R_LAYER_SCENE] == 2 && first[R_LAYER_2D] == 5, "depth-written part, layer starts");
+    n = render_order(&l, 1, order, first, opaque_end);
+    CHECK(n == 7 && memcmp(order, ps1, sizeof ps1) == 0, "PS1 order: %d %d %d %d %d %d %d", order[0], order[1],
+        order[2], order[3], order[4], order[5], order[6]);
+    CHECK(opaque_end[R_LAYER_SCENE] == 0, "the PS1 look writes no depth");
+    l.path_mask = R_PATH_BIT(R_PATH_WORLD);
+    CHECK(render_list_add(&l, R_PATH_TEST) == NULL, "--draw-only drops other paths");
+    free(l.prims);
+    free(l.seq);
+}
+
+/* ---- with GL: native vs the oracle ----------------------------------------------------------------- */
+#ifdef ST_HAVE_GL
+
+/* textures: a 4-bit page at x 512, an 8-bit page at x 576, a 15-bit page at x 640; CLUTs at y 500 */
+#define TP4 (8 | (0 << 7))
+#define TP8 (9 | (1 << 7))
+#define TP15 (10 | (2 << 7))
+#define CLUT4 ((0 >> 4) | (500 << 6))
+#define CLUT8 ((256 >> 4) | (501 << 6))
+
+static void setup_textures(void) {
+    int x, y;
+
+    memset(vram_store, 0, sizeof vram_store);
+    /* CLUTs: entry 0 transparent, odd entries with the STP bit */
+    for (x = 0; x < 16; x++) {
+        vram_store[500 * 1024 + x] = x == 0 ? 0 : (unsigned short)((x * 2) | ((31 - x * 2) << 5) | ((x * 37 & 31) << 10) | (x & 1 ? 0x8000 : 0));
+    }
+    for (x = 0; x < 256; x++) {
+        vram_store[501 * 1024 + 256 + x] =
+            x == 0 ? 0 : (unsigned short)((x & 31) | (((x >> 3) & 31) << 5) | (((255 - x) >> 3) << 10) | (x % 3 == 0 ? 0x8000 : 0));
+    }
+    for (y = 0; y < 256; y++) {
+        for (x = 0; x < 64; x++) {
+            int u = x * 4;
+            unsigned short w = 0;
+            int k;
+
+            for (k = 0; k < 4; k++) {
+                int idx = (((u + k) >> 3) + (y >> 3)) & 15; /* 8x8 checks of all 16 entries */
+
+                w |= (unsigned short)(idx << (k * 4));
+            }
+            vram_store[y * 1024 + 512 + x] = w;
+            vram_store[y * 1024 + 576 + x] =
+                (unsigned short)(((x * 2 + y) & 255) | ((((x * 2 + 1) ^ y) & 255) << 8));
+            vram_store[y * 1024 + 640 + x] =
+                (unsigned short)((x & 31) | ((y & 31) << 5) | (((x + y) >> 2 & 31) << 10) | ((x ^ y) & 16 ? 0x8000 : 0));
+        }
+    }
+    vram_store_touch_all();
+}
+
+static unsigned int vxy(float x, float y) {
+    return ((unsigned int)(unsigned short)(short)floorf(y) << 16) | (unsigned short)(short)floorf(x);
+}
+
+static unsigned int rgb(const RVertex *v) {
+    return (unsigned int)v->r | (unsigned int)v->g << 8 | (unsigned int)v->b << 16;
+}
+
+/* the screen position the oracle gets: the GTE's projection, truncated as RTPS stores it */
+static void project(const RPrim *p, int i, float *x, float *y) {
+    if (p->space == R_SPACE_VIEW) {
+        *x = floorf(160.0f + 300.0f * p->v[i].x / p->v[i].z);
+        *y = floorf(120.0f + 300.0f * p->v[i].y / p->v[i].z);
+    } else {
+        *x = p->v[i].x;
+        *y = p->v[i].y;
+    }
+}
+
+/* one primitive as the GP0 words the game's packet would hold (E1h first: the page, ABR, dither) */
+static void oracle_draw(const RPrim *p) {
+    unsigned int w[16];
+    int n = 0, i, nv = (p->flags & R_PRIM_QUAD) ? 4 : 3;
+    int textured = (p->flags & R_PRIM_TEXTURED) != 0, gouraud = (p->flags & R_PRIM_GOURAUD) != 0;
+    unsigned int op = 0x20 | (gouraud ? 0x10 : 0) | (nv == 4 ? 0x08 : 0) | (textured ? 0x04 : 0) |
+                      ((p->flags & R_PRIM_SEMI) ? 0x02 : 0) | ((p->flags & R_PRIM_RAW) ? 0x01 : 0);
+    unsigned int e1 = 0xe1000000u | 0x200u | (p->tpage & 0x19f) | ((unsigned int)(p->abr & 3) << 5);
+
+    gpu_gp0(&e1, 1);
+    for (i = 0; i < nv; i++) {
+        float x, y;
+
+        project(p, i, &x, &y);
+        if (i == 0 || gouraud) {
+            w[n++] = (i == 0 ? op << 24 : 0) | rgb(&p->v[i]);
+        }
+        w[n++] = vxy(x, y);
+        if (textured) {
+            unsigned int uv = (unsigned int)p->v[i].u | (unsigned int)p->v[i].v << 8;
+
+            if (i == 0) {
+                uv |= (unsigned int)p->clut << 16;
+            } else if (i == 1) {
+                uv |= (unsigned int)((p->tpage & 0x19f) | ((p->abr & 3) << 5)) << 16;
+            }
+            w[n++] = uv;
+        }
+    }
+    gpu_gp0(w, n);
+}
+
+typedef struct {
+    const char *name;
+    RPrim prims[8];
+    int count;
+    int oracle_order[8]; /* the PS1's drawing order (indices into prims) */
+} Case;
+
+static RPrim textured(RPrim p, int tpage, int clut, int u0, int v0, int u1, int v1) {
+    int i;
+
+    p.flags |= R_PRIM_TEXTURED;
+    p.tpage = (r_u16)tpage;
+    p.clut = (r_u16)clut;
+    for (i = 0; i < 4; i++) {
+        p.v[i].u = (float)(i & 1 ? u1 : u0);
+        p.v[i].v = (float)(i & 2 ? v1 : v0);
+    }
+    return p;
+}
+
+static RPrim gouraud(RPrim p) {
+    p.flags |= R_PRIM_GOURAUD;
+    p.v[1].r = 255;
+    p.v[1].g = 40;
+    p.v[2].g = 220;
+    p.v[2].b = 30;
+    p.v[3].b = 250;
+    p.v[3].r = 10;
+    return p;
+}
+
+static RPrim semi(RPrim p, int abr) {
+    p.flags |= R_PRIM_SEMI;
+    p.abr = (r_u8)abr;
+    return p;
+}
+
+static RPrim tri(RPrim p) {
+    p.flags &= (r_u16)~R_PRIM_QUAD;
+    p.v[2].x = p.v[0].x + 5;
+    return p;
+}
+
+/* a background for the blending cases, the same in both renderers */
+static RPrim backdrop(void) {
+    RPrim b = quad_prim(0, 0, 320, 240, 200, 60, 120);
+
+    b.v[1].r = 20;
+    b.v[2].g = 250;
+    b.v[3].b = 10;
+    b.flags |= R_PRIM_GOURAUD;
+    return b;
+}
+
+static RPrim view_quad(void) {
+    /* a camera-space quad leaning away: corners at z 400..1600 */
+    RPrim p = quad_prim(0, 0, 1, 1, 128, 128, 128);
+    static const float pos[4][3] = { { -300, -200, 400 }, { 300, -200, 400 }, { -700, 300, 1600 }, { 700, 300, 1600 } };
+    int i;
+
+    p.space = R_SPACE_VIEW;
+    p.layer = R_LAYER_SCENE;
+    for (i = 0; i < 4; i++) {
+        p.v[i].x = pos[i][0];
+        p.v[i].y = pos[i][1];
+        p.v[i].z = pos[i][2];
+    }
+    return p;
+}
+
+static int build_cases(Case *c) {
+    int n = 0, i, k;
+
+    memset(c, 0, sizeof(Case) * 24);
+#define ADD(nm) (c[n].name = (nm), &c[n++])
+    {
+        Case *k1 = ADD("flat");
+        k1->prims[k1->count++] = quad_prim(10, 12, 150, 100, 250, 30, 90);
+        k1->prims[k1->count++] = tri(quad_prim(100, 80, 300, 230, 20, 200, 60));
+    }
+    {
+        Case *k1 = ADD("gouraud");
+        k1->prims[k1->count++] = gouraud(quad_prim(5, 5, 315, 235, 100, 100, 100));
+        k1->prims[k1->count++] = tri(gouraud(quad_prim(40, 30, 200, 200, 0, 0, 0)));
+    }
+    {
+        Case *k1 = ADD("tex4");
+        k1->prims[k1->count++] = textured(quad_prim(8, 8, 136, 136, 128, 128, 128), TP4, CLUT4, 0, 0, 128, 128);
+        k1->prims[k1->count++] = textured(quad_prim(150, 20, 310, 200, 200, 90, 128), TP4, CLUT4, 16, 8, 96, 98);
+    }
+    {
+        Case *k1 = ADD("tex8_gouraud");
+        k1->prims[k1->count++] = gouraud(textured(quad_prim(20, 10, 300, 230, 128, 128, 128), TP8, CLUT8, 0, 0, 120, 200));
+    }
+    {
+        Case *k1 = ADD("tex15_raw");
+        RPrim p = textured(quad_prim(30, 20, 94, 84, 30, 30, 30), TP15, 0, 0, 0, 64, 64);
+
+        p.flags |= R_PRIM_RAW;
+        k1->prims[k1->count++] = p;
+        k1->prims[k1->count++] = textured(quad_prim(120, 40, 312, 232, 90, 160, 255), TP15, 0, 0, 0, 64, 64);
+    }
+    for (k = 0; k < 4; k++) {
+        static const char *names[4] = { "semi0_flat", "semi1_flat", "semi2_flat", "semi3_flat" };
+        Case *k1 = ADD(names[k]);
+
+        k1->prims[k1->count++] = backdrop();
+        k1->prims[k1->count++] = semi(quad_prim(40, 40, 280, 200, 120, 160, 200), k);
+    }
+    for (k = 0; k < 4; k++) {
+        static const char *names[4] = { "semi0_tex", "semi1_tex", "semi2_tex", "semi3_tex" };
+        Case *k1 = ADD(names[k]);
+
+        k1->prims[k1->count++] = backdrop();
+        k1->prims[k1->count++] = semi(textured(quad_prim(20, 20, 148, 148, 128, 128, 128), TP4, CLUT4, 0, 0, 128, 128), k);
+        k1->prims[k1->count++] = semi(textured(quad_prim(160, 30, 288, 222, 128, 128, 128), TP15, 0, 0, 0, 64, 96), k);
+    }
+    {
+        Case *k1 = ADD("view_projected");
+        k1->prims[k1->count++] = view_quad();
+        k1->prims[k1->count++] = textured(view_quad(), TP4, CLUT4, 0, 0, 255, 255);
+        k1->prims[1].v[0].x -= 200; /* (a second, textured one beside it) */
+        k1->prims[1].v[2].x -= 200;
+        k1->prims[0].ot_key = 1; /* (the grey one farther: drawn first) */
+        k1->count = 2;
+    }
+    {
+        /* the OT: scene-layer semi quads with keys 3, 8, 3 (non-immediate): the PS1 draws key 8 first,
+         * then the two at key 3, the one added last first */
+        Case *k1 = ADD("ot_order");
+        RPrim a = semi(quad_prim(20, 20, 200, 160, 250, 20, 20), 1), b = semi(quad_prim(80, 60, 260, 200, 20, 250, 20), 0),
+              d = semi(quad_prim(140, 100, 300, 230, 20, 20, 250), 3);
+
+        a.layer = b.layer = d.layer = R_LAYER_SCENE;
+        a.ot_key = 3;
+        b.ot_key = 8;
+        d.ot_key = 3;
+        k1->prims[k1->count++] = backdrop();
+        k1->prims[0].layer = R_LAYER_SCENE;
+        k1->prims[0].ot_key = 100;
+        k1->prims[k1->count++] = a;
+        k1->prims[k1->count++] = b;
+        k1->prims[k1->count++] = d;
+        k1->oracle_order[0] = 0;
+        k1->oracle_order[1] = 2;
+        k1->oracle_order[2] = 3;
+        k1->oracle_order[3] = 1;
+    }
+#undef ADD
+    for (i = 0; i < n; i++) {
+        if (strcmp(c[i].name, "ot_order") != 0) {
+            for (k = 0; k < c[i].count; k++) {
+                c[i].oracle_order[k] = k;
+                c[i].prims[k].flags |= (c[i].prims[k].layer == R_LAYER_2D) ? R_PRIM_IMMEDIATE : 0;
+            }
+        }
+    }
+    return n;
+}
+
+static unsigned char native_px[320 * 240 * 4], oracle_px[320 * 240 * 4], heat_px[320 * 240 * 4];
+
+static void run_case(const Case *c) {
+    static RDrawList list;
+    static RDrawOut out;
+    RenderSettings s;
+    RDrawCtx ctx;
+    RUniforms u;
+    RCompareStats st;
+    static const float black[3] = { 0, 0, 0 };
+    VramRect rects[64];
+    int i, w, h, x, y, nr;
+
+    /* the oracle: drawing area (0,0)-(319,239), no offset, cleared to black */
+    {
+        unsigned int env[4] = { 0xe3000000u, 0xe4000000u | 319u | (239u << 10), 0xe5000000u, 0xe6000000u };
+
+        gpu_gp0(env, 4);
+    }
+    gpu_fill(0, 0, 320, 240, 0);
+    for (i = 0; i < c->count; i++) {
+        oracle_draw(&c->prims[c->oracle_order[i]]);
+    }
+    for (y = 0; y < 240; y++) {
+        for (x = 0; x < 320; x++) {
+            unsigned short v = vram_store[y * 1024 + x];
+            unsigned char *o = &oracle_px[(y * 320 + x) * 4];
+
+            o[0] = (unsigned char)(((v & 31) << 3) | ((v & 31) >> 2));
+            o[1] = (unsigned char)((((v >> 5) & 31) << 3) | (((v >> 5) & 31) >> 2));
+            o[2] = (unsigned char)((((v >> 10) & 31) << 3) | (((v >> 10) & 31) >> 2));
+            o[3] = 255;
+        }
+    }
+    /* native: the primitives as one tick's record, then the whole pipeline */
+    port_hook_frame_begin();
+    for (i = 0; i < c->count; i++) {
+        render_rec_prim(R_ID(R_KIND_TEST, i + 1, 0, 0), &c->prims[i]);
+    }
+    port_hook_frame_draw();
+    nr = vram_store_take_dirty(rects, 64);
+    render_backend_gl.upload_vram(vram_store, rects, nr);
+    memset(&s, 0, sizeof s);
+    s.ps1_look = 1;
+    s.draw_only = R_PATH_ALL;
+    ctx.cur = render_latest();
+    ctx.prev = NULL;
+    ctx.t = 1.0f;
+    ctx.wide = 1.0f;
+    ctx.settings = &s;
+    list.path_mask = R_PATH_ALL;
+    render_build(&ctx, &list, &out);
+    CHECK(render_backend_gl.begin(1, 320, 240, black) == 0, "%s: target", c->name);
+    memset(&u, 0, sizeof u);
+    u.screen_w = 320;
+    u.screen_h = 240;
+    u.proj.h = 300;
+    u.proj.ofs_x = 160;
+    u.proj.ofs_y = 120;
+    u.ps1_look = 1;
+    u.filter = RF_NEAREST;
+    u.near_z = 16;
+    u.far_z = 1048576;
+    render_draw_out(&render_backend_gl, &out, &u);
+    CHECK(render_backend_gl.read_rgba(1, native_px, sizeof native_px, &w, &h) == 0 && w == 320 && h == 240,
+        "%s: read back", c->name);
+    render_compare_rgba(oracle_px, native_px, 320, 240, &st, heat_px);
+    printf("%-16s same %6ld near %6ld off %5ld (edge %5ld) off_share %.4f\n", c->name, st.same, st.one_step, st.off,
+        st.off_edge, st.off_share);
+    {
+        /* at most 0.1% off away from edges, 1% off in all, 97% within one 5-bit step (coverage is
+         * exact where no edge is diagonal: the edge rule and the half-pixel bias match the PS1's) */
+        int bad = st.off_share > 0.001 || (double)st.off / (double)st.total > 0.01 ||
+                  (double)(st.same + st.one_step) / (double)st.total < 0.97;
+        char path[512];
+
+        if (!bad && getenv("ST_RENDER_TEST_PNG") == NULL) {
+            return; /* (ST_RENDER_TEST_PNG=1: the pictures of every case) */
+        }
+        CHECK(!bad, "%s: native differs from the oracle (off_share %.4f)", c->name, st.off_share);
+        snprintf(path, sizeof path, "%s/%s_oracle.png", out_dir, c->name);
+        render_write_png(path, oracle_px, 320, 240);
+        snprintf(path, sizeof path, "%s/%s_native.png", out_dir, c->name);
+        render_write_png(path, native_px, 320, 240);
+        snprintf(path, sizeof path, "%s/%s_heat.png", out_dir, c->name);
+        render_write_png(path, heat_px, 320, 240);
+    }
+}
+
+/* ---- M2g: picture features (MSAA, widescreen anchors) ----------------------------------------------- */
+
+static unsigned char feat_px[1024 * 240 * 4];
+
+/* the primitives as one record, built in modern (not the PS1 look), drawn into target 1 at w x 240 with the
+ * 3D `wide` times as wide as 4:3 and `samples` MSAA, read back into feat_px */
+static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples) {
+    static RDrawList list;
+    static RDrawOut out;
+    static const float black[3] = { 0, 0, 0 };
+    RenderSettings s;
+    RDrawCtx ctx;
+    RUniforms u;
+    int i, rw, rh;
+
+    port_hook_frame_begin();
+    for (i = 0; i < n; i++) {
+        render_rec_prim(R_ID(R_KIND_TEST, i + 1, 0, 0), &prims[i]);
+    }
+    port_hook_frame_draw();
+    memset(&s, 0, sizeof s);
+    s.draw_only = R_PATH_ALL;
+    s.filter_3d = RF_NEAREST;
+    s.filter_2d = RF_NEAREST;
+    ctx.cur = render_latest();
+    ctx.prev = NULL;
+    ctx.t = 1.0f;
+    ctx.settings = &s;
+    ctx.wide = wide;
+    list.path_mask = R_PATH_ALL;
+    render_build(&ctx, &list, &out);
+    if (render_backend_gl.begin(1, w, 240, black) != 0) {
+        return -1;
+    }
+    memset(&u, 0, sizeof u);
+    u.screen_w = 320;
+    u.screen_h = 240;
+    u.proj.h = 300;
+    u.proj.ofs_x = 160;
+    u.proj.ofs_y = 120;
+    u.filter = RF_NEAREST;
+    u.near_z = 16;
+    u.far_z = 1048576;
+    u.wide = wide;
+    render_draw_out_ms(&render_backend_gl, &out, &u, samples, black);
+    if (render_backend_gl.read_rgba(1, feat_px, sizeof feat_px, &rw, &rh) != 0 || rw != w || rh != 240) {
+        return -1;
+    }
+    return 0;
+}
+
+static const unsigned char *feat_at(int w, int x, int y) {
+    return &feat_px[((size_t)y * (size_t)w + (size_t)x) * 4];
+}
+
+static void test_msaa(void) {
+    /* a white scene-layer triangle with long diagonal edges: with 4x MSAA its edge pixels are partly
+     * covered (grey), without none are; a 2D quad drawn after the resolve stays hard-edged */
+    RPrim p[2];
+    int pass, x, y, grey[2] = { 0, 0 }, grey2d[2] = { 0, 0 };
+
+    p[0] = tri(quad_prim(10, 10, 300, 230, 255, 255, 255));
+    p[0].v[2].x = 30;
+    p[0].v[1].y = 40;
+    p[0].layer = R_LAYER_SCENE;
+    p[1] = quad_prim(200, 150, 260, 200, 255, 255, 255);
+    p[1].v[1].x = 262.5f; /* (a slanted 2D edge) */
+    for (pass = 0; pass < 2; pass++) {
+        CHECK(draw_modern(p, 2, 320, 1.0f, pass ? 4 : 0) == 0, "msaa %d: drawn and read back", pass ? 4 : 0);
+        for (y = 0; y < 240; y++) {
+            for (x = 0; x < 320; x++) {
+                const unsigned char *c = feat_at(320, x, y);
+
+                if (c[0] > 8 && c[0] < 247) {
+                    if (x >= 200 && x < 264 && y >= 150 && y < 200) {
+                        grey2d[pass]++;
+                    } else {
+                        grey[pass]++;
+                    }
+                }
+            }
+        }
+    }
+    printf("msaa: edge pixels partly covered: off %d, 4x %d (2D after the resolve: %d, %d)\n", grey[0], grey[1], grey2d[0],
+        grey2d[1]);
+    CHECK(grey[0] == 0, "msaa off: no partly covered pixels (%d)", grey[0]);
+    CHECK(grey[1] > 200, "msaa 4x: the 3D's edges are smoothed (%d)", grey[1]);
+    CHECK(grey2d[1] == 0, "msaa 4x: the 2D is drawn after the resolve, not multisampled (%d)", grey2d[1]);
+}
+
+static void test_widescreen(void) {
+    /* 16:9 at 240 lines: 427 wide, the 3D 4/3 times as wide. A left-anchored, a right-anchored, a centred
+     * and a full-width (stretched) 2D item, and a camera-space quad on the view axis */
+    RPrim p[5];
+    const int w = 427;
+    const float wide = 427.0f / 320.0f;
+    const unsigned char *c;
+
+    p[0] = quad_prim(0, 10, 10, 20, 255, 0, 0);
+    p[0].anchor = R_ANCHOR_LEFT;
+    p[1] = quad_prim(310, 10, 320, 20, 0, 255, 0);
+    p[1].anchor = R_ANCHOR_RIGHT;
+    p[2] = quad_prim(150, 30, 170, 40, 0, 0, 255);
+    p[3] = quad_prim(0, 220, 320, 240, 255, 255, 0); /* automatic: covers the screen's width, stretched */
+    p[4] = quad_prim(0, 0, 1, 1, 255, 0, 255);
+    {
+        static const float pos[4][3] = { { -40, -40, 1000 }, { 40, -40, 1000 }, { -40, 40, 1000 }, { 40, 40, 1000 } };
+        int i;
+
+        p[4].space = R_SPACE_VIEW;
+        p[4].layer = R_LAYER_SCENE;
+        for (i = 0; i < 4; i++) {
+            p[4].v[i].x = pos[i][0];
+            p[4].v[i].y = pos[i][1];
+            p[4].v[i].z = pos[i][2];
+        }
+    }
+    CHECK(draw_modern(p, 5, w, wide, 0) == 0, "widescreen: drawn and read back");
+    c = feat_at(w, 2, 15);
+    CHECK(c[0] > 200 && c[1] < 50, "widescreen: a left-anchored item at the left edge (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w - 3, 15);
+    CHECK(c[1] > 200 && c[0] < 50, "widescreen: a right-anchored item at the right edge (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, 50, 15);
+    CHECK(c[0] < 50 && c[1] < 50, "widescreen: nothing stretched the anchored items (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w / 2, 35);
+    CHECK(c[2] > 200 && c[0] < 50, "widescreen: a centred item in the middle (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, 160 + 2, 35); /* (where it sat in 4:3: now left of it, outside its 20 * 1 columns) */
+    CHECK(c[2] < 50, "widescreen: the centred item moved with the 3D (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, 1, 230);
+    CHECK(c[0] > 200 && c[1] > 200, "widescreen: a full-width item reaches the left edge (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w - 2, 230);
+    CHECK(c[0] > 200 && c[1] > 200, "widescreen: and the right edge (%d,%d,%d)", c[0], c[1], c[2]);
+    /* the camera-space quad: 24 logical pixels wide at the centre (H 300, z 1000), the same width in pixels
+     * at 427 (Hor+: the height sets the scale) */
+    c = feat_at(w, w / 2, 120);
+    CHECK(c[0] > 200 && c[2] > 200, "widescreen: the view axis at the picture's centre (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w / 2 + 14, 120);
+    CHECK(c[0] < 50, "widescreen: Hor+ keeps the 3D's scale (%d,%d,%d)", c[0], c[1], c[2]);
+}
+
+static int gl_tests(void) {
+    static const struct {
+        int es, major, minor;
+    } tries[] = { { 0, 3, 3 }, { 1, 3, 0 } };
+    SDL_Window *window = NULL;
+    SDL_GLContext gl = NULL;
+    static Case cases[24];
+    int i, n, es = 0;
+
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            fprintf(stderr, "no SDL video (%s): GL tests skipped\n", SDL_GetError());
+            return 77;
+        }
+    }
+    for (i = 0; i < 2 && gl == NULL; i++) {
+        SDL_GL_ResetAttributes();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, tries[i].major);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, tries[i].minor);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, tries[i].es ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
+        window = SDL_CreateWindow("st_render_test", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+        if (window == NULL) {
+            continue;
+        }
+        gl = SDL_GL_CreateContext(window);
+        if (gl == NULL || !SDL_GL_MakeCurrent(window, gl)) {
+            if (gl != NULL) {
+                SDL_GL_DestroyContext(gl);
+            }
+            gl = NULL;
+            SDL_DestroyWindow(window);
+            window = NULL;
+        } else {
+            es = tries[i].es;
+        }
+    }
+    if (gl == NULL) {
+        fprintf(stderr, "no GL 3.3 / GLES 3.0 context (%s): GL tests skipped\n", SDL_GetError());
+        SDL_Quit();
+        return 77;
+    }
+    if (render_backend_gl.init(es) != 0) {
+        if (getenv("ST_GL_OPTIONAL") != NULL) { /* CI's Windows runner: a GL context without 3.3 */
+            fprintf(stderr, "the GL backend does not start (ST_GL_OPTIONAL): GL tests skipped\n");
+            SDL_Quit();
+            return 77;
+        }
+        CHECK(0, "the GL backend does not start");
+        return 1;
+    }
+    printf("GL backend up (%s)\n", es ? "GLES 3.0" : "GL 3.3 core");
+    setup_textures();
+    render_records_init();
+    n = build_cases(cases);
+    for (i = 0; i < n; i++) {
+        setup_textures(); /* (each case's oracle drawing stays inside the frame buffer, but be sure) */
+        run_case(&cases[i]);
+    }
+    test_msaa();
+    test_widescreen();
+    render_backend_gl.shutdown();
+    SDL_GL_DestroyContext(gl);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}
+#endif
+
+int main(int argc, char **argv) {
+    int gl = 77;
+
+    if (argc > 1) {
+        out_dir = argv[1];
+    }
+    gpu_reset();
+    test_dirty_tiles();
+    test_tick_factor();
+    test_records();
+    test_order();
+    test_interp();
+#ifdef ST_HAVE_GL
+    gl = gl_tests();
+#endif
+    if (failures) {
+        fprintf(stderr, "%d failure(s)\n", failures);
+        return 1;
+    }
+    printf("render core: ok%s\n", gl == 77 ? " (GL tests skipped)" : "");
+    return gl == 77 ? 77 : 0;
+}

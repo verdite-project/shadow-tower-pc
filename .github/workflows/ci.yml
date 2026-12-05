@@ -143,6 +143,9 @@ jobs:
           key: ccache-windows-clang-${{ env.LLVM_MINGW }}-${{ github.sha }}
       - name: Tests (the disc tests skip)
         run: ctest --test-dir out/windows-clang --output-on-failure
+        # the runner has no GL 3.3 driver: st_render_test skips its GL cases there (it runs them locally)
+        env:
+          ST_GL_OPTIONAL: 1
 
   compare:
     runs-on: ubuntu-latest

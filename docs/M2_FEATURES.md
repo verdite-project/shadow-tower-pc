@@ -1,0 +1,285 @@
+# M2g: picture features
+
+MSAA, supersampling, widescreen (Hor+, with the HUD at the edges and the 4:3 pictures
+pillarboxed), the 3-point filter for the 3D and a sharp upscaler for the pictures, the PS1-look
+switch over all of them, and the settings file. The core is [M2_CORE.md](M2_CORE.md), the 2D and
+frame operations [M2_2D.md](M2_2D.md), the front end [M2_FRONTEND.md](M2_FRONTEND.md), the design
+[M2_RENDERER_PLAN.md](M2_RENDERER_PLAN.md) (section 3, the M2g row of section 5).
+
+**Status:** every feature is presentation only. The game's state, the records and the comparison
+are unchanged: the comparison draws the PS1 look at 1x as before (no MSAA, no widescreen, nearest),
+and every picture of every schedule stays within the limit. The state comparison MATCHes with both
+renderers, also with every feature turned up. The oracle stays the default until M2i.
+
+No decomp change: the HUD's records are read by the existing world hook (`port_hook_world_draw`), so
+the port's submodule stays at the M2d hooks (`acranon/port-hooks-models` 35e9bce2).
+
+## 1. Files
+
+| File | What |
+| --- | --- |
+| `port/render/render.c` | The settings (`set_option`'s new keys, the settings file, the command line over it), the picture's shape (`picture_aspect`), which records are pillarboxed (`record_pillar`), the 4:3 box and the MSAA samples per record (`RView`), the saved screen at the box's size, read-back buffers grown to the picture, `ST_RENDER_STATS`' present times |
+| `port/render/render_gl.c` | `u_wide` and the anchors in the scene shader; the 3-point filter; sharp bilinear in `vram_fs`; the box downsample in `quad_fs`; `view` (the 4:3 box: viewport and scissor), `ms_begin` / `ms_resolve` (one shared multisampled target), `finish` |
+| `port/render/render_backend.h` | `RGV_ANCHOR_*` bits, `RF_3POINT`, `RF_SHARP`, `R_VRAM_RECT_SHARP`, `RUniforms.wide`, the new backend calls |
+| `port/render/render_pipeline.c` | A screen-space primitive's anchor into its vertex flags (automatic: centred, or stretched when it covers the screen's width); `render_draw_out_ms`: the 3D layers multisampled and resolved before the 2D |
+| `port/render/render_2d.c` | The HUD's primitives matched against the tick's `hud_sprites` and given the record's anchor (`hud_anchor[46]`, `hud_match`) |
+| `port/render/render_frame.c` | `render_rec_hud` (the HUD's records per record), `RFrame.front_end` |
+| `port/render/render_world.c` | `block_in_view`: the native pass's own frustum over the PVS, for the blocks the wider view sees |
+| `game/render/st_render_world.c` | Passes `hud_sprites` to `render_rec_hud` every tick |
+| `port/include/port/render_record.h` | `RPrim.anchor`, `R_ANCHOR_*`, `render_rec_hud` |
+| `port/platform/platform_sdl.c`, `present_gl.c` | The window's size and fullscreen from the settings; headless, the offscreen picture's size (`--window`) |
+| `port/render/tests/test_render.c` | `test_msaa`, `test_widescreen` |
+| `tools/state_tests/render_settings.ini` | The settings file test's file |
+
+## 2. MSAA
+
+The 3D (the layers `R_LAYER_SCENE`, `R_LAYER_UNDER_HANDS` and `R_LAYER_HANDS`) is drawn into a
+multisampled target and resolved into the picture's target before the 2D (`render_draw_out_ms`).
+The picture's base (a clear, the last picture, a VRAM rectangle, the saved screen) is drawn into the
+single-sampled target first; `ms_begin` starts the multisampled colour from it (a full-target quad),
+or, for a cleared picture without a box, from the clear colour. Depth is cleared in the multisampled
+target, and before the hands as before. After `ms_resolve` (`glBlitFramebuffer`, the same rectangle)
+the 2D is drawn single-sampled, so text, icons and windows stay as sharp as without MSAA.
+
+- **One multisampled target** serves every render target (the picture, the saved screens): it is used
+  only between `ms_begin` and `ms_resolve`, and grows to the largest target it served. At 4K with 4x
+  that is about 265 MB (colour and depth), once.
+- **Read-backs need nothing more**: a target always holds the resolved picture once a record is drawn,
+  so `read_rgba` (the dumps, the comparison) reads finished pictures.
+- **The comparison** draws in the PS1 look (`draw_picture(1, ..., ps1_look 1, ..., wide 1)`), which
+  never multisamples: `v.msaa` is 0 whenever the PS1 look is on.
+- Samples are clamped to `GL_MAX_SAMPLES`; if the target cannot be made, MSAA turns itself off with
+  one log line.
+
+## 3. Supersampling
+
+`supersample = N` (1..4) draws the picture at N times the window's size; `present` box-filters it
+down (`quad_fs`, N x N texels per pixel, when the target is exactly N times the rectangle; otherwise
+it is scaled with `GL_LINEAR`). The saved screens are drawn at the same multiple, so the menus'
+backdrop matches. It combines with MSAA. Off by default (2x offered; 4K with 2x is an 8K target).
+
+## 4. Widescreen (Hor+)
+
+The picture's shape is `aspect`: `auto` (default) takes the window's when it is wider than 4:3, up
+to 32:9; `4:3` turns widescreen off; any ratio (`16:9`, `21:9`, `1.85`) fixes it, letterboxed into
+the window. A window narrower than 4:3 shows a 4:3 picture letterboxed. With `--render-scale N` the
+picture is N x 240 lines at that shape.
+
+`wide` = the picture's width over a 4:3 picture's of the same height. The scene shader:
+
+- **3D**: `clip.x /= wide`. The projection plane (H) and the vertical view stay the PS1's; the view
+  widens (Hor+).
+- **2D** (screen-space primitives), by the primitive's anchor (`RPrim.anchor`, bits 10-11 of the
+  vertex flags):
+  - centred (the default): the 4:3 screen sits in the middle of the picture, with the 3D (so the
+    projected screen-space items of the scene and every window, message and menu line up);
+  - left / right: the item keeps its distance from that edge of the 4:3 screen, at the wide
+    picture's edge;
+  - stretched: an automatic item that covers the screen's whole width (fades, tints, flashes, the
+    loading screen's darken) covers the wide picture's.
+- **The HUD** (plan section 2.7): the 46 `hud_sprites` records. The world hook passes the records as
+  the tick drew them (`render_rec_hud`); the ordering-table walk matches each primitive against them
+  exactly (a sprite: position, UV, size, CLUT; a scaled sprite (FT4): position, UV, CLUT, width and
+  height; a rectangle (F4): position and size; the damage numbers move down a row per number, so any
+  of their rows matches) and takes the record's anchor from `hud_anchor[46]` in `render_2d.c`: the
+  weapon gauge, HP's label and digits and the left timer column on the left; the magic gauge, MP's,
+  the status icons and the right timer column on the right; the damage numbers on the left; the quick
+  item row (26-30) and its selection frame stay centred. No decomp hook: the records' fields are
+  copied verbatim into the packets (`src/game/ui/hud.c`).
+- **Pillarboxed records** (`record_pillar`): drawn into the 4:3 box in the middle of the target
+  (`backend->view`: viewport and scissor), between black bars, with `wide` 1:
+  - the front end's records (`RFrame.front_end`: movies, the title, the logos, the opening text,
+    the ending; their `DrawPrim` items stay inside the box, over their picture);
+  - a picture shown from VRAM (`R_BASE_VRAM`: the loading picture, the warp's arrival picture);
+  - the menus and shops over the saved screen (`R_BASE_SNAPSHOT`): the saved screen is drawn at the
+    box's size, 4:3, and the menu over it;
+  - the 640x240 menu pages;
+  - any other record without the world (the memory card screens, the window after a game over).
+  A record drawn over the last picture (`R_BASE_KEEP`, or a 0x0 clip) without the world keeps the
+  last picture's shape. Play, dialogue over the live world and the quick item menu are widescreen.
+- **Culling** (`render_world.c`, `block_in_view`): retail's world drawer cuts blocks by its yaw wedge
+  (`vis_build_planes`) and range (`vis_cull_by_range`). The world hook already records the PVS blocks
+  retail did not draw (`n_extra`, M2e). In modern with `wide` > 1 (or an extended draw distance) the
+  native pass adds those within the range (retail's measure, scaled by the draw distance) whose
+  bounding sphere is inside its own frustum: the 4:3 screen widened to `wide` around its centre,
+  and the near plane. Blocks retail drew are always drawn. So a 16:9 picture shows the walls and floors
+  beside the old view, with no hole at the edges.
+- **Known edge (game state, not changed):** creatures, objects, items, effects and placements are
+  chosen by the game (`vis_collect_*`, `view.c:view_point_in_near_cone`: 24576 units, the 45-degree
+  wedge whose apex is about 6144 behind the eye). At 16:9 the wedge still covers the picture's
+  35-degree half-view, but at 21:9 and wider, and while turning between ticks, a model or an effect
+  near the picture's edge can appear late. Changing the cone would change the game, so it stays; the
+  fog hides most of it. Noted for the owner's playtest.
+- The OSD's line is drawn over the picture's 4:3 middle.
+
+## 5. Filtering
+
+| Setting | Values | Default | |
+| --- | --- | --- | --- |
+| `filter` (3D) | nearest, bilinear, 3point | bilinear | 3point: the N64's three-tap filter (the triangle of the texel square the sample falls in; three CLUT lookups; transparent texels weighed out and the taps kept inside the face's texel rectangle, as bilinear does) |
+| `filter_2d` | nearest, bilinear | nearest | unchanged (M2e) |
+| `filter_picture` | nearest, bilinear, sharp | bilinear | sharp: sharp bilinear in `vram_fs`: each texel an integer-scaled block, blended only across the last output pixel of its edge (no blur, no uneven pixels at non-integer scales); for the movies, the title, the loading picture, the saved screen's fallback |
+
+The PS1 look is nearest everywhere, as before.
+
+## 6. Settings
+
+Every key of `set_option` (`render.c`) is a command-line option and a line of the settings file:
+
+| Key | Option | Values | Default |
+| --- | --- | --- | --- |
+| `renderer` | `--renderer` | oracle, native | oracle (until M2i) |
+| `ps1_look` | `--ps1-look` | 0, 1 | 0 |
+| `window` | `--window` | WxH | 1280x720 (headless: 640x480) |
+| `fullscreen` | `--fullscreen` | 0, 1 | 0 (F11 / Alt+Enter toggles) |
+| `aspect` | `--aspect` | auto, 4:3, W:H, a ratio (4:3 .. 32:9) | auto |
+| `scale` | `--render-scale` | 0 (the window's), N (N x 240) | 0 |
+| `msaa` | `--msaa` | 0 (off), 2, 4, 8 | 4 |
+| `supersample` | `--supersample` | 1 (off) .. 4 | 1 |
+| `filter` | `--render-filter` | nearest, bilinear, 3point | bilinear |
+| `filter_2d` | `--render-filter-2d` | nearest, bilinear | nearest |
+| `filter_picture` | `--render-filter-picture` | nearest, bilinear, sharp | bilinear |
+| `draw_distance` | `--draw-distance` | 1 .. 16 | 1 (retail's fog and range) |
+| `debug` | `--render-debug` | none, vram | none |
+
+- **The file:** `settings.ini` in the port's data folder (the save states' folder): Windows
+  `%APPDATA%\shadowtower\settings.ini`, Linux `$XDG_DATA_HOME/shadowtower/settings.ini` (else
+  `~/.local/share/shadowtower/settings.ini`); `ST_DATA_DIR` moves it. A session with a window reads
+  it, and writes it with every key at its default (commented) when it is missing. `key = value`
+  lines; `#` starts a comment, also after a value; unknown keys and bad values are logged and
+  ignored.
+- **Headless runs** (the tests, the comparisons) read no settings file unless `--render-settings FILE`
+  names one, so a player's settings never change a test. `--render-settings none` turns the file off
+  with a window too.
+- **The command line wins** over the file (it is applied after it).
+- At start the native renderer logs what it runs with: `[render] native: modern; msaa 4, supersample
+  1, aspect auto, scale 0, filter bilinear / 2d nearest / picture bilinear, draw distance 1`.
+- The in-game settings menu is out of M2's scope (QoL, later); it would call `set_option` and write
+  the file.
+
+**The PS1-look switch** turns every M2g feature off: 4:3 at the logical screen's size, no MSAA, no
+supersampling, nearest, no widescreen extras (`v.wide` 1, `v.msaa` 0, `ss` 1 in `render_present`).
+Its pictures are identical to M2f's (checked pixel for pixel with every feature asked for).
+
+## 7. Comparison and state (PS1 look 1x, all paths)
+
+`--render-compare` with every path and every picture, with `--window 1920x1080 --msaa 8 --supersample 2
+--render-filter 3point` asked for (windows-clang-compare). The numbers are M2f's to the last digit: the
+comparison draws the PS1 look at 1x, where every feature is off.
+
+| Schedule | Pictures (front end) | Over 3% | Worst | Exact | Within one 5-bit step | State |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| s_menus | 9,100 | 0 | 0.00003 | 98.69% | 99.98% | MATCH 8,587 |
+| s_equip_info | 491 | 0 | 0.00003 | 98.70% | 100.00% | MATCH 280 |
+| s_items | 1,195 | 0 | 0.00077 | 98.74% | 99.89% | MATCH 1,007 |
+| s_tablet | 1,306 | 0 | 0.00100 | 99.42% | 99.81% | MATCH 1,118 |
+| s_combat | 951 | 0 | 0.00077 | 99.24% | 99.87% | MATCH 763 |
+| s_idle | 788 | 0 | 0.00003 | 99.77% | 99.96% | MATCH 600 |
+| s_move_x | 471 | 0 | 0.00004 | 99.76% | 99.97% | MATCH 283 |
+| s_area | 910 | 0 | 0.00077 | 99.40% | 99.86% | MATCH 722 |
+| s_area5 | 829 | 0 | 0.00154 | 98.88% | 99.66% | MATCH 641 |
+| s_walk | 4,165 (3,436) | 0 | 0.00003 | 99.95% | 100.00% | MATCH 540 |
+| s_main | 4,063 (3,436) | 0 | 0.00004 | 99.95% | 100.00% | MATCH 438 |
+| s_death | 996 (192) | 0 | 0.00043 | 99.75% | 99.94% | MATCH 425 |
+| s_card | 500 | 0 | 0.00004 | 99.17% | 99.98% | card image: OpenBIOS's 2 bytes (README) |
+| s_soak | 5,827 (3,628) | 0 | 0.00035 | 99.68% | 99.95% | MATCH 1,819 |
+| s_end | 4,082 (4,082) | 0 | 0.00000 | 100.00% | 100.00% | MATCH 4,083 (fe_0_end) |
+
+**The tour** (36 areas, 17,279 pictures): 0 over 3%; worst 0.51% (area 9), as in M2f.
+
+**The state comparison** MATCHes on every schedule, s_end and the front end three times: with the
+oracle, with `--renderer native`, and with `--renderer native --window 1920x1080 --msaa 8
+--supersample 2 --render-filter 3point` (s_card: the known 2 card bytes; `fe_0_str` stops at frame
+383 of 385, the documented pad timing difference). The save-state round trips pass with the
+features on (`state_area0_wide`, `state_title_wide`).
+
+**The PS1 look** with `--window 1920x1080 --msaa 8 --supersample 2 --render-filter 3point` gives the
+same picture as M2f's build with `--ps1-look` alone: 0 pixels differ (area 12, frame 300).
+
+### Scenes
+
+Headless dumps and sheets (not in git) under `out/m2g/` in the worktree: `out/m2g/sheets/`
+`1_play_169_hud.png` (16:9 in play, the HUD at the edges), `2_43_vs_169.png`, `3_msaa_off_vs_4x.png`
+(zoomed edges; and 2x supersampling), `4_filters.png` (nearest, bilinear, 3-point, zoomed),
+`5_pillarbox_menu_movie.png` (the pause menu over the saved screen, OPEN.STR), `6_ps1_look_unchanged.png`.
+
+## 8. Tests
+
+New in every build: `render_native_dump_wide` (play at 1280x720 with 4x MSAA; requires the
+renderer's settings line), `render_native_dump_features` (the front end at 21:9, pillarboxed, with
+2x supersampling, the 3-point filter and sharp pictures), `render_settings_file` (a settings file read
+headless, an unknown key ignored, the command line over the file), `state_area0_wide` and
+`state_title_wide` (save-state round trips with the features on), and in `st_render_test`
+`test_msaa` (4x smooths the 3D's edges, the 2D after the resolve is not multisampled, off has no
+partly covered pixel) and `test_widescreen` (left, right, centred and stretched items and Hor+ 3D at
+427x240). In the comparison build: `render_compare_features_menu` (the pause menu's comparison with
+16:9, 8x MSAA, 2x supersampling and the 3-point filter asked for: 0 over) and
+`render_native_dump_wide_menu` (the pause menu and its pages at 16:9).
+
+## 9. Performance
+
+Headless and silent, windows-clang release, RTX 5080, `ST_RENDER_STATS=1` (`out/m2g/perf.sh`). Area 12's
+arrival (`--start st --teleport 12:1 --frames 600`, 666 pictures, 621 primitives a picture). "Picture"
+is the whole picture from the start of `render_present` to the GPU's `glFinish` (build, submit, MSAA,
+resolve, 2D, present); the max is the first picture, which allocates the targets.
+
+| Run | Wall | Picture mean / max |
+| --- | ---: | ---: |
+| oracle | 1.54 s | |
+| native 640x480, no MSAA | 1.01 s | 0.27 / 1.3 ms |
+| native 1920x1080 16:9, 4x MSAA | 1.06 s | 0.33 / 2.0 ms |
+| native 3840x2160 16:9, no MSAA | 1.17 s | 0.45 / 1.2 ms |
+| **native 3840x2160 16:9, 4x MSAA** | 1.20 s | **0.53** / 4.1 ms |
+| native 3840x2160 16:9, 8x MSAA | 1.25 s | 0.60 / 6.0 ms |
+| native 3840x2160 16:9, 4x MSAA, 2x supersampling (7680x4320) | 1.62 s | 1.15 / 12.4 ms |
+| native 3840x2160 16:9, 4x MSAA, 3-point | 1.20 s | 0.53 / 3.8 ms |
+| native PS1 look | 1.01 s | 0.26 / 1.4 ms |
+| front end (power-on, 1,500 vblanks) 3840x2160, 4x MSAA | 1.10 s | 0.20 / 1.4 ms |
+
+`render_build` is unchanged (0.033 ms a picture). 4K with 4x MSAA leaves the 5080 idle: about 1,900
+pictures a second.
+
+**Software floor** (WSL2, Mesa 25.2 llvmpipe, 256-bit, linux-clang, same run, 366 pictures): 1080p 4x
+MSAA 11.3 ms a picture (max 84), 1080p without MSAA 7.0 ms, 720p 4.4 ms, PS1 look 2.5 ms. A software
+rasteriser holds 60 fps at 1080p even with MSAA, so an iGPU should too; the owner's playtest on a
+real iGPU (Linux) is still the check the plan asks for (not possible here).
+
+## 10. Not done, and for later
+
+- Reversed-Z float depth (`ARB_clip_control`): no z-fighting was seen in the captures at 4K (the
+  near plane is 16 units and the world's far range a few tens of thousands), so it was left out.
+- FXAA/SMAA: MSAA covers the 3D's edges; the 2D is pixel art drawn at the output's resolution.
+- A blurred extension of the 4:3 pictures instead of black bars; a widescreen backdrop for the menus
+  (the menus would need their full-screen tints stretched; the plan's alternative).
+- The in-game settings menu (QoL).
+
+## 11. For M2h (high frame rate)
+
+(Done: [M2_HIGHFPS.md](M2_HIGHFPS.md). The notes below were M2g's hand-over, kept for the record.)
+
+- **What a picture is now.** `render_present` -> `draw_picture(0, w, h, ..., wide)` -> `draw_record`:
+  begin (clear or keep), `view` (the 4:3 box of a pillarboxed record), the base (blit / `vram_rect`),
+  then `draw_prims` -> `render_build` -> `render_draw_out_ms` (the 3D multisampled, resolved, then the
+  2D). M2h's in-between pictures go through the same path with `now_ns` between two ticks; nothing in
+  M2g caches per tick except the saved screen (`saved_screen`, keyed by its id and size) and the
+  `R_BASE_KEEP` shortcut (a record drawn over the last picture is drawn once; keep that rule, or an
+  interpolated KEEP record would stack its darken).
+- **Interpolate in the emitters, not here.** `RDrawCtx.t` and `prev` reach every emitter; `ctx.wide` is
+  per picture. The HUD's anchors come from the 2D chunk (`R2DItem.anchor`) and need nothing per
+  picture. The world's extra blocks (`block_in_view`) are chosen per picture from the camera in the
+  chunk: once the camera interpolates, choose them from the interpolated camera (the same function
+  with the interpolated view), or blocks will pop at the edges while turning.
+- **Cost per picture** at 4K 4x MSAA is 0.53 ms on the 5080 including the MSAA copy of the base
+  (`ms_begin` with NULL draws the target into the multisampled one: a full-screen quad, skipped for a
+  cleared unboxed picture). At 240 Hz that is about 13% of the frame. If it matters, draw the base
+  directly into the multisampled target instead of copying.
+- **Presentation.** `render_present` paces nothing; M2h's display-rate loop calls it per vblank of the
+  display. `ST_RENDER_STATS=1` prints `[render] present: ... ms mean, ... ms max to the GPU's finish`:
+  use it for M2h's frame times (it adds a `glFinish` per picture, only with the variable set).
+- **The PS1 look** is 20 fps by the plan: keep `t` = 1 there (no interpolation), as the features are
+  off there too.
+- **Effects and models at the edges** (section 4's known edge) get worse with interpolation while
+  turning: a model the game culled at the last tick stays missing until the next. That is game state;
+  leave it, but mention it in the playtest notes.
+- Tests to copy: `state_area0_wide` / `state_title_wide` (round trips with the features on) and
+  `render_native_dump_wide` (a log line to match).

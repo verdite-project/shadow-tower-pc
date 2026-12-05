@@ -1,0 +1,1241 @@
+/*
+ * The native renderer (M2): settings, options, presentation, native frame dumps and the in-game
+ * comparison with the oracle. Host code; docs/M2_CORE.md.
+ *
+ * --renderer oracle (default until the plan's M2i flips it) shows the M1 reference renderer;
+ * --renderer native shows this one, and the oracle then never walks an ordering table (a path
+ * that is not native yet is simply missing: the census names it). --render-compare DIR keeps the
+ * oracle on screen and draws the native picture beside it at 1x in the PS1 look, compares the two
+ * per picture and writes the numbers (and the pictures over the limit) into DIR.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <port/host.h>
+#include <port/platform.h>
+#include <port/savestate.h>
+#include "../gpu/gpu.h"
+#include "render.h"
+#include "render_png.h"
+#include "../platform/osd.h"
+#include "../platform/data_dir.h"
+#ifdef PORT_DRAW_CENSUS
+#include <port/draw_census.h>
+#endif
+
+extern int port_program_current; /* game/st_overlay.c: the running program (3 = ST.EXE) */
+
+#ifdef _WIN32
+#include <direct.h>
+#define make_dir(path) _mkdir(path)
+#else
+#include <sys/stat.h>
+#define make_dir(path) mkdir(path, 0777)
+#endif
+
+RenderSettings render_settings = {
+    RENDER_ORACLE, /* mode */
+    0,             /* scale: the output's size */
+    0,             /* ps1_look */
+    RF_BILINEAR,   /* filter_3d */
+    RF_NEAREST,    /* filter_2d */
+    RF_BILINEAR,   /* filter_picture */
+    RENDER_DEBUG_NONE,
+    R_PATH_ALL,    /* draw_only */
+    NULL, 1, 0.03, /* compare_dir, compare_every, compare_limit */
+    NULL,          /* settings_path */
+    1.0f,          /* draw_distance: retail */
+    4,             /* msaa: 4x */
+    1,             /* supersample: off */
+    0.0f,          /* aspect: the window's when wider than 4:3 */
+    0, 0,          /* window_w, window_h: 1280x720 (headless 640x480) */
+    0,             /* fullscreen */
+    1,             /* interpolate: in-between pictures (M2h) */
+    1,             /* vsync */
+    0,             /* frame_cap: none */
+    0,             /* extrapolate_camera: off */
+    0,             /* display_hz: headless, one picture per frame shown */
+    0,             /* realtime: headless, simulated time */
+};
+
+static const RenderBackend *backend;
+/* M2h: the per-picture log (--picture-log FILE) and the in-between pictures' dumps (--dump-pictures DIR, of
+ * the pictures presented between vblanks --dump-pictures-at A:B) */
+static const char *picture_log_path;
+static FILE *picture_log;
+static const char *dump_pictures_dir;
+static unsigned int dump_pictures_from, dump_pictures_to = ~0u;
+static unsigned long pictures_presented, pictures_interpolated, pictures_snapped;
+static RDrawList list;
+static RDrawOut out;
+static unsigned char *pixels, *pixels2, *heat; /* read-backs (grown to the targets: pixels_cap bytes each) */
+static size_t pixels_cap;
+#define PIXELS_MAX ((int)pixels_cap)
+static struct {
+    unsigned int pictures, over, skipped, written;
+    unsigned int fe_pictures, fe_over; /* front-end programs' pictures (M2f) */
+    double worst;
+    unsigned int worst_frame;
+    FILE *log;
+} cmp;
+
+/* ---- options ------------------------------------------------------------------------------------ */
+
+static const struct {
+    const char *name;
+    int path;
+} path_names[] = {
+    { "world", R_PATH_WORLD }, { "model", R_PATH_MODEL }, { "effect", R_PATH_EFFECT }, { "2d", R_PATH_2D },
+    { "frontend", R_PATH_FRONTEND }, { "other", R_PATH_OTHER }, { "debug", R_PATH_DEBUG }, { "test", R_PATH_TEST },
+};
+
+/* "world,model" -> a mask; "all", "none" */
+static int parse_paths(const char *s, unsigned int *mask) {
+    unsigned int m = 0;
+
+    while (*s) {
+        size_t n = strcspn(s, ","), k;
+        int found = 0;
+
+        if (n == 3 && strncmp(s, "all", 3) == 0) {
+            m = R_PATH_ALL;
+            found = 1;
+        } else if (n == 4 && strncmp(s, "none", 4) == 0) {
+            found = 1;
+        }
+        for (k = 0; k < sizeof path_names / sizeof path_names[0] && !found; k++) {
+            if (strlen(path_names[k].name) == n && strncmp(s, path_names[k].name, n) == 0) {
+                m |= R_PATH_BIT(path_names[k].path);
+                found = 1;
+            }
+        }
+        if (!found) {
+            return -1;
+        }
+        s += n;
+        if (*s == ',') {
+            s++;
+        }
+    }
+    *mask = m;
+    return 0;
+}
+
+static int set_option(const char *key, const char *value) {
+    if (strcmp(key, "renderer") == 0) {
+        if (strcmp(value, "oracle") == 0) {
+            render_settings.mode = RENDER_ORACLE;
+        } else if (strcmp(value, "native") == 0) {
+            render_settings.mode = RENDER_NATIVE;
+        } else {
+            return -1;
+        }
+    } else if (strcmp(key, "scale") == 0) {
+        render_settings.scale = atoi(value);
+    } else if (strcmp(key, "ps1_look") == 0) {
+        render_settings.ps1_look = atoi(value) != 0;
+    } else if (strcmp(key, "filter") == 0 || strcmp(key, "filter_2d") == 0 || strcmp(key, "filter_picture") == 0) {
+        int f = strcmp(value, "bilinear") == 0 ? RF_BILINEAR : strcmp(value, "nearest") == 0 ? RF_NEAREST : -1;
+
+        /* M2g: the 3D's three-point filter; the pictures' sharp bilinear */
+        if (strcmp(key, "filter") == 0 && (strcmp(value, "3point") == 0 || strcmp(value, "3-point") == 0)) {
+            f = RF_3POINT;
+        } else if (strcmp(key, "filter_picture") == 0 && (strcmp(value, "sharp") == 0 || strcmp(value, "sharp-bilinear") == 0)) {
+            f = RF_SHARP;
+        }
+        if (f < 0) {
+            return -1;
+        }
+        if (strcmp(key, "filter_2d") == 0) {
+            render_settings.filter_2d = f;
+        } else if (strcmp(key, "filter_picture") == 0) {
+            render_settings.filter_picture = f;
+        } else {
+            render_settings.filter_3d = f;
+        }
+    } else if (strcmp(key, "draw_distance") == 0) {
+        double d = atof(value);
+
+        if (!(d >= 1.0 && d <= 16.0)) {
+            return -1;
+        }
+        render_settings.draw_distance = (float)d; /* modern: the fog's far distance and the world's range */
+    } else if (strcmp(key, "debug") == 0) {
+        render_settings.debug = strcmp(value, "vram") == 0 ? RENDER_DEBUG_VRAM : RENDER_DEBUG_NONE;
+    } else if (strcmp(key, "msaa") == 0) {
+        int n = strcmp(value, "off") == 0 ? 0 : atoi(value);
+
+        if (n != 0 && n != 1 && n != 2 && n != 4 && n != 8) {
+            return -1;
+        }
+        render_settings.msaa = n;
+    } else if (strcmp(key, "supersample") == 0) {
+        int n = strcmp(value, "off") == 0 ? 1 : atoi(value);
+
+        if (n < 1 || n > 4) {
+            return -1;
+        }
+        render_settings.supersample = n;
+    } else if (strcmp(key, "aspect") == 0) {
+        double a = -1.0, w = 0.0, h = 0.0;
+
+        if (strcmp(value, "auto") == 0) {
+            a = 0.0;
+        } else if (sscanf(value, "%lf:%lf", &w, &h) == 2 && w > 0.0 && h > 0.0) {
+            a = w / h;
+        } else if (sscanf(value, "%lf", &w) == 1) {
+            a = w;
+        }
+        if (a != 0.0 && !(a >= 4.0 / 3.0 - 0.001 && a <= 32.0 / 9.0 + 0.001)) {
+            return -1; /* (auto, or 4:3 .. 32:9) */
+        }
+        render_settings.aspect = (float)a;
+    } else if (strcmp(key, "window") == 0) {
+        int w = 0, h = 0;
+
+        if (sscanf(value, "%dx%d", &w, &h) != 2 || w < 64 || h < 48 || w > 16384 || h > 16384) {
+            return -1;
+        }
+        render_settings.window_w = w;
+        render_settings.window_h = h;
+    } else if (strcmp(key, "fullscreen") == 0) {
+        render_settings.fullscreen = atoi(value) != 0;
+    } else if (strcmp(key, "interpolate") == 0) {
+        render_settings.interpolate = atoi(value) != 0;
+    } else if (strcmp(key, "vsync") == 0) {
+        render_settings.vsync = atoi(value) != 0;
+    } else if (strcmp(key, "frame_cap") == 0) {
+        int n = strcmp(value, "off") == 0 ? 0 : atoi(value);
+
+        if (n < 0 || (n > 0 && n < 20) || n > 1000) {
+            return -1; /* (0: none, else 20..1000 pictures a second) */
+        }
+        render_settings.frame_cap = n;
+    } else if (strcmp(key, "extrapolate_camera") == 0) {
+        render_settings.extrapolate_camera = atoi(value) != 0;
+    } else if (strcmp(key, "display_hz") == 0) {
+        int n = atoi(value);
+
+        if (n < 0 || n > 2000) {
+            return -1;
+        }
+        render_settings.display_hz = n;
+    } else {
+        return -1;
+    }
+    return 0;
+}
+
+/* M2g: the command line's settings, applied after the settings file (the command line wins) */
+#define CMDLINE_MAX 32
+static struct {
+    const char *key, *value;
+} cmdline[CMDLINE_MAX];
+static int cmdline_n;
+
+/* the options that are settings: --option -> its settings file key */
+static const struct {
+    const char *option, *key;
+} option_keys[] = {
+    { "--renderer", "renderer" }, { "--render-scale", "scale" }, { "--render-filter", "filter" },
+    { "--render-filter-2d", "filter_2d" }, { "--render-filter-picture", "filter_picture" },
+    { "--render-debug", "debug" }, { "--draw-distance", "draw_distance" }, { "--msaa", "msaa" },
+    { "--supersample", "supersample" }, { "--aspect", "aspect" }, { "--window", "window" },
+    { "--interpolate", "interpolate" }, { "--vsync", "vsync" }, { "--frame-cap", "frame_cap" },
+    { "--extrapolate-camera", "extrapolate_camera" }, { "--display-hz", "display_hz" },
+};
+
+static void cmdline_set(const char *key, const char *value) {
+    if (cmdline_n < CMDLINE_MAX) {
+        cmdline[cmdline_n].key = key;
+        cmdline[cmdline_n].value = value;
+        cmdline_n++;
+    }
+}
+
+int render_parse_option(int argc, char **argv, int *i) {
+    const char *arg = argv[*i];
+    const char *next = *i + 1 < argc ? argv[*i + 1] : NULL;
+    size_t k;
+
+    if (strcmp(arg, "--ps1-look") == 0) {
+        render_settings.ps1_look = 1;
+        cmdline_set("ps1_look", "1");
+        return 1;
+    }
+    if (strcmp(arg, "--fullscreen") == 0) {
+        cmdline_set("fullscreen", "1");
+        return 1;
+    }
+    if (strcmp(arg, "--realtime") == 0) {
+        render_settings.realtime = 1; /* (the headless timing harness; not a settings key) */
+        return 1;
+    }
+    if (next == NULL) {
+        return 0;
+    }
+    for (k = 0; k < sizeof option_keys / sizeof option_keys[0]; k++) {
+        if (strcmp(arg, option_keys[k].option) == 0) {
+            break;
+        }
+    }
+    if (k < sizeof option_keys / sizeof option_keys[0]) {
+        if (set_option(option_keys[k].key, next) != 0) {
+            fprintf(stderr, "[render] %s %s: not a choice\n", arg, next);
+            exit(1);
+        }
+        cmdline_set(option_keys[k].key, next);
+    } else if (strcmp(arg, "--render-compare") == 0) {
+        render_settings.compare_dir = next;
+    } else if (strcmp(arg, "--render-compare-every") == 0) {
+        render_settings.compare_every = atoi(next);
+    } else if (strcmp(arg, "--render-compare-limit") == 0) {
+        render_settings.compare_limit = atof(next);
+    } else if (strcmp(arg, "--draw-only") == 0) {
+        if (parse_paths(next, &render_settings.draw_only) != 0) {
+            fprintf(stderr, "[render] --draw-only %s: paths are world, model, effect, 2d, frontend, other, all, none\n",
+                next);
+            exit(1);
+        }
+    } else if (strcmp(arg, "--render-settings") == 0) {
+        render_settings.settings_path = next;
+    } else if (strcmp(arg, "--picture-log") == 0) {
+        picture_log_path = next;
+    } else if (strcmp(arg, "--dump-pictures") == 0) {
+        dump_pictures_dir = next;
+    } else if (strcmp(arg, "--dump-pictures-at") == 0) {
+        if (sscanf(next, "%u:%u", &dump_pictures_from, &dump_pictures_to) != 2) {
+            fprintf(stderr, "[render] --dump-pictures-at A:B (vblanks)\n");
+            exit(1);
+        }
+    } else {
+        return 0;
+    }
+    (*i)++;
+    return 1;
+}
+
+const char *render_usage(void) {
+    return "the renderer (docs/M2_CORE.md):\n"
+           "  --renderer oracle|native  what is shown (default oracle: the M1 reference renderer)\n"
+           "  --render-scale N  native internal resolution N x 240 (default 0: the window's size)\n"
+           "  --ps1-look        native: the PS1's picture (1x, snapped, affine, OT order, 15-bit, dither)\n"
+           "  --render-filter nearest|bilinear|3point  native: 3D texture filtering (default bilinear)\n"
+           "  --render-filter-2d nearest|bilinear  native: 2D (HUD, text, menus) filtering (default nearest)\n"
+           "  --render-filter-picture nearest|bilinear|sharp  native: movies and pictures shown from VRAM (the title,\n"
+           "                    the logos, the loading picture) scaled to the window (default bilinear)\n"
+           "  --draw-distance N native, modern: extend the view N times (1..16; default 1: retail's fog and\n"
+           "                    the map's range cut; creatures and objects keep retail's)\n"
+           "  --render-debug vram  native: show the VRAM store\n"
+           "  --msaa N          native: multisampling of the 3D, 0 (off), 2, 4 (default) or 8\n"
+           "  --supersample N   native: draw at N times the window and filter down (1..4; default 1: off)\n"
+           "  --aspect A        native: the picture's shape: auto (default: the window's, Hor+, when wider\n"
+           "                    than 4:3), 4:3, 16:9, 16:10, 21:9, ... (menus and movies stay 4:3)\n"
+           "  --window WxH      the window's size (default 1280x720; headless: the offscreen picture, 640x480)\n"
+           "  --fullscreen      start fullscreen (F11 / Alt+Enter toggles)\n"
+           "  --interpolate 0|1 native: in-between pictures over the game's 20 Hz ticks (default 1; the PS1 look: off)\n"
+           "  --vsync 0|1       native, with a window: one picture per display refresh (default 1)\n"
+           "  --frame-cap N     native: at most N pictures a second (default 0: none; with --vsync 0, uncapped)\n"
+           "  --extrapolate-camera 0|1  native: the camera a tick ahead (no latency on turns; default 0)\n"
+           "  --display-hz N    headless: pictures at a simulated N Hz display (tests; default 0: one per frame)\n"
+           "  --realtime        headless: paced at real time, pictures capped by --frame-cap (timing harness)\n"
+           "  --picture-log FILE  native: one line per picture (times, the factor, the camera, a creature)\n"
+           "  --dump-pictures DIR, --dump-pictures-at A:B  native: every picture presented in vblanks A..B\n"
+           "  --render-settings FILE|none  the settings file (default: settings.ini in the data folder,\n"
+           "                    read with a window; written with the defaults when missing): key = value\n"
+           "                    lines of the options above (docs/M2_FEATURES.md); the command line wins\n"
+           "  --render-compare DIR  show the oracle, draw native at 1x PS1 look beside it, compare\n"
+           "                    each picture (DIR/compare.txt, PNGs of pictures over the limit)\n"
+           "  --render-compare-every N, --render-compare-limit F  every Nth picture; the share of\n"
+           "                    pixels allowed off by more than a 5-bit step (default 0.03)\n"
+           "  --draw-only PATHS world,model,effect,2d,frontend,other,all,none: draw only these paths\n"
+           "                    (the oracle too in --render-compare, in the comparison build)\n";
+}
+
+/* the settings file written when there is none (a session with a window): every key, at its default */
+static const char settings_template[] =
+    "# Shadow Tower PC: the renderer's settings (docs/M2_FEATURES.md). key = value; '#' starts a comment.\n"
+    "# The command line's options (--msaa 8, --aspect 4:3, ...) win over this file.\n"
+    "\n"
+    "# oracle (the reference renderer) or native (the PC renderer)\n"
+    "renderer = oracle\n"
+    "# the PS1's own picture: 320x240, wobble, dither, 20 fps, 4:3; turns every feature below off\n"
+    "ps1_look = 0\n"
+    "# the window's first size, and fullscreen at start (F11 or Alt+Enter toggles)\n"
+    "window = 1280x720\n"
+    "fullscreen = 0\n"
+    "# the picture's shape: auto (the window's when wider than 4:3: widescreen, Hor+), or 4:3, 16:9, 21:9...\n"
+    "aspect = auto\n"
+    "# internal resolution: 0 the window's, N: N x 240 (sharp PS1 pixels at N times)\n"
+    "scale = 0\n"
+    "# multisampling of the 3D: 0 (off), 2, 4, 8\n"
+    "msaa = 4\n"
+    "# draw at N times the window and filter down: 1 (off) .. 4\n"
+    "supersample = 1\n"
+    "# texture filtering: 3D nearest|bilinear|3point; 2D (text, HUD, menus) nearest|bilinear;\n"
+    "# pictures shown from VRAM (movies, the title, the loading picture) nearest|bilinear|sharp\n"
+    "filter = bilinear\n"
+    "filter_2d = nearest\n"
+    "filter_picture = bilinear\n"
+    "# 1 (retail's fog and map range) .. 16: the fog and the map's range extend N times\n"
+    "draw_distance = 1\n"
+    "# none, or vram (the VRAM store over the picture)\n"
+    "debug = none\n"
+    "# high frame rate: pictures between the game's 20 Hz ticks, interpolated (1), or the ticks as they are (0)\n"
+    "interpolate = 1\n"
+    "# one picture per display refresh (1), or as many as the frame cap allows (0)\n"
+    "vsync = 1\n"
+    "# at most N pictures a second (0: no cap)\n"
+    "frame_cap = 0\n"
+    "# the camera a tick ahead of the interpolated picture: no latency on turns, may overshoot (0: off)\n"
+    "extrapolate_camera = 0\n";
+
+static void read_settings(const char *path, int write_missing) {
+    FILE *f = fopen(path, "r");
+    char line[256];
+
+    if (f == NULL) {
+        if (write_missing && (f = fopen(path, "w")) != NULL) {
+            fputs(settings_template, f);
+            fclose(f);
+            port_log("[render] wrote the default settings to %s\n", path);
+        }
+        return; /* (no file: the defaults) */
+    }
+    while (fgets(line, sizeof line, f)) {
+        char key[64], value[128];
+
+        if (line[0] == '#' || sscanf(line, " %63[a-z_0-9] = %127[^ \t\r\n#]", key, value) != 2) {
+            continue;
+        }
+        if (set_option(key, value) != 0) {
+            port_log("[render] %s: ignoring %s = %s\n", path, key, value);
+        }
+    }
+    fclose(f);
+}
+
+static void compare_report(void);
+static void pictures_report(void);
+
+int render_options_done(void) {
+    int i;
+
+    /* the settings file, then the command line over it. A session with a window reads (and creates) the data
+     * folder's settings.ini; a headless run (the tests) only the file --render-settings names */
+    if (render_settings.settings_path != NULL && strcmp(render_settings.settings_path, "none") != 0) {
+        read_settings(render_settings.settings_path, 0);
+    } else if (render_settings.settings_path == NULL && !port_options.headless) {
+        static char path[1024];
+
+        port_data_folder(path, sizeof path - 16, NULL, 1);
+        strcat(path, "/settings.ini");
+        render_settings.settings_path = path;
+        read_settings(path, 1);
+    }
+    for (i = 0; i < cmdline_n; i++) {
+        set_option(cmdline[i].key, cmdline[i].value);
+    }
+    if (render_settings.compare_every < 1) {
+        render_settings.compare_every = 1;
+    }
+    if (render_settings.compare_dir != NULL) {
+        render_settings.mode = RENDER_ORACLE; /* the oracle is shown; native is drawn beside it */
+        make_dir(render_settings.compare_dir);
+        atexit(compare_report);
+        if (render_settings.draw_only != R_PATH_ALL) {
+#ifdef PORT_DRAW_CENSUS
+            port_census_track();
+#else
+            port_log("[render] --draw-only: the oracle's side needs the comparison build (ST_STATE_COMPARE); "
+                     "it draws every path\n");
+#endif
+        }
+    }
+    render_records_init();
+    return 0;
+}
+
+int render_oracle_draws(void) {
+    return render_settings.mode == RENDER_ORACLE;
+}
+
+#ifdef PORT_DRAW_CENSUS
+static int oracle_filter(const void *prim, int from_drawprim) {
+    return (render_settings.draw_only & R_PATH_BIT(port_census_prim_path(prim, from_drawprim))) != 0;
+}
+#endif
+
+/* ---- drawing ----------------------------------------------------------------------------------- */
+
+/* the read-back buffers hold a w x h picture (M2g: 4K, supersampled); 0: they do */
+static int ensure_pixels(int w, int h) {
+    size_t need = (size_t)w * (size_t)h * 4;
+
+    if (need <= pixels_cap) {
+        return 0;
+    }
+    need = need < (size_t)640 * 480 * 4 ? (size_t)640 * 480 * 4 : need;
+    free(pixels);
+    free(pixels2);
+    free(heat);
+    pixels = malloc(need);
+    pixels2 = malloc(need);
+    heat = malloc(need);
+    if (pixels == NULL || pixels2 == NULL || heat == NULL) {
+        free(pixels);
+        free(pixels2);
+        free(heat);
+        pixels = pixels2 = heat = NULL;
+        pixels_cap = 0;
+        return -1;
+    }
+    pixels_cap = need;
+    return 0;
+}
+
+int render_init(int es) {
+#ifdef ST_HAVE_GL
+    backend = &render_backend_gl;
+#else
+    (void)es;
+    return -1;
+#endif
+    if (backend->init(es) != 0) {
+        port_log("[render] the native renderer's GL backend did not start\n");
+        backend = NULL;
+        return -1;
+    }
+    if (ensure_pixels(640, 480) != 0) {
+        return -1;
+    }
+    if (render_settings.mode == RENDER_NATIVE) {
+        static const char *filters[] = { "nearest", "bilinear", "3point", "sharp" };
+        char aspect[32];
+
+        if (render_settings.aspect > 0.0f) {
+            snprintf(aspect, sizeof aspect, "%.3f", render_settings.aspect);
+        } else {
+            snprintf(aspect, sizeof aspect, "auto");
+        }
+        port_log("[render] native: %s; msaa %d, supersample %d, aspect %s, scale %d, filter %s / 2d %s / picture %s, "
+                 "draw distance %g; interpolate %d, vsync %d, frame cap %d, extrapolate camera %d%s\n",
+            render_settings.ps1_look ? "PS1 look (the features below off)" : "modern", render_settings.msaa,
+            render_settings.supersample, aspect, render_settings.scale, filters[render_settings.filter_3d & 3],
+            filters[render_settings.filter_2d & 3], filters[render_settings.filter_picture & 3],
+            (double)render_settings.draw_distance, render_settings.interpolate && !render_settings.ps1_look,
+            render_settings.vsync, render_settings.frame_cap, render_settings.extrapolate_camera,
+            render_settings.settings_path != NULL ? "" : " (no settings file)");
+    }
+    vram_store_touch_all();
+    atexit(pictures_report);
+#ifdef PORT_DRAW_CENSUS
+    if (render_settings.compare_dir != NULL && render_settings.draw_only != R_PATH_ALL) {
+        gpu_prim_filter = oracle_filter;
+    }
+#endif
+    return 0;
+}
+
+void render_shutdown(void) {
+    if (backend != NULL) {
+        backend->shutdown();
+    }
+    backend = NULL;
+}
+
+int render_ready(void) {
+    return backend != NULL;
+}
+
+/* the VRAM on the GPU: the live store (its changes uploaded by dirty tiles), or a closed record's copy
+ * (RFrame.vram: the textures as they were when it was drawn), uploaded whole once */
+static r_u32 gpu_vram_serial; /* 0: the live store */
+
+static void use_vram(const RFrame *f) {
+    VramRect rects[64];
+    int n;
+
+    if (f != NULL && f->vram_valid) {
+        if (gpu_vram_serial != f->vram_serial) {
+            VramRect all = { 0, 0, VRAM_STORE_W, VRAM_STORE_H };
+
+            backend->upload_vram(f->vram, &all, 1);
+            gpu_vram_serial = f->vram_serial;
+        }
+        return;
+    }
+    n = vram_store_take_dirty(rects, 64);
+    if (gpu_vram_serial != 0) {
+        VramRect all = { 0, 0, VRAM_STORE_W, VRAM_STORE_H };
+
+        backend->upload_vram(vram_store, &all, 1);
+        gpu_vram_serial = 0;
+    } else if (n > 0) {
+        backend->upload_vram(vram_store, rects, n);
+    }
+}
+
+/* ST_RENDER_STATS=1 (environment): the CPU time render_build takes per picture (every emitter, the
+ * ordering, the vertices), reported at exit with the primitive count and the record's size.A measurement aid (docs/M2_CORE.md
+ * "Performance"); it changes nothing else. */
+static struct {
+    int on;
+    long pictures;
+    double total_ms, max_ms;
+    double prims;
+    double rec_bytes, rec_max;
+    /* M2g: the whole picture (build, GL submit, present) until the GPU is done (glFinish), per picture */
+    long frames;
+    double frame_ms, frame_max;
+    int frame_w, frame_h;
+} build_stats = { -1, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0, 0 };
+
+static void stats_report(void);
+
+static double stats_now_ms(void) {
+    struct timespec ts;
+
+#ifdef _WIN32
+    timespec_get(&ts, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts); /* POSIX: timespec_get is C11 and the port builds as C99 */
+#endif
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
+
+/* per picture target (0 the picture, 1 the comparison's): the record it holds (a record drawn over
+ * the last picture, R_BASE_KEEP, is drawn once) and its saved screen (two targets each, 2 + 2 * slot
+ * + snap, so that a saved screen of a menu over the saved screen can be drawn from the last one) */
+static struct {
+    int valid;
+    r_u32 shows;
+    int w, h;
+    r_u32 snap_id;
+    int snap;
+    int snap_w, snap_h;   /* the size the saved screen was drawn at */
+    int pillar;           /* M2g: the picture it holds is pillarboxed (a record drawn over it keeps that) */
+} slots[2];
+
+static void stats_init(void) {
+    if (build_stats.on < 0) {
+        const char *e = getenv("ST_RENDER_STATS");
+
+        build_stats.on = e != NULL && *e != '\0' && *e != '0';
+        if (build_stats.on) {
+            atexit(stats_report);
+        }
+    }
+}
+
+static void build_timed(const RDrawCtx *ctx, const RFrame *cur) {
+    stats_init();
+    if (build_stats.on < 0) {
+        const char *e = getenv("ST_RENDER_STATS");
+
+        build_stats.on = e != NULL && *e != '\0' && *e != '0';
+        if (build_stats.on) {
+            atexit(stats_report);
+        }
+    }
+    if (build_stats.on) {
+        double t0 = stats_now_ms(), ms;
+
+        render_build(ctx, &list, &out);
+        ms = stats_now_ms() - t0;
+        build_stats.pictures++;
+        build_stats.total_ms += ms;
+        build_stats.max_ms = ms > build_stats.max_ms ? ms : build_stats.max_ms;
+        build_stats.prims += list.count;
+        if (cur != NULL) {
+            build_stats.rec_bytes += cur->used;
+            build_stats.rec_max = cur->used > build_stats.rec_max ? cur->used : build_stats.rec_max;
+        }
+    } else {
+        render_build(ctx, &list, &out);
+    }
+}
+
+/* M2g: how a record is drawn into its target: the 3D's width over a 4:3 picture's (Hor+; 1: 4:3), the 4:3
+ * box of a pillarboxed record (box_w 0: none), the MSAA samples (0: none) */
+typedef struct {
+    float wide;
+    int box_x, box_w;
+    int msaa;
+} RView;
+
+/* M2h: the last picture's interpolation (the picture log reads it) */
+static RInterp pic_interp;
+static RDrawCtx pic_ctx;
+static int pic_ctx_valid;
+
+/* the record's primitives into the bound target (ms_clear: the multisampled 3D starts from this colour, else
+ * from the target's picture) */
+static void draw_prims(const RenderSettings *s, const RFrame *cur, const RFrame *prev, uint64_t now_ns, const RView *v,
+    const float *ms_clear) {
+    RDrawCtx ctx;
+    RUniforms u;
+    float wide = v->box_w > 0 ? 1.0f : v->wide;
+
+    ctx.cur = cur;
+    ctx.prev = prev;
+    ctx.t = cur != NULL && prev != NULL ? render_tick_factor(prev->tick_ns, cur->tick_ns, now_ns, R_TICK_GAP_NS) : 1.0f;
+    ctx.settings = s;
+    ctx.wide = wide;
+    ctx.ip = NULL;
+    /* M2h: a picture between the ticks (not in the PS1 look, the comparison or a saved screen: prev is NULL; not
+     * headless with one picture per frame shown, whose pictures are the ticks themselves, as before) */
+    if (!s->ps1_look && s->interpolate && cur != NULL && prev != NULL &&
+            (!platform_headless() || s->display_hz > 0 || s->realtime)) {
+        float tcam = ctx.t;
+
+        if (s->extrapolate_camera && prev->tick_ns != 0 && cur->tick_ns > prev->tick_ns &&
+                cur->tick_ns - prev->tick_ns <= R_TICK_GAP_NS) {
+            tcam = 1.0f + ctx.t; /* a tick ahead: where the latest tick's motion leads */
+        }
+        render_interp_setup(&pic_interp, cur, prev, ctx.t, tcam);
+        ctx.ip = &pic_interp;
+        pic_ctx = ctx;
+        pic_ctx_valid = 1;
+    } else {
+        ctx.t = 1.0f;
+    }
+    list.path_mask = s->draw_only;
+    build_timed(&ctx, cur);
+    memset(&u, 0, sizeof u);
+    u.screen_w = cur != NULL ? (float)cur->screen_w : 320.0f;
+    u.screen_h = cur != NULL ? (float)cur->screen_h : 240.0f;
+    if (cur != NULL) {
+        u.proj = cur->proj;
+    } else {
+        u.proj.h = 300.0f;
+        u.proj.ofs_x = 160.0f;
+        u.proj.ofs_y = 120.0f;
+    }
+    u.ps1_look = s->ps1_look;
+    u.filter = s->ps1_look ? RF_NEAREST : s->filter_3d;
+    u.near_z = 16.0f;
+    u.far_z = 1048576.0f;
+    u.wide = wide;
+    if (cur != NULL && cur->fog.on) {
+        u.fog = cur->fog;
+        if (!s->ps1_look) {
+            u.fog.far_z = u.fog.near_z + (u.fog.far_z - u.fog.near_z) * s->draw_distance;
+        }
+    }
+    render_draw_out_ms(backend, &out, &u, v->msaa, ms_clear);
+}
+
+/* the filter flags of a picture shown from VRAM (the PS1 look: nearest) */
+static int picture_flags(const RenderSettings *s) {
+    if (s->ps1_look) {
+        return 0;
+    }
+    return s->filter_picture == RF_BILINEAR ? R_VRAM_RECT_BILINEAR : s->filter_picture == RF_SHARP ? R_VRAM_RECT_SHARP : 0;
+}
+
+/* record `cur` into `target` at w x h, from its frame operation's base: cleared, over the last
+ * picture (target `keep_from`'s, or the target's own when it is `target`), the VRAM rectangle, or the
+ * saved screen (target `snap_from`). M2g: a pillarboxed record is drawn into the 4:3 box (v->box_w) between
+ * black bars */
+static int draw_record(int target, int w, int h, const RenderSettings *s, const RFrame *cur, const RFrame *prev,
+    uint64_t now_ns, int keep_from, int snap_from, const RView *v) {
+    static const float black[3] = { 0.0f, 0.0f, 0.0f };
+    float rgb[3] = { 0.0f, 0.0f, 0.0f };
+    int base = cur != NULL ? cur->base : R_BASE_CLEAR, keep = base == R_BASE_KEEP && keep_from == target;
+
+    use_vram(cur);
+    if (base == R_BASE_CLEAR && cur != NULL) {
+        rgb[0] = (float)cur->base_rgb[0] / 255.0f;
+        rgb[1] = (float)cur->base_rgb[1] / 255.0f;
+        rgb[2] = (float)cur->base_rgb[2] / 255.0f;
+    }
+    if (backend->begin(target, w, h, keep ? NULL : v->box_w > 0 ? black : rgb) != 0) {
+        return -1;
+    }
+    if (v->box_w > 0) {
+        backend->view(v->box_x, v->box_w, keep ? NULL : rgb);
+    }
+    if (base == R_BASE_KEEP && keep_from != target && keep_from >= 0) {
+        backend->blit(keep_from);
+    } else if (base == R_BASE_VRAM) {
+        backend->vram_rect(cur->base_rect[0], cur->base_rect[1], cur->base_rect[2], cur->base_rect[3],
+            (cur->base_24 ? R_VRAM_RECT_24 : 0) | picture_flags(s));
+    } else if (base == R_BASE_SNAPSHOT && snap_from >= 0) {
+        backend->blit(snap_from);
+    } else if (base == R_BASE_SNAPSHOT) {
+        /* M2f: no saved screen of ours (a state was loaded in a menu: the records are not in it): the saved
+         * screen as the game loaded it into the frame buffer, from the state's RAM (the PS1's 320x240) */
+        backend->vram_rect(cur->base_rect[0], cur->base_rect[1], cur->base_rect[2], cur->base_rect[3], picture_flags(s));
+    }
+    if (cur == NULL || !cur->clip_empty) {
+        /* (the multisampled 3D of a cleared, unboxed picture starts from the clear colour: no copy) */
+        draw_prims(s, cur, prev, now_ns, v, base == R_BASE_CLEAR && v->box_w == 0 ? rgb : NULL);
+    }
+    if (v->box_w > 0) {
+        backend->view(0, 0, NULL);
+    }
+    return 0;
+}
+
+/* the saved screen as slot `slot` draws it (built once per saved screen, at w x h: the 4:3 box of the
+ * pillarboxed menus): the target that holds it, or -1 */
+static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msaa) {
+    r_u32 id;
+    const RFrame *f = render_saved(&id);
+    int old = 2 + slot * 2 + slots[slot].snap, next = 2 + slot * 2 + (1 - slots[slot].snap);
+    RView v;
+
+    if (f == NULL) {
+        return -1;
+    }
+    if (slots[slot].snap_id == id && slots[slot].snap_w == w && slots[slot].snap_h == h) {
+        return old;
+    }
+    /* the newest picture when the game saved it, drawn as it was then (its VRAM copy), 4:3 */
+    v.wide = 1.0f;
+    v.box_x = 0;
+    v.box_w = 0;
+    v.msaa = msaa;
+    if (draw_record(next, w, h, s, f, NULL, 0, slot, slots[slot].snap_id != 0 ? old : -1, &v) != 0) {
+        return -1;
+    }
+    slots[slot].snap = 1 - slots[slot].snap;
+    slots[slot].snap_id = id;
+    slots[slot].snap_w = w;
+    slots[slot].snap_h = h;
+    return next;
+}
+
+/* a record draws the world (play, a shop, a dialogue over the live world) */
+static int has_world(const RFrame *f) {
+    r_u32 i;
+
+    for (i = 0; i < f->chunk_count; i++) {
+        if (render_chunk(f, i)->emitter == R_EMIT_WORLD) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* M2g: a record whose picture is 4:3 in a widescreen picture: the front end's (movies, the title, the logos,
+ * the opening text, the ending), a picture shown from VRAM (the loading picture), the menus and shops over
+ * the saved screen, the high-resolution menu pages, and any other without the world (the memory card
+ * screens, the window after a game over). A record drawn over the last picture with no world of its own
+ * keeps that picture's shape. Play (the world, the HUD at the edges) is widescreen. */
+static int record_pillar(const RFrame *cur, int slot) {
+    if (cur == NULL) {
+        return 1;
+    }
+    if (cur->front_end || cur->base == R_BASE_VRAM || cur->base == R_BASE_SNAPSHOT || cur->screen_w != 320) {
+        return 1;
+    }
+    if (has_world(cur)) {
+        return 0;
+    }
+    if (cur->base == R_BASE_KEEP || cur->clip_empty) {
+        return slots[slot].valid ? slots[slot].pillar : 1;
+    }
+    return 1;
+}
+
+/* a record (the newest, or `which`) into target `slot` (0 the picture, 1 the comparison's) at w x h, `wide`
+ * times as wide as a 4:3 picture of that height (M2g: Hor+; 1: 4:3) */
+static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_only, uint64_t now_ns, const RFrame *which,
+    float wide) {
+    RenderSettings s = render_settings;
+    const RFrame *cur = which != NULL ? which : render_latest(), *prev = which != NULL ? NULL : render_previous();
+    int snap = -1, pillar;
+    RView v;
+
+    s.ps1_look = ps1_look;
+    s.draw_only = draw_only;
+    if (cur != NULL && cur->base == R_BASE_KEEP && slots[slot].valid && slots[slot].shows == cur->index &&
+            slots[slot].w == w && slots[slot].h == h) {
+        return 0; /* drawn over the last picture once: the target holds it */
+    }
+    v.wide = ps1_look || wide < 1.0f ? 1.0f : wide;
+    v.msaa = !ps1_look && s.msaa > 1 ? s.msaa : 0;
+    v.box_w = 0;
+    v.box_x = 0;
+    pillar = v.wide > 1.0f && record_pillar(cur, slot);
+    if (pillar) {
+        v.box_w = (h * 4 + 1) / 3;
+        if (v.box_w < w) {
+            v.box_x = (w - v.box_w) / 2;
+        } else {
+            v.box_w = 0;
+        }
+    }
+    if (cur != NULL && cur->base == R_BASE_SNAPSHOT) {
+        snap = saved_screen(slot, v.box_w > 0 ? v.box_w : w, h, &s, v.msaa);
+    }
+    if (draw_record(slot, w, h, &s, cur, prev, now_ns, slot, snap, &v) != 0) {
+        return -1;
+    }
+    slots[slot].valid = cur != NULL;
+    slots[slot].shows = cur != NULL ? cur->index : 0;
+    slots[slot].w = w;
+    slots[slot].h = h;
+    slots[slot].pillar = pillar;
+    if (slot == 0 && s.debug == RENDER_DEBUG_VRAM) {
+        backend->vram_view();
+    }
+    return 0;
+}
+
+/* the OSD's line as an RGBA overlay at 320x240 (port/platform/osd.c draws into RGB rows) */
+static const unsigned char *osd_overlay(int *w, int *h) {
+    static unsigned char rgba[320 * 240 * 4];
+    int i;
+
+    if (port_state_osd_text() == NULL) {
+        return NULL;
+    }
+    memset(rgba, 1, sizeof rgba); /* a colour the OSD never draws */
+    port_osd_draw(rgba, 320, 240);
+    for (i = 0; i < 320 * 240; i++) {
+        unsigned char *p = &rgba[i * 4];
+
+        p[3] = p[0] == 1 && p[1] == 1 && p[2] == 1 ? 0 : 255;
+    }
+    *w = 320;
+    *h = 240;
+    return rgba;
+}
+
+/* M2g: the picture's shape for a window of target_w x target_h: the setting's ratio, or (auto) the
+ * window's when wider than 4:3, up to 32:9; the PS1 look: 4:3 */
+static double picture_aspect(int target_w, int target_h) {
+    double a;
+
+    if (render_settings.ps1_look) {
+        return 4.0 / 3.0;
+    }
+    a = render_settings.aspect > 0.0f ? (double)render_settings.aspect : (double)target_w / (double)target_h;
+    return a < 4.0 / 3.0 ? 4.0 / 3.0 : a > 32.0 / 9.0 ? 32.0 / 9.0 : a;
+}
+
+/* M2h: the picture log's tagged part: the first part of the creature in the lowest slot, and its pose */
+static int log_tag(double world[3], double screen[2], int *slot) {
+    const RFrame *cur = pic_ctx.cur;
+    const RChunk *best = NULL;
+    RPose cam, w;
+    int ok = 0;
+    r_u32 i;
+
+    for (i = 0; i < cur->chunk_count; i++) {
+        const RChunk *c = render_chunk(cur, i);
+
+        if (c->emitter == R_EMIT_MODEL && R_ID_KIND(c->id) == R_KIND_CREATURE && R_ID_PART(c->id) == 0 &&
+                render_chunk_rank(cur, i) == 0 && (best == NULL || R_ID_SLOT(c->id) < R_ID_SLOT(best->id))) {
+            best = c;
+        }
+    }
+    if (best == NULL ||
+            !render_model_pose(&pic_ctx, best, render_find_pair(pic_ctx.prev, best->emitter, best->id), &cam, &w, &ok) ||
+            !ok) {
+        return 0;
+    }
+    *slot = R_ID_SLOT(best->id);
+    world[0] = w.t[0];
+    world[1] = w.t[1];
+    world[2] = w.t[2];
+    screen[0] = cam.t[2] > 1.0 ? cur->proj.ofs_x + cur->proj.h * cam.t[0] / cam.t[2] : 0.0;
+    screen[1] = cam.t[2] > 1.0 ? cur->proj.ofs_y + cur->proj.h * cam.t[1] / cam.t[2] : 0.0;
+    return 1;
+}
+
+static void log_picture(uint64_t now_ns, double start_ms, double ms) {
+    const RInterp *ip = &pic_interp;
+    double tw[3] = { 0, 0, 0 }, ts[2] = { 0, 0 }, yaw = 0.0, q[4] = { 1, 0, 0, 0 };
+    int slot = -1, tag;
+    const RFrame *cur = render_latest();
+
+    if (picture_log == NULL) {
+        picture_log = fopen(picture_log_path, "w");
+        if (picture_log == NULL) {
+            port_log("[render] cannot write %s\n", picture_log_path);
+            picture_log_path = NULL;
+            return;
+        }
+        fprintf(picture_log, "# vblank picture_ns wall_ms cost_ms record t tcam on snap eye_x eye_y eye_z yaw_deg "
+                             "tag_slot tag_x tag_y tag_z tag_sx tag_sy qw qx qy qz (docs/M2_HIGHFPS.md)\n");
+    }
+    if (!pic_ctx_valid && cur != NULL) {
+        /* not interpolated (interpolation off, the PS1 look): the latest tick as it is */
+        static RenderSettings set;
+
+        set = render_settings;
+        memset(&pic_ctx, 0, sizeof pic_ctx);
+        pic_ctx.cur = cur;
+        pic_ctx.t = 1.0f;
+        pic_ctx.settings = &set;
+        pic_ctx.wide = 1.0f;
+        render_interp_setup(&pic_interp, cur, NULL, 1.0f, 1.0f);
+        pic_ctx.ip = &pic_interp;
+        pic_ctx_valid = pic_interp.cur.valid;
+    }
+    if (!pic_ctx_valid) {
+        fprintf(picture_log, "%u %llu %.4f %.4f %u 1 1 0 0 - - - - - - - - - - - - - -\n", port_vblank_count,
+            (unsigned long long)now_ns, start_ms, ms, cur != NULL ? cur->index : 0);
+        return;
+    }
+    if (ip->view.valid) {
+        yaw = atan2(ip->view.r[2][0], ip->view.r[2][2]) * 180.0 / 3.14159265358979;
+        render_rotation_quat(ip->view.r, q);
+    }
+    tag = log_tag(tw, ts, &slot);
+    fprintf(picture_log, "%u %llu %.4f %.4f %u %.5f %.5f %d %d %.2f %.2f %.2f %.4f", port_vblank_count,
+        (unsigned long long)now_ns, start_ms, ms, pic_ctx.cur->index, (double)ip->t, (double)ip->tcam, ip->on, ip->snap,
+        ip->view.eye[0], ip->view.eye[1], ip->view.eye[2], yaw);
+    if (tag) {
+        fprintf(picture_log, " %d %.2f %.2f %.2f %.3f %.3f", slot, tw[0], tw[1], tw[2], ts[0], ts[1]);
+    } else {
+        fprintf(picture_log, " - - - - - -");
+    }
+    fprintf(picture_log, " %.7f %.7f %.7f %.7f\n", q[0], q[1], q[2], q[3]);
+}
+
+/* M2h: pictures presented so far (the platform's pacing reads it) */
+unsigned long render_pictures_presented(void) {
+    return pictures_presented;
+}
+
+void render_finish(void) {
+    if (backend != NULL) {
+        backend->finish();
+    }
+}
+
+void render_present(unsigned int fbo, int target_w, int target_h, uint64_t now_ns) {
+    int vw, vh, w, h, ow = 0, oh = 0, ss, ov_w;
+    const unsigned char *osd;
+    const RFrame *cur = render_latest();
+    double a, t0 = 0.0;
+
+    if (backend == NULL || target_w <= 0 || target_h <= 0) {
+        return;
+    }
+    stats_init();
+    pic_ctx_valid = 0;
+    if (build_stats.on > 0 || picture_log_path != NULL) {
+        backend->finish();
+        t0 = stats_now_ms();
+    }
+    /* the picture: 4:3, or (M2g) wider, Hor+, fitted into the window */
+    a = picture_aspect(target_w, target_h);
+    if ((double)target_w > (double)target_h * a + 0.5) {
+        vh = target_h;
+        vw = (int)((double)target_h * a + 0.5);
+    } else {
+        vw = target_w;
+        vh = (int)((double)target_w / a + 0.5);
+    }
+    ss = render_settings.ps1_look || render_settings.supersample < 1 ? 1 : render_settings.supersample;
+    if (render_settings.ps1_look) {
+        w = cur != NULL ? cur->screen_w : 320;
+        h = cur != NULL ? cur->screen_h : 240;
+    } else if (render_settings.scale > 0) {
+        h = render_settings.scale * 240 * ss;
+        w = (int)((double)h * a + 0.5);
+    } else {
+        w = vw * ss;
+        h = vh * ss;
+    }
+    if (draw_picture(0, w, h, render_settings.ps1_look, render_settings.draw_only, now_ns, NULL,
+            render_settings.ps1_look ? 1.0f : (float)((double)w / ((double)h * 4.0 / 3.0))) != 0) {
+        return;
+    }
+    osd = osd_overlay(&ow, &oh);
+    ov_w = (vh * 4 + 1) / 3;
+    backend->present(fbo, target_w, target_h, (target_w - vw) / 2, (target_h - vh) / 2, vw, vh,
+        render_settings.ps1_look, osd, ow, oh, ov_w < vw ? (vw - ov_w) / 2 : 0, ov_w < vw ? ov_w : vw);
+    pictures_presented++;
+    if (pic_ctx_valid) {
+        pictures_interpolated += pic_interp.on;
+        pictures_snapped += pic_interp.snap;
+    }
+    if (dump_pictures_dir != NULL && port_vblank_count >= dump_pictures_from && port_vblank_count <= dump_pictures_to) {
+        /* M2h: every picture presented in the window, at its internal resolution (target 0, resolved), named by
+         * its vblank and its time (microseconds) */
+        char path[1024];
+        int pw, ph;
+        static int made;
+
+        if (!made) {
+            made = 1;
+            make_dir(dump_pictures_dir);
+        }
+        if (ensure_pixels(slots[0].w, slots[0].h) == 0 && backend->read_rgba(0, pixels, PIXELS_MAX, &pw, &ph) == 0) {
+            snprintf(path, sizeof path, "%s/pic_%06u_%012llu.png", dump_pictures_dir, port_vblank_count,
+                (unsigned long long)(now_ns / 1000ull));
+            if (render_write_png(path, pixels, pw, ph) != 0) {
+                port_log("[render] cannot write %s\n", path);
+            }
+        }
+    }
+    if (picture_log_path != NULL) {
+        backend->finish();
+        log_picture(now_ns, t0, stats_now_ms() - t0);
+    }
+    if (build_stats.on > 0) {
+        double ms;
+
+        backend->finish();
+        ms = stats_now_ms() - t0;
+        build_stats.frames++;
+        build_stats.frame_ms += ms;
+        build_stats.frame_max = ms > build_stats.frame_max ? ms : build_stats.frame_max;
+        build_stats.frame_w = w;
+        build_stats.frame_h = h;
+    }
+}
+
+/* ---- native frame dumps and the comparison ------------------------------------------------------ */
+
+static void compare_picture(unsigned int n) {
+    int ow, oh, nw = 0, nh = 0, fe;
+    RCompareStats s;
+    char path[1024];
+
+    /* (M2e: the pictures the oracle was given no primitive for, the loading screen's, are frame
+     * operations native draws too: compared like the rest) */
+    if (!render_latest() || !gpu_display_rgba(pixels2, &ow, &oh)) {
+        cmp.skipped++;
+        return;
+    }
+    if (draw_picture(1, ow, oh, 1, render_settings.draw_only, 0, render_displayed(), 1.0f) != 0 || backend->read_rgba(1, pixels, PIXELS_MAX, &nw, &nh) != 0) {
+        cmp.skipped++;
+        return;
+    }
+    render_compare_rgba(pixels2, pixels, nw, nh, &s, heat);
+    /* (M2f: the front-end programs' pictures are native too: counted with the rest, and also apart) */
+    fe = port_program_current != 3;
+    if (fe) {
+        cmp.fe_pictures++;
+        cmp.fe_over += s.off_share > render_settings.compare_limit;
+    }
+    cmp.pictures++;
+    if (s.off_share > cmp.worst) {
+        cmp.worst = s.off_share;
+        cmp.worst_frame = n;
+    }
+    if (cmp.log == NULL) {
+        snprintf(path, sizeof path, "%s/compare.txt", render_settings.compare_dir);
+        cmp.log = fopen(path, "w");
+        if (cmp.log != NULL) {
+            fprintf(cmp.log, "# frame w h same near off off_edge off_share frontend (oracle vs native, 1x PS1 look; "
+                             "frontend 1: a front-end program's picture)\n");
+        }
+    }
+    if (cmp.log != NULL) {
+        fprintf(cmp.log, "%u %d %d %ld %ld %ld %ld %.5f %d\n", n, nw, nh, s.same, s.one_step, s.off, s.off_edge, s.off_share,
+            fe);
+    }
+    if (s.off_share > render_settings.compare_limit) {
+        cmp.over++;
+        if (cmp.written < 50) {
+            cmp.written++;
+            snprintf(path, sizeof path, "%s/frame_%06u_oracle.png", render_settings.compare_dir, n);
+            render_write_png(path, pixels2, nw, nh);
+            snprintf(path, sizeof path, "%s/frame_%06u_native.png", render_settings.compare_dir, n);
+            render_write_png(path, pixels, nw, nh);
+            snprintf(path, sizeof path, "%s/frame_%06u_heat.png", render_settings.compare_dir, n);
+            render_write_png(path, heat, nw, nh);
+        }
+    }
+}
+
+static void compare_report(void) {
+    if (render_settings.compare_dir == NULL) {
+        return;
+    }
+    if (cmp.log != NULL) {
+        fclose(cmp.log);
+        cmp.log = NULL;
+    }
+    port_log("[render] compare: %u pictures, %u over the limit (%.3f), %u skipped; worst %.5f at frame %u; "
+             "front end: %u pictures, %u over\n",
+        cmp.pictures, cmp.over, render_settings.compare_limit, cmp.skipped, cmp.worst, cmp.worst_frame, cmp.fe_pictures,
+        cmp.fe_over);
+}
+
+static void stats_report(void) {
+    if (build_stats.on > 0 && build_stats.pictures > 0) {
+        port_log("[render] build: %ld pictures, %.4f ms mean, %.3f ms max, %.0f primitives mean; record %.1f KiB mean, %.1f KiB max\n",
+            build_stats.pictures, build_stats.total_ms / (double)build_stats.pictures, build_stats.max_ms,
+            build_stats.prims / (double)build_stats.pictures, build_stats.rec_bytes / (double)build_stats.pictures / 1024.0,
+            build_stats.rec_max / 1024.0);
+        build_stats.pictures = 0;
+    }
+    if (build_stats.on > 0 && build_stats.frames > 0) {
+        port_log("[render] present: %ld pictures at %dx%d (msaa %d, supersample %d), %.3f ms mean, %.3f ms max to the GPU's "
+                 "finish\n",
+            build_stats.frames, build_stats.frame_w, build_stats.frame_h, render_settings.ps1_look ? 0 : render_settings.msaa,
+            render_settings.ps1_look ? 1 : render_settings.supersample, build_stats.frame_ms / (double)build_stats.frames,
+            build_stats.frame_max);
+        build_stats.frames = 0;
+    }
+}
+
+/* M2h: how many pictures were presented and interpolated (at exit) */
+static void pictures_report(void) {
+    if (render_settings.mode == RENDER_NATIVE && pictures_presented > 0) {
+        port_log("[render] pictures: %lu presented, %lu interpolated, %lu snapped (interpolate %d%s)\n",
+            pictures_presented, pictures_interpolated, pictures_snapped,
+            render_settings.interpolate && !render_settings.ps1_look, render_settings.ps1_look ? ", the PS1 look" : "");
+    }
+}
+
+void render_report(void) {
+    compare_report();
+    stats_report();
+    pictures_report();
+}
+
+void render_frame_shown(unsigned int n) {
+    char path[1024];
+    int w, h;
+
+    if (backend == NULL) {
+        return;
+    }
+    if (render_settings.compare_dir != NULL && n % (unsigned int)render_settings.compare_every == 0) {
+        compare_picture(n);
+    } else if (render_settings.compare_dir != NULL) {
+        /* the pictures between the compared ones are drawn too (not read back): a picture drawn over
+         * the last one (R_BASE_KEEP: the loading screen, the menus) needs the one before it */
+        int ow, oh;
+
+        if (render_latest() && gpu_display_rgba(pixels2, &ow, &oh)) {
+            draw_picture(1, ow, oh, 1, render_settings.draw_only, 0, render_displayed(), 1.0f);
+        }
+    }
+    if (render_settings.mode == RENDER_NATIVE && port_options.dump_frames != NULL) {
+        int every = port_options.dump_every > 0 ? port_options.dump_every : 1;
+
+        if (n % (unsigned int)every != 0) {
+            return;
+        }
+        {
+            static int made;
+
+            if (!made) {
+                made = 1;
+                make_dir(port_options.dump_frames); /* when missing; an error shows at the first write */
+            }
+        }
+        /* the native picture at its internal resolution (target 0, as last presented; resolved) */
+        if (ensure_pixels(slots[0].w, slots[0].h) == 0 && backend->read_rgba(0, pixels, PIXELS_MAX, &w, &h) == 0) {
+            snprintf(path, sizeof path, "%s/frame_%06u.png", port_options.dump_frames, n);
+            if (render_write_png(path, pixels, w, h) != 0) {
+                port_log("[render] cannot write %s\n", path);
+            }
+        }
+    }
+}

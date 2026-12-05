@@ -39,6 +39,11 @@ CONTEXTS = [
     ("world_draw", "world", "map blocks"),
 ]
 
+# The classes the native renderer (port/render, --renderer native) draws itself: a site of any other class
+# still needs the oracle, and the "not native yet" table counts it (the M2 phases shrink it; port/gpu goes
+# when it is empty on every schedule: docs/M2_RENDERER_PLAN.md section 4, "Census gate").
+NATIVE = {"world", "model", "effect", "2D", "static", "VRAM trick", "front end"}  # M2c, M2d, M2e (effects, 2D, the loading screen's darken), M2f (the front end)
+
 # functions whose file the definition scan cannot place (defined through a macro or a local header)
 NAME_CLASS = {"quad_add_at_depth": "2D"}
 
@@ -230,15 +235,26 @@ def main():
     t = sum(grand.values())
     out.append("| **all** | %d | %s | %d | %s |" % (gw, " | ".join(str(grand[c]) for c in classes), t,
                                                     "%.0f" % (t / gw) if gw else "-"))
+    out.append("\n### Not native yet (primitives of the classes --renderer native does not draw; native: %s)\n"
+               % ", ".join(sorted(NATIVE)))
+    rest = [c for c in classes if c not in NATIVE]
+    out.append("| schedule | native | not native | " + " | ".join(rest) + " |")
+    out.append("|---|---:|---:|" + "---:|" * len(rest))
+    for sched, (walks, totals) in per_sched.items():
+        out.append("| %s | %d | %d | %s |" % (sched, sum(totals[c] for c in NATIVE), sum(totals[c] for c in rest),
+                                              " | ".join(str(totals[c]) for c in rest)))
+    out.append("| **all** | %d | %d | %s |" % (sum(grand[c] for c in NATIVE), sum(grand[c] for c in rest),
+                                                " | ".join(str(grand[c]) for c in rest)))
     out.append("\n### Draw sites (all schedules)\n")
-    out.append("| class | context | how | site | primitives | most in one walk | kinds | schedules |")
-    out.append("|---|---|---|---|---:|---:|---|---:|")
+    out.append("| class | context | how | site | native | primitives | most in one walk | kinds | schedules |")
+    out.append("|---|---|---|---|---|---:|---:|---|---:|")
     for key, s in sorted(sites.items(), key=lambda kv: (classes.index(kv[1]["class"]) if kv[1]["class"] in classes
                                                       else 99, -kv[1]["count"])):
         how, site, ctx = key
         kinds = ", ".join("%s %d" % (OPS.get(o, "%02x" % o), c) for o, c in s["ops"].most_common())
-        out.append("| %s | %s | %s | `%s` | %d | %d | %s | %d |" % (s["class"], s["context"] or "-", how, site,
-                                                                 s["count"], s["max"], kinds, len(s["scheds"])))
+        out.append("| %s | %s | %s | `%s` | %s | %d | %d | %s | %d |" % (
+            s["class"], s["context"] or "-", how, site, "yes" if s["class"] in NATIVE else "no", s["count"], s["max"],
+            kinds, len(s["scheds"])))
     out.append("\n### VRAM transfers (all schedules)\n")
     out.append("| call | game function | calls | pixels | schedules |")
     out.append("|---|---|---:|---:|---:|")

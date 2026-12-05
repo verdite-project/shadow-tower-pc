@@ -12,7 +12,11 @@ port/platform/   host side: main, logging and crashes, disc image, host buffers,
                  SDL3: the window and GL context (offscreen with --headless), events, pad input,
                  showing frames, real-time pacing (port/include/port/platform.h); the game's
                  fiber, save states, quick saves, the on-screen line (docs/SAVE_STATES.md)
-port/gpu/        TEMPORARY (M1): the reference renderer, a software PS1 GPU and its VRAM
+port/gpu/        TEMPORARY (M1): the reference renderer (the oracle), a software PS1 GPU
+port/render/     the native renderer (M2, docs/M2_CORE.md): the VRAM store (the game's texture
+                 memory, which the oracle draws into too), frame records filled by the decomp's
+                 KF_PORT_HOOK sites, the record -> draw pipeline, the GL 3.3 / GLES 3.0 backend,
+                 the oracle comparison; --renderer native|oracle (oracle by default)
 port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
 port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
 port/spu/        the SPU (docs/AUDIO.md)
@@ -130,7 +134,7 @@ without a trace the hook returns at once.
 | LIBETC | `VSync`, `ResetCallback`, `StopCallback` |
 | LIBAPI, LIBCARD | events and root counter callbacks; the BIOS's memory card and its file system on an image file (`--card`, `port/sdk/card.c`), else no card (every access times out) |
 | LIBPAD | a digital pad on port 1: the keyboard and the first gamepad (`port/platform`), nothing when headless, or the presses of a schedule in the comparison build (`--input`, which wins) |
-| LIBGPU | the reference renderer's VRAM (`port/gpu`): transfers with the PS1's wrapping and mask rules; `DrawOTag` and `DrawPrim` draw at once (the PS1 drew while the CPU went on; the game waits with `DrawSync` before it reuses a packet); `PutDrawEnv` sends the drawing area, offset, mode, window and background clear as GP0 words; `PutDispEnv` sets the area shown |
+| LIBGPU | the VRAM store (`port/render/vram_store.c`): transfers with the PS1's wrapping and mask rules; `DrawOTag` and `DrawPrim` draw at once (the PS1 drew while the CPU went on; the game waits with `DrawSync` before it reuses a packet); `PutDrawEnv` sends the drawing area, offset, mode, window and background clear as GP0 words; `PutDispEnv` sets the area shown. With `--renderer native` the OTs and DrawPrim items are not drawn (the native renderer draws from frame records); fills, clears and transfers still are |
 | LIBSND, LIBSPU | (M1) retail's Psy-Q 4.2 voice manager over the SPU of `port/spu`: register writes deferred to the once-per-vblank flush, retail's voice allocation, volume and pitch math, key status, reverb, VAB loading (`SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` returns -2 until the body is all sent). docs/AUDIO.md |
 | LIBPRESS (MDEC) | stubs |
 | LIBGTE, DMPSX | the C GTE (`port/gte`): every COP2 command bit-exact, LIBGTE as literal translations of the retail routines. The game's DMPSX macros store into `POLY_*` members by name (`STGTE_HAVE_LIBGPU`), and `RCpoly*` link primitives into the OT with the same 24-bit link as `setaddr` (`stgte_prim_addr`, set by `ResetGraph`) |

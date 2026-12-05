@@ -10,6 +10,7 @@
 #include <LIBGTE.H>
 #include <MEMORY.H>
 #include <port/stubs.h>
+#include <port/render_record.h>
 #include "../gpu/gpu.h"
 #ifdef PORT_DRAW_CENSUS /* the comparison build (tools/draw-census) */
 #include <port/draw_census.h>
@@ -22,14 +23,17 @@ typedef __typeof__(sizeof(0)) usize; /* size_t, without the host headers */
 
 int LoadImage(RECT *rect, u_long *p) {
     CENSUS_VRAM(CENSUS_LOAD, rect);
+    render_note_vram_write(R_VRAM_LOAD, rect->x, rect->y, rect->w, rect->h, p, 0, 0);
     if (rect->w > 0 && rect->h > 0) {
         gpu_load_image(rect->x, rect->y, rect->w, rect->h, (const unsigned short *)p);
     }
+    render_note_vram_done(rect->x, rect->y, rect->w, rect->h);
     return 0;
 }
 
 int StoreImage(RECT *rect, u_long *p) {
     CENSUS_VRAM(CENSUS_STORE, rect);
+    render_note_store_image(rect->x, rect->y, rect->w, rect->h, p);
     if (rect->w > 0 && rect->h > 0) {
         gpu_store_image(rect->x, rect->y, rect->w, rect->h, (unsigned short *)p);
     }
@@ -38,9 +42,11 @@ int StoreImage(RECT *rect, u_long *p) {
 
 int MoveImage(RECT *rect, int dx, int dy) {
     CENSUS_VRAM(CENSUS_MOVE, rect);
+    render_note_vram_write(R_VRAM_MOVE, dx, dy, rect->w, rect->h, NULL, rect->x, rect->y);
     if (rect->w > 0 && rect->h > 0) {
         gpu_move_image(rect->x, rect->y, rect->w, rect->h, dx, dy);
     }
+    render_note_vram_done(dx, dy, rect->w, rect->h);
     return 0;
 }
 
@@ -91,7 +97,9 @@ static void clear_image(const RECT *rect, u_long color) {
 
 int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
     CENSUS_VRAM(CENSUS_CLEAR, rect);
+    render_note_vram_write(R_VRAM_CLEAR, rect->x, rect->y, rect->w, rect->h, NULL, r | g << 8 | b << 16, 0);
     clear_image(rect, (u_long)r | (u_long)g << 8 | (u_long)b << 16);
+    render_note_vram_done(rect->x, rect->y, rect->w, rect->h);
     return 0;
 }
 
@@ -107,7 +115,9 @@ int StoreImage2(RECT *rect, u_long *p) {
 
 int ClearImage2(RECT *rect, u_char r, u_char g, u_char b) {
     CENSUS_VRAM(CENSUS_CLEAR2, rect);
+    render_note_vram_write(R_VRAM_CLEAR, rect->x, rect->y, rect->w, rect->h, NULL, r | g << 8 | b << 16, 0);
     clear_image(rect, 0x80000000u | (u_long)r | (u_long)g << 8 | (u_long)b << 16);
+    render_note_vram_done(rect->x, rect->y, rect->w, rect->h);
     return 0;
 }
 
@@ -144,11 +154,27 @@ int DrawSync(int mode) {
  * drew it while the CPU went on. The game waits with DrawSync before it touches the packets
  * again, so nothing it can see differs. */
 void DrawOTag(u_long *p) {
-    gpu_draw_otag(p);
+    volatile char here = 0;
+
+    /* the native renderer's record of the table's 2D (whatever renderer is shown: it runs on the game's
+     * stack and must do the same work either way) */
+    render_rec_ot(p, (const void *)&here);
+    if (render_oracle_draws()) {
+        gpu_draw_otag(p);
+    } else if (gpu_census_walk_hook) {
+        gpu_census_otag(p); /* --renderer native: the census still counts what was built (nothing drawn) */
+    }
 }
 
+/* The front end's primitives (STR, TITLE, OPTXT, END). The native renderer records each (whatever renderer
+ * is shown, as DrawOTag's walk) before the oracle draws it. */
 void DrawPrim(void *p) {
-    gpu_draw_prim(p);
+    render_rec_draw_prim(p);
+    if (render_oracle_draws()) {
+        gpu_draw_prim(p);
+    } else {
+        gpu_census_prim(p); /* the draw census counts it all the same (--renderer native) */
+    }
 }
 
 /* GP0(E2h)'s window from a RECT (0 for none) */
@@ -189,6 +215,9 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
         }
         code[n++] = ((u_long)(u_short)h << 16) | (u_short)w;
     }
+    /* (noted before the clear lands in VRAM: the front end's record of the last picture is closed first) */
+    render_note_draw_env(env->clip.x, env->clip.y, env->clip.w, env->clip.h, env->ofs[0], env->ofs[1], (unsigned int)code[3],
+        env->isbg, env->r0, env->g0, env->b0);
     gpu_gp0((const unsigned int *)code, n);
     return env;
 }
@@ -199,6 +228,7 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
  * frame (counted, and dumped with --dump-frames). */
 DISPENV *PutDispEnv(DISPENV *env) {
     gpu_set_display(env->disp.x, env->disp.y, env->disp.w, env->disp.h, env->isinter, env->isrgb24);
+    render_note_display(env->disp.x, env->disp.y, env->disp.w, env->disp.h, env->isrgb24);
     gpu_frame_shown();
     return env;
 }
@@ -270,6 +300,7 @@ void AddPrim(void *ot, void *p) {
 }
 
 void AddPrims(void *ot, void *p0, void *p1) {
+    render_note_add_prims(ot, p0, p1);
     addPrims(ot, p0, p1);
 }
 

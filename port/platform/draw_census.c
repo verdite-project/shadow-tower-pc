@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include <port/draw_census.h>
+#include <port/render_record.h>
 #include "../gpu/gpu.h"
 
 #define STACK_MAX 1024
@@ -441,6 +442,78 @@ static void census_write(void) {
         fprintf(f, " %llu %llu\n", (unsigned long long)vram[v].calls, (unsigned long long)vram[v].pixels);
     }
     fclose(f);
+}
+
+/* ---- the native renderer's comparison harness (port/render, --render-compare --draw-only) ----
+ * The draw path (R_PATH_* of port/include/port/render_record.h) of a primitive the oracle is about
+ * to draw, from its chain as census.py classifies it: the first drawer context met walking out
+ * (the hands, creatures, objects, ground items: model; effects and placements: effect; world_draw:
+ * world), else 2D for any other ST.EXE function (the menus, HUD, text, fades), the front end for a
+ * DrawPrim with no ST.EXE function on the stack, and "other" for a primitive no one claims (the
+ * loading screen's static darken). */
+void world_draw_creatures(void);
+void world_draw_objects(void);
+void world_draw_ground_items(void);
+void world_draw_effects_placements(void); /* (addresses only) */
+
+static int chain_path(int c) {
+    static const struct {
+        const void *fn;
+        int path;
+    } contexts[] = {
+        { (const void *)player_draw_equipment_model, R_PATH_MODEL },
+        { (const void *)world_draw_creatures, R_PATH_MODEL },
+        { (const void *)world_draw_objects, R_PATH_MODEL },
+        { (const void *)world_draw_ground_items, R_PATH_MODEL },
+        { (const void *)world_draw_effects_placements, R_PATH_EFFECT },
+        { (const void *)world_draw, R_PATH_WORLD },
+    };
+    size_t k;
+    int i;
+
+    for (k = 0; k < sizeof contexts / sizeof contexts[0]; k++) {
+        for (i = 0; i < CHAIN_LEN; i++) {
+            if (chains[c].fn[i] == contexts[k].fn) {
+                return contexts[k].path;
+            }
+        }
+    }
+    return chains[c].fn[0] != NULL ? R_PATH_2D : -1;
+}
+
+int port_census_prim_path(const void *prim, int from_drawprim) {
+    int found = 0, fn, path;
+
+    if (census_state <= 0) {
+        return R_PATH_OTHER;
+    }
+    if (from_drawprim) {
+        sample();
+        path = chain_path(top());
+        return path >= 0 ? path : R_PATH_FRONTEND;
+    }
+    fn = range_find((uintptr_t)prim, &found);
+    path = found ? chain_path(fn) : -1;
+    return path >= 0 ? path : R_PATH_OTHER;
+}
+
+/* the census's tracking on without its output file (the classifier above needs the owner map) */
+void port_census_track(void) {
+    if (census_state <= 0 && !(getenv("ST_DRAW_CENSUS") && *getenv("ST_DRAW_CENSUS"))) {
+        Chain none;
+
+        census_state = 1;
+        census_path = NULL;
+        memset(&none, 0, sizeof none);
+        (void)chain_intern(&none); /* chain 0 */
+        owner_init();
+        prim_cap = 1 << 14;
+        prims = calloc(prim_cap, sizeof *prims);
+        gpu_census_prim_hook = census_prim;
+        gpu_census_walk_hook = census_walk;
+    } else {
+        (void)census_on();
+    }
 }
 
 /* called once at start-up by the platform layer (comparison build) */

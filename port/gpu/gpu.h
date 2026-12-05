@@ -12,15 +12,18 @@
 #ifndef PORT_GPU_H
 #define PORT_GPU_H
 
-#define GPU_VRAM_W 1024
-#define GPU_VRAM_H 512
+#include "../render/vram_store.h"
+
+#define GPU_VRAM_W VRAM_STORE_W
+#define GPU_VRAM_H VRAM_STORE_H
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* VRAM: 1024x512 pixels, bit 15 the mask bit, then 5 bits each of blue, green, red */
-extern unsigned short gpu_vram[GPU_VRAM_W * GPU_VRAM_H];
+/* VRAM: 1024x512 pixels, bit 15 the mask bit, then 5 bits each of blue, green, red. It lives in
+ * port/render/vram_store.c (M2), which outlives the oracle. */
+#define gpu_vram vram_store
 
 /* GP1(00h): the drawing state and the display back to power-on (VRAM is kept) */
 void gpu_reset(void);
@@ -47,10 +50,17 @@ void gpu_draw_prim(const void *prim);
  * links are 24 bits, as setaddr() and the game's own OT macros store them: the low 24 bits
  * of the host address. gpu_link.c finds the host address they belong to. */
 void gpu_draw_otag(const void *start);
+/* the same walk for the draw census alone: nothing is drawn (--renderer native) */
+void gpu_census_otag(const void *start);
+void gpu_census_prim(const void *prim);
 /* the draw census (comparison build only, port/include/port/draw_census.h): called for each
  * primitive packet drawn (from_drawprim 0: an OT walk) and at the start of each OT walk */
 extern void (*gpu_census_prim_hook)(const void *prim, int from_drawprim);
 extern void (*gpu_census_walk_hook)(void);
+/* port/render's comparison harness: when set, a primitive is drawn only if it returns nonzero
+ * (--render-compare with --draw-only: the oracle draws only the paths being compared) */
+extern int (*gpu_prim_filter)(const void *prim, int from_drawprim);
+extern unsigned long gpu_prims_given;
 
 /* the display (GP1(05h)..(08h)): the VRAM area shown, its size, 480-line interlace and
  * 24-bit colour; and GP1(03h) */

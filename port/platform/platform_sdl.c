@@ -18,6 +18,7 @@
 #include "../gpu/gpu.h"
 #include "keys.h"
 #include "present_gl.h"
+#include "../render/render.h"
 
 /* The PS1's NTSC vblank: 263 lines of 3,413 clocks at 53.693175 MHz, 59.826 Hz. It is the simulated
  * vblank the SPU renders 737.24 samples for (port/audio/audio.h, AUDIO_VBLANK_NUM/DEN), so paced at
@@ -40,6 +41,16 @@ static unsigned int last_shown = ~0u;
 static Uint64 pace_start;
 static unsigned int pace_vblanks;
 static int fast_forward;
+static Uint64 picture_ns;          /* the time of the picture being shown: real, or simulated headless */
+static unsigned int render_shown = ~0u; /* the frames-shown count the native renderer last saw */
+/* M2h, the display loop (docs/M2_HIGHFPS.md): how long a picture takes from its start until the next could start
+ * (with vsync the swap's wait: the display's refresh), a running mean; and its numbers for the exit line */
+static Uint64 picture_cost_ns = 4000000;
+static Uint64 last_picture_start;
+static struct {
+    unsigned long vblanks, pictures, dropped, late_vblanks;
+    Uint64 first_ns, last_ns;
+} loop_stats;
 
 /* LIBPAD's bits */
 enum {
@@ -106,13 +117,20 @@ static int create_gl(int hidden) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
             tries[i].es ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-        window = SDL_CreateWindow("Shadow Tower (M1 reference renderer)", 960, 720,
-            SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE));
+        window = SDL_CreateWindow(render_settings.mode == RENDER_NATIVE ? "Shadow Tower (native renderer)"
+                                                                       : "Shadow Tower (M1 reference renderer)",
+            render_settings.window_w > 0 ? render_settings.window_w : 1280,
+            render_settings.window_h > 0 ? render_settings.window_h : 720,
+            SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE) |
+                (!hidden && render_settings.fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
         if (window == NULL) {
             continue;
         }
         gl = SDL_GL_CreateContext(window);
         if (gl != NULL && SDL_GL_MakeCurrent(window, gl) && present_gl_init(tries[i].es) == 0) {
+            /* the native renderer on the same context (port/render; it is drawn with --renderer native
+             * and beside the oracle with --render-compare) */
+            (void)render_init(tries[i].es);
             return 0;
         }
         if (gl != NULL) {
@@ -140,12 +158,16 @@ int platform_init(int flags) {
             }
         }
         sdl_up = 1;
-        if (create_gl(1) == 0 && present_gl_offscreen() == 0) {
+        /* (the offscreen picture: --window's size, else 640x480) */
+        if (create_gl(1) == 0 &&
+                present_gl_offscreen(render_settings.window_w > 0 ? render_settings.window_w : 640,
+                    render_settings.window_h > 0 ? render_settings.window_h : 480) == 0) {
             gl_ready = 1;
         } else {
             port_log("[platform] headless without a GL context (%s): frames are dumped from VRAM only\n",
                 SDL_GetError());
         }
+        pace_start = SDL_GetTicksNS(); /* (--realtime: paced like a window) */
         return 0;
     }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -158,7 +180,8 @@ int platform_init(int flags) {
         return -1;
     }
     gl_ready = 1;
-    SDL_GL_SetSwapInterval(1);
+    /* M2h: vsync (the default: one picture per display refresh) or not (the frame cap, or as many as it draws) */
+    SDL_GL_SetSwapInterval(render_settings.vsync ? 1 : 0);
     pace_start = SDL_GetTicksNS();
     return 0;
 }
@@ -292,6 +315,20 @@ void platform_present(void) {
     if (!gl_ready) {
         return;
     }
+    if (render_settings.mode == RENDER_NATIVE) {
+        unsigned int fbo = 0;
+
+        if (headless) {
+            fbo = present_gl_target(&w, &h);
+        } else {
+            SDL_GetWindowSizeInPixels(window, &w, &h);
+        }
+        render_present(fbo, w, h, picture_ns);
+        if (!headless) {
+            SDL_GL_SwapWindow(window);
+        }
+        return;
+    }
     if (headless) {
         present_gl_draw(0, 0);
         return;
@@ -319,6 +356,70 @@ static void pace(void) {
     }
 }
 
+/* a new frame shown: native --dump-frames, --render-compare (on the host's stack, after the first picture of
+ * the vblank) */
+static void frame_shown(unsigned int shown) {
+    if (gl_ready && shown != render_shown) {
+        if (render_shown != ~0u || shown > 0) {
+            render_frame_shown(shown - 1);
+        }
+        render_shown = shown;
+    }
+}
+
+/* M2h: pictures between the game's ticks are interpolated: native, not the PS1 look (20 fps), interpolation on */
+static int high_rate(void) {
+    return gl_ready && render_settings.mode == RENDER_NATIVE && render_settings.interpolate && !render_settings.ps1_look;
+}
+
+/* M2h, the display loop: while the host waits for the next simulated vblank, a picture per display refresh (vsync),
+ * or per frame_cap period, or as many as it draws, each at its real time (the renderer interpolates from the
+ * records' timestamps). The first picture of a vblank is always drawn; a later one is dropped when it would end
+ * after the next vblank is due (a late picture would hold the game back). */
+static void display_loop(unsigned int shown) {
+    Uint64 due = pace_start + vblank_time_ns(pace_vblanks + 1);
+    Uint64 cap_ns = render_settings.frame_cap > 0 ? 1000000000ull / (Uint64)render_settings.frame_cap : 0;
+    int n = 0;
+
+    loop_stats.vblanks++;
+    for (;;) {
+        Uint64 now = SDL_GetTicksNS(), start = now, end;
+
+        if (cap_ns != 0 && last_picture_start != 0 && last_picture_start + cap_ns > start) {
+            start = last_picture_start + cap_ns; /* the frame cap's next slot */
+        }
+        if (n > 0 && start + picture_cost_ns > due) {
+            if (start < due) {
+                loop_stats.dropped++; /* (there was time to start one, not to finish it) */
+            }
+            break;
+        }
+        if (n == 0 && now > due) {
+            loop_stats.late_vblanks++; /* the game's slice ran past the vblank: one picture, then on */
+        }
+        if (start > now) {
+            SDL_DelayPrecise(start - now);
+            now = SDL_GetTicksNS();
+            start = now;
+        }
+        picture_ns = start;
+        platform_present();
+        /* wait for the GPU (and with vsync the swap's refresh): the next picture's time is then the display's */
+        render_finish();
+        end = SDL_GetTicksNS();
+        picture_cost_ns = (picture_cost_ns * 7 + (end - start)) / 8;
+        last_picture_start = start;
+        loop_stats.pictures++;
+        if (loop_stats.first_ns == 0) {
+            loop_stats.first_ns = start;
+        }
+        loop_stats.last_ns = start;
+        if (n++ == 0) {
+            frame_shown(shown);
+        }
+    }
+}
+
 void platform_vblank(void) {
     unsigned int shown;
 
@@ -327,17 +428,51 @@ void platform_vblank(void) {
     }
     platform_pump();
     shown = gpu_frames_shown();
-    if (headless) {
+    if (headless && !render_settings.realtime) {
+        /* the native renderer's clock: each frame record is stamped with the time of the vblank that closed it
+         * (headless: simulated time, so runs repeat exactly) */
+        picture_ns = vblank_time_ns(port_vblank_count);
+        render_records_stamp(picture_ns);
+        if (gl_ready && render_settings.mode == RENDER_NATIVE && render_settings.display_hz > 0) {
+            /* M2h: a simulated display at display_hz: a picture at each of its refreshes until the next vblank
+             * (deterministic: a one-picture glitch reproduces; with interpolation off or the PS1 look the same
+             * picture repeats, as a real display shows 20 fps) */
+            Uint64 hz = (Uint64)render_settings.display_hz, end = vblank_time_ns(port_vblank_count + 1);
+            Uint64 k = (picture_ns * hz + 999999999ull) / 1000000000ull;
+            int n = 0;
+
+            for (; k * 1000000000ull / hz < end; k++) {
+                picture_ns = k * 1000000000ull / hz;
+                platform_present();
+                if (n++ == 0) {
+                    frame_shown(shown);
+                }
+            }
+            return;
+        }
         if (shown != last_shown) {
             last_shown = shown;
             platform_present();
         }
+        frame_shown(shown);
         return;
     }
-    /* fast forward: a picture every 8th vblank, so the swap's wait for the display does not
-     * hold it back */
-    if (!fast_forward || (pace_vblanks & 7) == 0) {
-        platform_present();
+    /* with a window (or --realtime): a record is stamped with the time its vblank was due (the pacing's even
+     * clock: a slice's own running time does not shake the interpolation), the pictures with real time */
+    render_records_stamp(pace_start + vblank_time_ns(pace_vblanks));
+    if (high_rate() && !fast_forward) {
+        display_loop(shown);
+    } else {
+        picture_ns = SDL_GetTicksNS();
+        if (!fast_forward || (pace_vblanks & 7) == 0) {
+            /* fast forward: a picture every 8th vblank, so the swap's wait for the display does not
+             * hold it back */
+            platform_present();
+            if (headless) {
+                render_finish();
+            }
+        }
+        frame_shown(shown);
     }
     pace();
 }
@@ -348,6 +483,14 @@ void platform_shutdown(void) {
     if (port_options.verbose) {
         gpu_report();
     }
+    if (loop_stats.pictures > 1 && loop_stats.last_ns > loop_stats.first_ns) {
+        port_log("[platform] display loop: %lu pictures in %lu vblanks (%.1f a second), %lu dropped late, %lu vblanks "
+                 "behind\n",
+            loop_stats.pictures, loop_stats.vblanks,
+            (double)(loop_stats.pictures - 1) * 1e9 / (double)(loop_stats.last_ns - loop_stats.first_ns),
+            loop_stats.dropped, loop_stats.late_vblanks);
+    }
+    render_shutdown();
     if (!sdl_up) {
         return;
     }

@@ -1,0 +1,346 @@
+/*
+ * The native renderer (M2), host side: settings and options, the frame records' ring, the
+ * record -> draw pipeline, presentation, and the comparison harness. docs/M2_CORE.md is the guide;
+ * port/include/port/render_record.h is what game-side hooks call.
+ */
+#ifndef PORT_RENDER_H
+#define PORT_RENDER_H
+
+#include <stdint.h>
+
+#include <port/render_record.h>
+#include "render_backend.h"
+
+/* ---- settings ------------------------------------------------------------------------------- */
+
+typedef enum {
+    RENDER_ORACLE = 0, /* the M1 reference renderer is shown (default until the plan flips it) */
+    RENDER_NATIVE = 1, /* the native renderer is shown; the oracle never walks an OT */
+} RenderMode;
+
+enum {
+    RENDER_DEBUG_NONE = 0,
+    RENDER_DEBUG_VRAM, /* the VRAM store, 15-bit, over the picture */
+};
+
+typedef struct {
+    RenderMode mode;
+    int scale;            /* internal resolution: 0 the output's size, N: N x 240 (4:3) */
+    int ps1_look;         /* the PS1-look switch (docs/M2_RENDERER_PLAN.md 3): 1x, snapped, affine, OT order,
+                             15-bit with dither, nearest */
+    int filter_3d, filter_2d; /* RF_*: bilinear and nearest by default */
+    int filter_picture;   /* M2f, RF_*: pictures shown from VRAM (movies, the front end's pictures, the loading
+                             picture) scaled to the output; bilinear by default (the PS1 look: nearest) */
+    int debug;            /* RENDER_DEBUG_* */
+    unsigned int draw_only; /* R_PATH_BIT mask of the paths drawn (both renderers in compare mode) */
+    const char *compare_dir; /* --render-compare: oracle vs native at 1x PS1 look, per picture */
+    int compare_every;
+    double compare_limit; /* the share of pixels allowed over one 5-bit step (default 0.03) */
+    const char *settings_path; /* --render-settings FILE: the settings file (default: the data folder's
+                                  settings.ini in a session with a window; "none": no file) */
+    float draw_distance;  /* scales the depth cue's far term (1: retail; the M2e option plugs in here) */
+    /* M2g, picture features (docs/M2_FEATURES.md); the PS1 look turns every one of them off */
+    int msaa;             /* samples of the 3D's multisampled target (0 or 1: off; 2, 4, 8), resolved before the 2D */
+    int supersample;      /* the picture is drawn at N times the output and box-filtered down (1: off) */
+    float aspect;         /* the picture's shape: 0 the window's when wider than 4:3 (Hor+), else this ratio
+                             (4/3: no widescreen) */
+    int window_w, window_h; /* the window's first size (headless: the offscreen picture's size) */
+    int fullscreen;       /* start in (desktop) fullscreen */
+    /* M2h, high frame rate (docs/M2_HIGHFPS.md); the PS1 look turns interpolation off (20 fps) */
+    int interpolate;      /* in-between pictures interpolated over the game's ticks (1, default) or the newest
+                             tick shown as it is (0) */
+    int vsync;            /* with a window: wait for the display's refresh at each picture (1, default) */
+    int frame_cap;        /* pictures a second at most (0: none: the display's rate with vsync, else uncapped) */
+    int extrapolate_camera; /* the camera is extrapolated one tick ahead (no latency on turns; 0, default) */
+    int display_hz;       /* headless (tests): pictures at this fixed simulated display rate (0: one per frame
+                             shown, as before) */
+    int realtime;         /* headless (timing harness): paced at real time like a window, pictures capped by
+                             frame_cap (no vsync offscreen), each finished on the GPU */
+} RenderSettings;
+
+extern RenderSettings render_settings;
+
+/* main.c: --renderer, --render-scale, --ps1-look, --render-debug, --render-compare, --draw-only, ...
+ * 1: taken (advances *i) */
+int render_parse_option(int argc, char **argv, int *i);
+const char *render_usage(void);
+/* after the options: reads the settings file, checks combinations; 0: fine */
+int render_options_done(void);
+
+/* ---- frame records --------------------------------------------------------------------------- */
+
+/* a chunk's header in a record's arena; the payload follows, 8-byte aligned */
+typedef struct {
+    RId id;
+    r_u32 size;           /* payload bytes */
+    r_u16 emitter;        /* RenderEmitterId */
+    r_u16 path;           /* R_PATH_* of the emitter */
+    r_u32 seq;            /* insertion order in the record */
+    r_u32 pad;
+} RChunk;
+
+#define RENDER_RECORD_BYTES (4u << 20)
+#define RENDER_RECORD_CHUNKS 65536
+
+/* M2e: what a record's picture starts from (the frame operations, docs/M2_2D.md) */
+enum {
+    R_BASE_CLEAR = 0, /* PutDrawEnv cleared the buffer (isbg): base_rgb */
+    R_BASE_KEEP,      /* nothing cleared it: drawn over the last picture (the loading screen's darken, the
+                         loading screen's own empty ticks, the post-menu frame) */
+    R_BASE_VRAM,      /* a transfer put a picture into the frame buffer (the "Now Loading" picture): the VRAM
+                         rectangle base_rect is shown */
+    R_BASE_SNAPSHOT,  /* the saved screen was loaded back into the frame buffer (the menus' backdrop): the
+                         picture of the record saved by gfx_store_screen (saved_id) */
+};
+
+typedef struct {
+    r_u32 index;          /* records closed before this one (0, 1, ...) */
+    r_u32 vblank_open, vblank_close; /* the simulated vblanks it was opened and closed in */
+    uint64_t tick_ns;     /* the host time of the vblank that closed it (0 until stamped) */
+    int screen_w, screen_h;
+    RProjection proj;
+    RFog fog;             /* the depth cue of R_PRIM_FOG primitives (render_rec_fog) */
+    int disp_x, disp_y, disp_w, disp_h, disp_rgb24; /* the display area when it closed */
+    int draw_ofs_x, draw_ofs_y; /* the drawing offset when it closed: the PS1 adds it to every vertex and wraps
+                                   the sum to 11 bits (the PS1 look reproduces that for its screen-space faces) */
+    /* M2e: the frame operation (R_BASE_*), and the drawing area was empty (the post-menu frame: nothing
+     * is drawn) */
+    int base;
+    r_u8 base_rgb[3];
+    r_u8 clip_empty;
+    int base_rect[4];     /* R_BASE_VRAM: x, y, w, h (x in halfwords, w in pixels) */
+    r_u8 base_24;         /* M2f: R_BASE_VRAM is a 24-bit display (the movies) */
+    r_u8 front_end;       /* M2g: a front-end program's record (its pictures are 4:3: pillarboxed) */
+    r_u32 saved_id;       /* R_BASE_SNAPSHOT: the saved screen's number (render_saved) */
+    /* M2e: VRAM as it was when the record closed, when a texture transfer came after it (the next
+     * area's textures loading under the last picture): its pictures are drawn with this copy */
+    unsigned short *vram; /* VRAM_STORE_W * VRAM_STORE_H, allocated with the ring */
+    int vram_valid;
+    r_u32 vram_serial;    /* a new number per copy (the backend uploads a copy once) */
+    r_u32 tex_gen;        /* texture transfers before it closed */
+    r_u32 chunk_count;
+    r_u32 dropped;        /* chunks that did not fit */
+    r_u32 used;           /* arena bytes */
+    r_u32 offsets[RENDER_RECORD_CHUNKS]; /* each chunk's header */
+    unsigned char *arena;
+    /* pairing (host side, built when first asked): open addressing over (emitter, id); M2h: each chunk's next
+     * chunk of the same identity and its rank among them (repeated identities pair in order) */
+    r_u32 *pair_slots;
+    r_u32 pair_cap;
+    int pair_built;
+    r_u32 *pair_next;
+    r_u16 *pair_rank;
+} RFrame;
+
+static inline const RChunk *render_chunk(const RFrame *f, r_u32 i) {
+    return (const RChunk *)(const void *)(f->arena + f->offsets[i]);
+}
+static inline const void *render_chunk_payload(const RChunk *c) {
+    return (const void *)(c + 1);
+}
+
+/* allocates the ring (host, before the game starts; whatever renderer is selected) */
+void render_records_init(void);
+/* the newest closed record and the one before (NULL when there is none) */
+const RFrame *render_latest(void);
+const RFrame *render_previous(void);
+/* the record LIBGPU's display shows (the comparison draws it): the latest closed when PutDispEnv was last
+ * called, if still in the ring, else the latest */
+const RFrame *render_displayed(void);
+/* M2e: the saved screen (gfx_store_screen's StoreImage of the picture): a copy of the record that was
+ * the newest then (with its VRAM), NULL before the first. Its number is RFrame.saved_id of the
+ * records whose base is R_BASE_SNAPSHOT. */
+const RFrame *render_saved(r_u32 *id);
+/* M2e, the ordering-table walk (render_2d.c, from render_rec_ot): the record to add the walk's 2D
+ * chunk to (the one port_hook_frame_draw just closed, else a new one: 1 and *own set), then
+ * render_walk_close. 0: no records (a test program). */
+int render_walk_open(int *own);
+void render_walk_close(int own);
+/* which 3D drawer wrote the packet at `p` (render_rec_3d_begin/_end): 0 none (2D), 1 the scene, 2 the
+ * hands; and the OT AddPrims linked ot2 into (render_note_add_prims) */
+int render_3d_owner(const void *p);
+/* M2g: the HUD records the open record's tick drew (render_rec_hud: *count of 20 bytes; 0: none) */
+const unsigned char *render_walk_hud(int *count);
+void render_ot_links(const void **ot0, const void **ot2_lo, const void **ot2_hi);
+/* the E1h word PutDrawEnv last set (the draw mode the walk starts from) */
+unsigned int render_draw_mode(void);
+
+/* the chunk of `f` with this emitter and identity (NULL: none, or id 0) */
+const RChunk *render_find_pair(const RFrame *f, int emitter, RId id);
+/* M2h: the same, the nth chunk with that identity (a placement drawn twice in a tick: they pair in order) */
+const RChunk *render_find_pair_nth(const RFrame *f, int emitter, RId id, int nth);
+/* M2h: how many chunks of `f` before chunk i have its emitter and identity (0: the first) */
+int render_chunk_rank(const RFrame *f, r_u32 i);
+/* forget every record (a save state was loaded, the program changed): the next picture snaps */
+void render_records_reset(void);
+/* (host, every vblank) stamps the records closed since the last call with `now_ns` */
+void render_records_stamp(uint64_t now_ns);
+/* records closed so far */
+r_u32 render_records_closed(void);
+
+/* Interpolation factor between render_previous() and render_latest() for a picture at `now_ns`,
+ * from their own timestamps: 0 shows the previous tick, 1 the latest. Never assumes a tick rate:
+ * t = (now - latest) / (latest - previous), clamped to 0..1; 1 when there is no previous record,
+ * when the interval is not positive or longer than `max_gap_ns` (a hitch, a load: snap). */
+float render_tick_factor(uint64_t prev_ns, uint64_t latest_ns, uint64_t now_ns, uint64_t max_gap_ns);
+
+/* ---- record -> draw ------------------------------------------------------------------------- */
+
+/* ---- M2h: interpolation (render_interp.c; docs/M2_HIGHFPS.md) ------------------------------------ */
+
+/* a camera: a world point p is at r (p - eye) + t in camera space (GTE units). r is the view rotation
+ * (1.0 = unit; world_state.view_matrix / 4096), q[k] r times the k-th quarter turn of a map block (the
+ * record's view_quarter_turns / 4096). The tick's own camera keeps the record's values exactly (scaled by
+ * a power of two, so its pictures are bit-identical to drawing from the integers). */
+typedef struct {
+    int valid;
+    int exact;            /* the record's own camera, not interpolated */
+    double eye[3];
+    double r[3][3];
+    double t[3];
+    double q[4][3][3];
+} RCamera;
+
+/* a pose: model space -> some space (camera or world), m the rotation with its scale (1.0 = unit) */
+typedef struct {
+    double m[3][3];
+    double t[3];
+} RPose;
+
+/* the snap rules (docs/M2_RENDERER_PLAN.md 3.2, KF1's thresholds) */
+#define R_SNAP_CAMERA_DIST 4000.0 /* the eye moved more than this in a tick: a warp, a cut */
+#define R_SNAP_CAMERA_TURN 0.7071 /* cos of the half angle of a quarter turn: turned more than 90 degrees */
+#define R_SNAP_PART_DIST 3000.0   /* a part moved more than this: a new occupant of the slot, a warp */
+#define R_TICK_GAP_NS 250000000ull /* ticks further apart than this are not interpolated (a hitch, a load) */
+
+/* how a picture between two ticks is drawn */
+typedef struct {
+    float t;              /* the factor between the records (0: the previous tick, 1: the latest) */
+    float tcam;           /* the camera's factor (t, or 1 + t when extrapolated) */
+    int on;               /* the picture interpolates (the cameras pair, no snap, t < 1 or extrapolated) */
+    int snap;             /* the camera jumped between the ticks: the latest tick is drawn as it is */
+    RCamera cur, prev;    /* the ticks' cameras (valid: the record draws the world) */
+    RCamera view;         /* the picture's camera (cur when not interpolating) */
+} RInterp;
+
+/* the camera a record's world chunk holds (0: none) */
+int render_camera_of(const RFrame *f, RCamera *c);
+/* the picture's interpolation from the two records' cameras: snaps by the rules above */
+void render_interp_setup(RInterp *ip, const RFrame *cur, const RFrame *prev, float t, float tcam);
+/* the camera between a (s = 0) and b (s = 1), extrapolated past b for s > 1: the eye and translation
+ * lerped, the rotation slerped; the quarter turns are b's turned with it */
+void render_camera_lerp(const RCamera *a, const RCamera *b, double s, RCamera *out);
+/* a pose between two (s 0..1): translation lerped, rotation slerped with its column scales lerped
+ * (elementwise when the matrix is not a rotation times a scale) */
+void render_pose_lerp(const RPose *a, const RPose *b, double s, RPose *out);
+/* camera space <-> world space through a camera */
+void render_pose_to_world(const RCamera *c, const RPose *in, RPose *out);
+void render_pose_to_camera(const RCamera *c, const RPose *in, RPose *out);
+/* a rotation's unit quaternion (w, x, y, z; w >= 0): the picture log */
+void render_rotation_quat(const double m[3][3], double q[4]);
+/* the cosine of half the angle between two rotations (1: the same, 0: half a turn) */
+double render_rotation_cos_half(const double a[3][3], const double b[3][3]);
+
+/* what emitters see while they turn a chunk into primitives */
+typedef struct {
+    const RFrame *cur, *prev; /* prev may be NULL */
+    float t;                  /* render_tick_factor (1: the latest tick as it is) */
+    const RenderSettings *settings;
+    float wide;               /* M2g: the picture's width over a 4:3 one's (Hor+: the world draws the blocks the
+                                 wider view sees); 1: 4:3 */
+    const RInterp *ip;        /* M2h: the picture's interpolation (NULL: none: the PS1 look, the comparison, the
+                                 saved screen, interpolation off) */
+} RDrawCtx;
+
+/* M2h: a model part's pose for a picture (render_model.c): camera space as it is drawn, and world space
+ * (*world_ok 0: a camera-space part, or no camera); 0: not a 3D model part */
+int render_model_pose(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RPose *cam, RPose *world,
+    int *world_ok);
+
+/* the primitives of one picture, before ordering */
+typedef struct {
+    RPrim *prims;
+    r_u32 *seq;               /* the order they were added in */
+    int count, cap;
+    unsigned int path_mask;   /* only these paths are kept (draw_only) */
+    int dropped;
+} RDrawList;
+
+/* a slot for one more primitive of `path` (NULL when the path is filtered out or the list is
+ * full); the caller fills every field but path */
+RPrim *render_list_add(RDrawList *l, int path);
+
+typedef struct {
+    const char *name;
+    int path;                 /* R_PATH_* */
+    /* turns one chunk of ctx->cur into primitives; `prev` is the same identity's chunk in
+     * ctx->prev (NULL: none, or not paired) */
+    void (*draw)(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+} RenderEmitter;
+
+/* the emitters' draw functions, one file each (render_world.c: R_EMIT_WORLD, M2c) */
+void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* render_model.c: R_EMIT_MODEL, M2d */
+void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* render_2d.c: R_EMIT_2D, M2e */
+void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* M2f: one DrawPrim packet's words (after its tag; at most R2D_ITEM_WORDS) as a front-end R_EMIT_2D chunk of the
+ * open record, drawn with E1h draw mode `mode`; returns the draw mode after it */
+#define R2D_ITEM_WORDS 16
+r_u32 render_2d_rec_prim(const r_u32 *w, int nw, r_u32 mode);
+
+/* render_emitters.c: indexed by RenderEmitterId */
+extern const RenderEmitter render_emitters[R_EMIT_COUNT];
+
+/* The draw pipeline (render_pipeline.c): every chunk of ctx->cur through its emitter, then the
+ * depth and order rules (docs/M2_RENDERER_PLAN.md 2.5), into vertices and batches. */
+typedef struct {
+    RGpuVertex *verts;
+    int nverts, cap_verts;
+    RBatch *batches;
+    int nbatches, cap_batches;
+    /* where each layer's batches start (R_LAYER_COUNT + 1 entries): the backend clears depth
+     * before R_LAYER_HANDS */
+    int layer_first[R_LAYER_COUNT + 1];
+} RDrawOut;
+
+void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out);
+/* the ordering alone, for tests: fills `order` with indices into list->prims in drawing order
+ * and returns how many; opaque_end gets, per layer, where the depth-written part ends */
+int render_order(const RDrawList *list, int ps1_look, int *order, int *layer_first, int *opaque_end);
+void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniforms *u);
+/* M2g: the same with the 3D layers (scene, under the hands, hands) drawn multisampled (`samples` > 1) and
+ * resolved before the 2D; the multisampled colour starts as clear_rgb, or (NULL) as the target's picture */
+void render_draw_out_ms(const RenderBackend *b, const RDrawOut *out, const RUniforms *u, int samples,
+    const float clear_rgb[3]);
+
+/* ---- presentation (render.c) ----------------------------------------------------------------- */
+
+/* the platform's GL context is current: start the backend (es: GLES 3.0); 0: ready */
+int render_init(int es);
+void render_shutdown(void);
+int render_ready(void);
+/* draws the picture into framebuffer `fbo` (0: the window) of target_w x target_h, with the OSD;
+ * now_ns is the picture's time (real, or simulated when headless) */
+void render_present(unsigned int fbo, int target_w, int target_h, uint64_t now_ns);
+/* M2h: pictures presented so far; waits until the GPU has drawn them (the headless timing harness) */
+unsigned long render_pictures_presented(void);
+void render_finish(void);
+/* a frame was shown (PutDispEnv): native --dump-frames and --render-compare work here; n is the
+ * frames-shown count before it */
+void render_frame_shown(unsigned int n);
+/* the comparison's summary (at exit) */
+void render_report(void);
+
+/* render_compare.c: per-pixel comparison of two RGBA8 pictures of the same size at 5-bit
+ * precision. A pixel is "off" when a channel differs by more than one 5-bit step; "edge" off
+ * pixels are those with a matching pixel within one pixel (coverage differences along edges) */
+typedef struct {
+    int w, h;
+    long total, same, one_step, off, off_edge; /* one_step: at most one 5-bit step off ("near") */
+    double off_share;         /* (off - off_edge) / total */
+} RCompareStats;
+void render_compare_rgba(const unsigned char *a, const unsigned char *b, int w, int h, RCompareStats *s,
+    unsigned char *heat /* NULL or w*h*4: black same, blue near, red off, yellow edge */);
+
+#endif

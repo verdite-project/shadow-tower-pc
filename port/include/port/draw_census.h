@@ -23,6 +23,11 @@ void port_census_exit(const void *fn);
 /* from LIBGPU (port/sdk/gpu.c): a VRAM transfer, attributed to the game function that called it */
 void port_census_vram(int kind, int x, int y, int w, int h);
 
+/* host side, for port/render's comparison harness: the census's tracking on (without an output
+ * file), and the R_PATH_* (port/render_record.h) of a primitive the oracle is about to draw */
+void port_census_track(void);
+int port_census_prim_path(const void *prim, int from_drawprim);
+
 /* game side (game/st_draw_census_cursor.c): the packet allocator's cursor (world_state.packet->cur,
  * or the scratchpad's sp->prim when `scratch` is set: inside world_draw, model_draw and
  * player_draw_equipment_model), the current buffer's bounds, and which buffer the cursor is in
