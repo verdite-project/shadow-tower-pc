@@ -27,4 +27,6 @@ M0 is done, except a real save and load, which is deferred. ST.EXE and the 36 ma
 
 M1, front end and movies: the port runs STR.EXE, TITLE.EXE, OPTXT.EXE and END.EXE in PSX.EXE's order (VS.EXE not yet), with an MDEC model, STR streaming at the 2x drive's rate and XA audio ([docs/FRONTEND_AND_MOVIES.md](docs/FRONTEND_AND_MOVIES.md)). The front-end programs' frames match retail on the recorded schedules except the end of STR.EXE's movie, whose frame pacing differs; movie pixels differ from PCSX-Redux's MDEC by rounding (mostly 1). The movies show in 24-bit colour on the reference renderer, and their XA sound plays through the SPU's CD input.
 
+Save states (F5/F7, exact, for the build that made them), quick saves that survive updates (F2/F4) and a teleport to any area's arrival points (F9/F10, `--teleport`): [docs/SAVE_STATES.md](docs/SAVE_STATES.md).
+
 See [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

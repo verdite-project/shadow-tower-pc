@@ -64,6 +64,12 @@ software at its own resolution, scaled 4:3 to the window
 | `--headless` | no window and no real-time pacing; a hidden offscreen GL context when there is one (tests, dumps; the comparison options imply it) |
 | `--dump-frames DIR` | write each frame the game shows (each `PutDispEnv`) as `DIR/frame_NNNNNN.png`, the display area at 1x |
 | `--dump-every N` | only every Nth frame shown (default 1) |
+| `--load-state [VBLANK:]SLOT\|FILE` | load a save state at the start, or at that vblank ([SAVE_STATES.md](SAVE_STATES.md)) |
+| `--save-state-at VBLANK:SLOT\|FILE[,...]` | save a state at the end of that vblank (headless bug reports, tests) |
+| `--build-id` | print this build's id (a state loads only in the build that made it) and exit |
+| `--quick-save-at VBLANK:SLOT\|FILE`, `--quick-load [VBLANK:]SLOT\|FILE` | a quick save or quick load once in play |
+| `--quick-image-only` | quick loads use the save image even when this build's exact state is beside it |
+| `--teleport [VBLANK:]AREA[:PLACE]` | warp to arrival point PLACE (from 1) of AREA once in play |
 
 Controls (pad 1; a gamepad in SDL's standard layout works as the PS1 pad, left
 stick as the d-pad):
@@ -78,6 +84,17 @@ stick as the d-pad):
 
 F11 or Alt+Enter toggles full screen; holding Tab runs as fast as it goes.
 Closing the window ends the run.
+
+Save states and quick saves ([SAVE_STATES.md](SAVE_STATES.md)); a line at the top left says
+what happened:
+
+| Key | Does |
+| --- | --- |
+| F5 / F7 | save / load a state in the current slot (`states/slotN.ststate`) |
+| F6 / Shift+F6 | next / previous slot (0..9) |
+| F2 / F4 | quick save / quick load in the current slot (`quicksaves/quickN.stquick`): survives updates |
+| F9 / Shift+F9 | pick the next / previous teleport target (shown on screen) |
+| F10 | teleport there |
 
 The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) is test-only. It
 is compiled only with `-DST_STATE_COMPARE=ON`, which the `windows-clang-compare` and
@@ -124,6 +141,12 @@ ctest --test-dir out/windows-clang --output-on-failure
   `ST_TEST_DISC` `frontend_{str,title,optxt}_audio`: the boot movies, the
   title music and the opening text dumped and checked by `st_wav_check` (sound
   at the expected level, no click) (docs/AUDIO.md, "Clocks").
+- `state_*` (with `ST_TEST_DISC`): save state round trips: a run saves at two vblanks, a second
+  run loads the first state and saves at the second vblank, and `st_state_tool same` finds the
+  same game (area 0, an area change, a creature attacking, an overlay switch, the front end; the
+  menu with the input replay in the comparison build); `state_audio`: no click where a state
+  loads in the title music; `quick_image`: a quick save loaded from its save image
+  ([SAVE_STATES.md](SAVE_STATES.md), "Tests"). `st_osd_test`: the on-screen line.
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your

@@ -10,7 +10,8 @@ GPU did ([RENDERER_ORACLE.md](RENDERER_ORACLE.md)).
 ```
 port/platform/   host side: main, logging and crashes, disc image, host buffers, image reset;
                  SDL3: the window and GL context (offscreen with --headless), events, pad input,
-                 showing frames, real-time pacing (port/include/port/platform.h)
+                 showing frames, real-time pacing (port/include/port/platform.h); the game's
+                 fiber, save states, quick saves, the on-screen line (docs/SAVE_STATES.md)
 port/gpu/        TEMPORARY (M1): the reference renderer, a software PS1 GPU and its VRAM
 port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
 port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
@@ -18,7 +19,8 @@ port/spu/        the SPU (docs/AUDIO.md)
 port/audio/      the sound output: SDL3 device, --dump-audio, PCM streams into the SPU's CD input
 port/gte/        the C GTE, DMPSX INLINE_C.H/GTEMAC.H and LIBGTE (st_gte; port/gte/README.md)
 port/override/   decomp headers the port replaces (searched before the decomp's include/)
-game/            port-side game code: the program state machine, overlay install, ST bounds
+game/            port-side game code: the program state machine, overlay install, ST bounds,
+                 quick saves and the teleport's arrival points (st_quicksave.c, st_teleport.c)
 cmake/           units.toml reader, overlay renaming, layout tests
 ```
 

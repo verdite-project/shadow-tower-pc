@@ -1,0 +1,174 @@
+# Save states, quick saves and the teleport
+
+Three ways back to a place in the game, for playing (the game is hard and its saves are far
+apart) and for bug reports (a state reproduces the moment exactly):
+
+- **Save states** (F5 / F7): everything, exact. A state loads only in the build that made it.
+- **Quick saves** (F2 / F4): the game's own save data plus where you stand. They survive updates.
+- **The teleport** (F9, F10, `--teleport`): to an area's arrival points, through the game's own warp.
+
+## Keys and files
+
+| Key | Does |
+| --- | --- |
+| F5 / F7 | save / load a state in the current slot |
+| F6 / Shift+F6 | next / previous slot (0..9, shared by states and quick saves) |
+| F2 / F4 | quick save / quick load in the current slot |
+| F9 / Shift+F9 | pick the next / previous teleport target (the line on screen names it) |
+| F10 | teleport to it |
+
+A line at the top left of the picture says what happened ("State saved: slot 1", or why not);
+the log gets the same line. The files are in the data folder: `ST_DATA_DIR` if set, else
+`%APPDATA%\shadowtower` on Windows, `$XDG_DATA_HOME/shadowtower` or `~/.local/share/shadowtower`
+on Linux:
+
+- `states/slotN.ststate`: the save states;
+- `quicksaves/quickN.stquick`: the quick saves, each with `quickN.ststate`, the exact state taken
+  in the same vblank.
+
+| Option | Meaning |
+| --- | --- |
+| `--load-state [VBLANK:]SLOT\|FILE` | load a state at the start (or when the run reaches that vblank) |
+| `--save-state-at VBLANK:SLOT\|FILE[,...]` | save a state at the end of each of those vblanks |
+| `--build-id` | print this build's id and exit |
+| `--quick-save-at VBLANK:SLOT\|FILE` | a quick save, once in play at or after that vblank |
+| `--quick-load [VBLANK:]SLOT\|FILE` | a quick load, once in play |
+| `--quick-image-only` | quick loads use the save image even when the exact state would do |
+| `--teleport [VBLANK:]AREA[:PLACE]` | warp to arrival point PLACE (from 1, default 1) of AREA, once in play |
+
+All of them work headless (`--headless --no-audio`), which is how the tests and bug reports use
+them. A SLOT is 0..9; anything else is a file path.
+
+## Save states
+
+### What a state holds
+
+The whole PS1 side, as named sections (`st_state_tool info FILE` lists them):
+
+- main RAM (2 MiB), the scratchpad and the mailbox;
+- every image's data and bss, between its markers: ST.EXE, the front-end programs, every FDAT
+  overlay (the same ranges `image_layout` checks);
+- the game's stack (4 MiB, the fiber below) and where the game stopped;
+- the vblank counters, the events, the heaps, `rand()`, the pad, the CD drive and its stream
+  ring, MDEC, LIBSND, the overlay installed and the program running;
+- the GPU (VRAM, the drawing and display state), the GTE, the SPU (all of it, with the reverb
+  work area), the XA decoder, the audio output's queues;
+- in the comparison build also the input replay and the timing hooks' call depth.
+
+A state is 16.2 MB in memory and about 1 MB on disk: a versioned header (`port/platform/
+state_file.h`: magic `STSTATE`, build id, vblank, frame, program, area, the body's size and hash),
+then the body in 4 MiB LZ4 blocks. It is written by a background thread (`.part`, then renamed),
+so saving costs the game one copy.
+
+Not in a state: the memory card. The card image belongs to you, not to the moment: loading a
+state does not roll it back, and saving is refused while the game has a card file open (in the
+card screens).
+
+### How it works
+
+The game runs on a fiber, a stack of its own at a fixed address (`port/platform/fiber.c`). At
+the end of every vblank (`port_vblank`) it switches to the host's stack, which runs the window,
+the audio device, the quick saves and the save states, then switches back. So when a state is
+taken the game is stopped at the same point every time, inside `port_vblank`, and its whole stack
+is plain memory to copy. Everything else the game points at is at a fixed address too: main RAM is
+mapped at `0x100000000000`, and the program is linked without ASLR (Windows at
+`0x7ff600000000`, Linux `-no-pie`). A pointer in a state therefore means the same in the next run
+of the same build.
+
+A load copies every part back and switches to the game's restored stack. The audio output
+cross-fades from its last sample over 441 samples (10 ms), so a load does not click.
+
+Why `0x7ff600000000` and not the default `0x140000000`: a few decomp functions still read a
+block's state as the 16-bit word at retail's offset 4 (`block[2]`, `src/game/model/model_load.c`,
+`src/game/sound/sound.c`, `src/game/area/area_load.c`), which on a 64-bit host is bits 32..47 of the
+block's data pointer, and `model_load` writes 2 there when it reads 1. With the default base those
+bits are 1 for the program's buffers, and the write broke a sound buffer's pointer (s_area,
+s_combat, s_items and s_soak crashed). With ASLR they were never 1. The decomp should read the
+field by name; until then the base keeps them away from 1, 2 and 3.
+
+### Builds: a state loads only in its own build
+
+A state is the program's memory: its structures' layout, its code's addresses. So it loads only
+in the build that made it. Each build has an id, a hash of its code sections and their layout
+(`--build-id`); a state carries it, and a load in another build is refused with a message saying
+so, nothing changed. Any rebuild that changes code changes the id; the comparison build and the
+normal build differ, and so do Windows and Linux.
+
+For play across updates use quick saves. To keep old states usable, keep the build:
+`tools/archive_build.sh` copies the program, its SDL3 library and `st_state_tool` to
+`../st-builds/<commit>/` (or `$ST_BUILDS`), with `build_id.txt`. Put bug states in `st-builds/bugs/`,
+named after the build folder they load in.
+
+### Bug reports
+
+`--save-state-at` takes states headless, at exact vblanks; with the comparison build's input
+replay the same run can be taken again and again. A bug report is the state file plus the build
+folder it loads in. Saving refuses with `--timing` (the timing replay's place in its trace is not
+in a state).
+
+### `st_state_tool`
+
+- `st_state_tool info FILE...`: the header and the sections.
+- `st_state_tool same A B`: whether two states hold the same game: every section but the stack's
+  unused part. The game's stack also holds garbage from host library calls made on it (`fread`,
+  the log) below and between its live frames, which differs from run to run without mattering; the
+  differing stack bytes are counted, not compared. Exit 0 when the same.
+- `st_state_tool diff A B [MAX]`: the first differing ranges of each section.
+
+## Quick saves
+
+A quick save is the game's own save data: the `StSaveData` image `save_pack_data` fills for the
+memory card (the area, the player's position and heading, HP and MP, stats, items, equipment, the
+world's flags), behind a small PC header (`quicksave.c`: magic `STQUICK`, the vblank, the build,
+the area and position for the message). Taking one changes nothing in the game (the first card
+save's `save_id`, drawn from VSync and `rand()`, is put back).
+
+F4 loads it the way the pause menu's "Load data" does after its card screen (`player_update`):
+the sound sources stopped, the save unpacked, the fades, the equipment reloaded, the area loaded
+blocking, the motion stopped (`game/st_quicksave.c`). The game goes on from there, in play. If
+the same build made the exact state beside it, that is loaded instead, so the creatures stand where
+they stood; after an update the image is loaded. `--quick-image-only` always loads the image.
+
+Quick saves and loads happen in play only: at the start of the area's frame hook, where the
+game's own doors and loads run. Not in a menu, not while an area loads, not in the front end;
+a quick save also only while the player's state is normal or hurt (`viewer.state`), a load or a
+teleport not during a scene. A key's request the game cannot take within two seconds is dropped with a message; the
+command line's wait.
+
+## The teleport
+
+The game has no table of arrival points. An area is entered through another area's warp object
+(kind 237, entered with the event button, or 239, walked into), whose parameters name the
+target area, cell, offset and heading (`objects_update`). `game/st_teleport.c` reads every
+area's object records from `ST\COM\FDAT.T` (member `area * 10 + 3`, the records
+`area_load_update` reads) and collects those targets per area; area 0 also gets the new game's
+start. F9 walks through them ("Teleport to area 13, point 2 of 5 (the way in from area 12)"), F10
+goes, and the warp is the game's own `player_warp`, as a door does.
+
+Areas no warp leads to (1, 3, 4, 40: reached by seamless passages or lifts) get their own objects'
+positions instead, save and healing points first. Known limits:
+
+- area 4's fallback points are over drops: the player falls and dies;
+- a new character teleported deep into the game is killed quickly (areas 13, 20, 33, 37, 44..47
+  within seconds);
+- areas 5, 9 and 14 crash on entry in `creature_choose_action` until the dormant creature fix
+  (branch `fix/area5-creature-script`) is merged; this is the game's bug, not the teleport's.
+
+## Tests
+
+With `ST_TEST_DISC` (docs/BUILDING.md, "Tests"):
+
+- `state_*` (`cmake/state_round_trip.cmake`): a run saves at vblanks A and B; a second run loads
+  the state from A (at its start, or at a vblank of a run of its own: an overlay switch) and saves
+  at B; `st_state_tool same` must find the same game, VRAM and SPU included. Cases: area 0 idle
+  (`area0`, `area0_mid`), during and just after an area change (`area_loading`, `area_changed`), a
+  creature attacking (`combat`), saved in area 4 and loaded in area 0 (`overlay_switch`), the boot
+  movies with their XA (`movies`), the title music (`title`), the opening text (`optxt`), and in
+  the comparison build the menu open with the input replay (`menu`).
+- `state_audio`: a state loaded in the title music at 10.8 s; `st_wav_check` finds no click.
+- `quick_image` (`cmake/quick_round_trip.cmake`): a quick save in area 3, loaded from its image in
+  a new run, puts the player back in area 3 where it was.
+- `st_osd_test`: the on-screen line.
+
+The ten state-compare schedules, `s_end` and the front-end comparisons match as before
+(`tools/state-compare/README.md`): states change nothing in a run that does not use them.
