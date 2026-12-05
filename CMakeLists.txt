@@ -151,6 +151,7 @@ function(st_unit_wrapper unit out)
             # copied into the build tree with the listed replacements (old;new;old;new...), each of
             # which must match, or the build stops (the decomp has changed: drop the patch)
             file(READ ${ST_SRC}/${src} body)
+            string(REPLACE "\r\n" "\n" body "${body}")
             set(pairs ${ST_UNIT_PORT_PATCH_${unit}})
             list(LENGTH pairs n)
             math(EXPR n "${n} / 2 - 1")
