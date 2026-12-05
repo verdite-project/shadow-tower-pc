@@ -46,6 +46,7 @@
 #endif
 
 #include <port/asan.h>
+#include <port/controls.h>
 #include <port/host.h>
 #include <port/images.h>
 #include <port/platform.h>
@@ -591,6 +592,7 @@ static int load(int slot, const char *file) {
     port_quick_forget();
     port_state_notify("State loaded: %s", name);
     render_records_reset(); /* the native renderer's records are not in a state: the next picture snaps */
+    port_controls_state_loaded(); /* (nothing held, no mouse movement waiting: docs/CONTROLS.md) */
     platform_present(); /* the state's picture at once */
     return 1;
 }

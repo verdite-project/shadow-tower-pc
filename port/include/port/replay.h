@@ -37,6 +37,10 @@ void port_input_vblank(unsigned int vblank);
 int port_watch_poke(const char *group, int entity, unsigned int offset, unsigned int value);
 /* the script frame vblank `vblank` stands for, as the presses are mapped; -1 before a sync point */
 long port_input_script_frame(unsigned int vblank);
+/* mouse look in a replay (port/include/port/controls.h): the script's `<frame> look <yaw> <pitch>` lines whose
+ * frame vblank `vblank` has reached and that were not given yet, summed (whole units, 4096 a turn); 0 when
+ * there are none */
+int port_input_take_look(unsigned int vblank, int *yaw, int *pitch);
 
 /* --- state capture (game/st_state_watch.c, port/platform/state_out.c) --- */
 
@@ -123,6 +127,11 @@ static inline void port_input_sync(unsigned int vblank) {
 }
 static inline void port_input_vblank(unsigned int vblank) {
     (void)vblank;
+}
+static inline int port_input_take_look(unsigned int vblank, int *yaw, int *pitch) {
+    (void)vblank;
+    *yaw = *pitch = 0;
+    return 0;
 }
 static inline void port_state_capture(void) {
 }

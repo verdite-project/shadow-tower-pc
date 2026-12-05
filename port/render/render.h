@@ -147,7 +147,13 @@ typedef struct {
     int pair_built;
     r_u32 *pair_next;
     r_u16 *pair_rank;
+    /* the PC controls (port/include/port/controls.h): the mouse's turn the game had taken when this record's
+     * camera was captured (yaw and pitch units, 4096 a turn, counted from the start); the mouse lead reads them */
+    int mouse_yaw, mouse_pitch;
 } RFrame;
+
+/* (render.c sets it) called as a record closes: fills its mouse fields */
+extern void (*render_frame_close_hook)(RFrame *f);
 
 static inline const RChunk *render_chunk(const RFrame *f, r_u32 i) {
     return (const RChunk *)(const void *)(f->arena + f->offsets[i]);
@@ -247,6 +253,10 @@ void render_interp_setup(RInterp *ip, const RFrame *cur, const RFrame *prev, flo
 /* the camera between a (s = 0) and b (s = 1), extrapolated past b for s > 1: the eye and translation
  * lerped, the rotation slerped; the quarter turns are b's turned with it */
 void render_camera_lerp(const RCamera *a, const RCamera *b, double s, RCamera *out);
+/* the PC controls' mouse lead (docs/CONTROLS.md): the camera turned by `yaw` and `pitch` (the game's units, 4096 a
+ * turn, as view_rot.vy and .vx count them): the yaw about the world's vertical through the eye, the pitch about
+ * the camera's own horizontal */
+void render_camera_turn(RCamera *c, double yaw, double pitch);
 /* a pose between two (s 0..1): translation lerped, rotation slerped with its column scales lerped
  * (elementwise when the matrix is not a rotation times a scale) */
 void render_pose_lerp(const RPose *a, const RPose *b, double s, RPose *out);

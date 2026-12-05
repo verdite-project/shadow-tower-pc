@@ -383,6 +383,7 @@ add_library(st_sdk STATIC
     game/st_programs.c
     game/st_quicksave.c
     game/st_teleport.c
+    game/st_controls.c
     game/render/st_render_world.c
     game/render/st_render_model.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
@@ -494,7 +495,7 @@ add_library(st_platform STATIC
     $<TARGET_OBJECTS:st_render>
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
 if(ST_SDL3)
-    target_sources(st_platform PRIVATE port/platform/platform_sdl.c port/platform/present_gl.c)
+    target_sources(st_platform PRIVATE port/platform/platform_sdl.c port/platform/present_gl.c port/platform/controls.c)
     target_compile_definitions(st_platform PRIVATE ST_HAVE_GL=1)
     target_link_libraries(st_platform PUBLIC SDL3::SDL3)
     # The F1 menu (port/ui, docs/F1_MENU.md): Dear ImGui (third_party/imgui, as released) with its SDL3 and
@@ -928,6 +929,15 @@ set_tests_properties(state_audio_movie_save PROPERTIES FIXTURES_SETUP state_audi
 set_tests_properties(state_audio_movie_run PROPERTIES FIXTURES_REQUIRED state_audio_movie_1
     FIXTURES_SETUP state_audio_movie_2 PASS_REGULAR_EXPRESSION "State loaded")
 set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_movie_2)
+# the keyboard and mouse (docs/CONTROLS.md): synthetic events headless, the view, the position and the buttons
+# exactly as expected, twice the same, and the mouse lead's picture at a simulated 240 Hz display
+st_disc_test(kbm_headless
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC} -DDIR=${CMAKE_BINARY_DIR}/test_kbm
+        -DEVENTS=${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt -P ${CMAKE_SOURCE_DIR}/cmake/kbm_check.cmake)
+# a save state round trip across the same events (saved before them; the loaded run replays them from its vblank)
+st_state_test(kbm 280 700 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt")
+st_state_test(kbm_highfps 280 700
+    "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt;--renderer;native;--display-hz;240")
 # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
 st_disc_test(state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
     --skip-frontend --max-vblanks 1002 --press 1000:F5)
@@ -971,6 +981,14 @@ if(ST_STATE_COMPARE)
         "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
     st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
     st_state_test(card 1700 2200 "--start;st;${card_input}")
+    # mouse look in a replay: an --input script's `look` lines (docs/CONTROLS.md)
+    st_disc_test(kbm_input_look COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --input ${CMAKE_SOURCE_DIR}/tools/kbm/look_input.txt --input-sync 300000 --kbm-log --frames 150
+        --max-vblanks 20000)
+    set_tests_properties(kbm_input_look PROPERTIES PASS_REGULAR_EXPRESSION
+        "4 mouse looks.*look yaw 2972 pitch 0 [^
+]*mouse -100 0.*look yaw 2972 pitch 40 [^
+]*mouse 0 40.*held 0010.*mouse 50 -10")
 endif()
 
 # The sanitizer presets: a report does not end a test's run (the decomp's findings pending its pin,

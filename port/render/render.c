@@ -14,6 +14,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <port/controls.h>
 #include <port/host.h>
 #include <port/platform.h>
 #include <port/savestate.h>
@@ -621,6 +622,7 @@ static const char settings_template[] =
 static void read_settings(const char *path, int write_missing) {
     FILE *f = fopen(path, "r");
     char line[256];
+    int other_section = 0;
 
     if (f == NULL) {
         if (write_missing && (f = fopen(path, "w")) != NULL) {
@@ -632,8 +634,18 @@ static void read_settings(const char *path, int write_missing) {
     }
     while (fgets(line, sizeof line, f)) {
         char key[64], value[128];
+        const char *p = line;
 
-        if (line[0] == '#' || sscanf(line, " %63[a-z_0-9] = %127[^ \t\r\n#]", key, value) != 2) {
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '[') {
+            /* a section: the renderer's keys are before any (or in [render]); [controls] is
+             * port/platform/controls.c's */
+            other_section = strncmp(p, "[render]", 8) != 0;
+            continue;
+        }
+        if (other_section || line[0] == '#' || sscanf(line, " %63[a-z_0-9] = %127[^ \t\r\n#]", key, value) != 2) {
             continue;
         }
         if (set_option(key, value) != 0) {
@@ -645,6 +657,11 @@ static void read_settings(const char *path, int write_missing) {
 
 static void compare_report(void);
 static void pictures_report(void);
+
+/* a record closes: the mouse's turn in its tick (the rendered camera's lead, docs/CONTROLS.md) */
+static void close_hook(RFrame *f) {
+    port_controls_camera_turn(&f->mouse_yaw, &f->mouse_pitch);
+}
 
 int render_options_done(void) {
     int i;
@@ -681,6 +698,7 @@ int render_options_done(void) {
         }
     }
     render_records_init();
+    render_frame_close_hook = close_hook;
     return 0;
 }
 
@@ -922,6 +940,20 @@ static void draw_prims(const RenderSettings *s, const RFrame *cur, const RFrame 
             tcam = 1.0f + ctx.t; /* a tick ahead: where the latest tick's motion leads */
         }
         render_interp_setup(&pic_interp, cur, prev, ctx.t, tcam);
+        if (pic_interp.on) {
+            /* the PC controls' mouse lead (docs/CONTROLS.md, "Mouse look"): the mouse's turn shows at once. The
+             * interpolated camera holds the mouse's turn of the two records lerped by tcam; it is swapped for the
+             * whole turn so far (taken by the game or not). The keyboard's and pad's turns stay interpolated. */
+            double yaw, pitch;
+
+            if (port_controls_lead(&yaw, &pitch)) {
+                double t = (double)tcam;
+
+                yaw -= prev->mouse_yaw + t * (double)(cur->mouse_yaw - prev->mouse_yaw);
+                pitch -= prev->mouse_pitch + t * (double)(cur->mouse_pitch - prev->mouse_pitch);
+                render_camera_turn(&pic_interp.view, yaw, pitch);
+            }
+        }
         ctx.ip = &pic_interp;
         pic_ctx = ctx;
         pic_ctx_valid = 1;
