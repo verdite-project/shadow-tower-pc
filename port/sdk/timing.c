@@ -29,6 +29,7 @@
  * something the trace does not hold next (a divergence), replay stops with a
  * log line and the port's own timing takes over.
  */
+#include <port/draw_census.h>
 #include <kf/lib/null.h>
 #include <port/host.h>
 #include <port/replay.h>
@@ -334,6 +335,7 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, 
     (void)site;
     int stage;
 
+    port_census_enter(fn);
     call_depth++;
     if (fn == (void *)game_loop) {
         game_loop_depth = call_depth;
@@ -367,6 +369,7 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, 
 
 __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *fn, void *site) {
     (void)site;
+    port_census_exit(fn);
     call_depth--;
     if (fn == (void *)card_wait_sw_event) {
         port_timing_main('E', "card_wait_sw_event", 0);
