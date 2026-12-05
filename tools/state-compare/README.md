@@ -22,16 +22,21 @@ emulator come from your machine.
   `PCSX.getMemPtr`, the `GPU::Vsync` event, pad overrides and save states.
 - **The retail disc**, Shadow Tower (USA) as `.cue` + `.bin`: `ST_DISC_CUE` for PCSX-Redux (a
   Linux path, default `/mnt/e/roms/psx/Shadow Tower (USA).cue`), `ST_DISC` for the port.
+  On Linux under WSL, give the port a copy of the disc on the Linux filesystem: read sector by
+  sector through `/mnt/e`, s_idle takes eight minutes instead of seconds.
 - **Save states** for the schedules that start from one (`ST_STATES`, a Linux path): made once by
   the schedules themselves from a cold boot:
   1. `run_redux.sh runs/r_menu scripts/s_menu.txt` writes `runs/r_menu/r_title.sstate` (the title
      screen; the `save title` line);
   2. with `ST_STATES` holding `r_title.sstate`, `run_redux.sh runs/r_new scripts/s_new_x2.txt`
      writes `r_optxt_end.sstate` (a new game, just before ST.EXE starts).
-- **The port**, built (`out/windows-clang` or `out/linux-clang`).
+- **The port**, built with the comparison: `cmake --preset windows-clang-compare` (or
+  `linux-clang-compare`; `-DST_STATE_COMPARE=ON`), so `out/windows-clang-compare` or
+  `out/linux-clang-compare`. A normal build has no replay or capture (`docs/BUILDING.md`).
 
 PCSX-Redux runs headless and silent: `-no-ui -testmode`, `SDL_AUDIODRIVER=dummy`, no `DISPLAY`. It
-runs at about real speed (a 600-frame case takes a minute). It keeps memory cards in its own
+runs at about real speed (a 600-frame case takes a minute; `ST_SPEED=16` lifts the speed limit, and
+gives the same capture and trace byte for byte, checked on s_idle). It keeps memory cards in its own
 configuration directory.
 
 ## Running a case

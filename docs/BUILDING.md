@@ -41,7 +41,12 @@ out/windows-clang/shadowtower --disc "Shadow Tower (USA).cue" --frames 300 --max
 | `-v` | log each SDK stub's first call; `-v -v` also logs every CD command |
 | `--rand-seed N` | the BIOS `rand()` seed at start (default 1, Sony's BIOS; OpenBIOS starts at 0) |
 
-The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) adds:
+The comparison with the retail game in PCSX-Redux (`tools/state-compare/README.md`) is test-only. It
+is compiled only with `-DST_STATE_COMPARE=ON`, which the `windows-clang-compare` and
+`linux-clang-compare` presets set (output in `out/<preset>-compare`). That build compiles ST.EXE's
+units with `-finstrument-functions` (the timing replay counts the main loop's stages) and adds the
+input replay, the state capture and the timing replay. A normal build has none of them: no
+`-finstrument-functions`, no `__cyg_profile_*` symbols, and the options below are rejected. They are:
 
 | Option | Meaning |
 | --- | --- |

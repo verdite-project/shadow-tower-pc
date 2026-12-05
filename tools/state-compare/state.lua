@@ -14,7 +14,10 @@
 --   ST_FRAMES    quit after this many main-loop frames (optional)
 --   ST_FULL      "A:B": write every watched value of frames A..B too (optional)
 --   ST_RAND_ADDR the BIOS's rand() seed word (default 0x8424, OpenBIOS as PCSX-Redux ships it)
+--   ST_SPEED     PCSX-Redux's speed limit, a multiple of real time (default 1; 16 runs as fast as the
+--                interpreter can: the emulated machine and the trace are the same)
 local out = os.getenv('ST_OUT')
+PCSX.settings.spu.Speed = tonumber(os.getenv('ST_SPEED') or '1')
 local W = dofile(os.getenv('ST_SC_DIR') .. '/watch_gen.lua')
 local log = io.open(out .. '/drive.log', 'w')
 local function L(s) log:write(s .. '\n'); log:flush() end

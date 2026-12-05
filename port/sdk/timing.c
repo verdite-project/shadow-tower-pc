@@ -221,7 +221,11 @@ static int stage_slot_index[STAGE_SLOTS];
 static int stage_slots_ready;
 
 static unsigned int stage_slot(const void *fn) {
-    return (unsigned int)(((unsigned long long)(__UINTPTR_TYPE__)fn >> 4) * 2654435761u) % STAGE_SLOTS;
+    /* sizeof's type is the host's pointer-sized unsigned type: game-side code has long as int on Linux,
+     * so no type spelled with `long` (not even __UINTPTR_TYPE__) holds a pointer here */
+    typedef __typeof__(sizeof 0) uptr;
+
+    return (unsigned int)(((uptr)fn >> 4) * 2654435761u) % STAGE_SLOTS;
 }
 
 /* the stage fn is (its index + 1), or 0 */
