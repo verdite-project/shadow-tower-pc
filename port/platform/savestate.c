@@ -158,6 +158,14 @@ static void slot_path(char *out, size_t size, int slot, int create) {
     snprintf(out, size, "%s/slot%d.ststate", folder, slot);
 }
 
+int port_state_pending(void) {
+    return request != REQUEST_NONE;
+}
+
+void port_state_slot_file(int slot, char *out, int size) {
+    slot_path(out, (size_t)size, slot, 0);
+}
+
 static void describe(char *out, size_t size, int slot, const char *path) {
     if (slot >= 0) {
         snprintf(out, size, "slot %d", slot);

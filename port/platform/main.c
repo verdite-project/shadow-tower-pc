@@ -12,6 +12,7 @@
 #include <port/host.h>
 #include <port/images.h>
 #include <port/memory.h>
+#include <port/menu.h>
 #include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
@@ -73,6 +74,7 @@ static void usage(void) {
     fputs(port_quick_usage(), stderr);
     fputs(port_keys_usage(), stderr);
     fputs(render_usage(), stderr);
+    fputs(menu_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -207,6 +209,8 @@ int main(int argc, char **argv) {
             /* port/platform/savestate.c: --load-state, --save-state-at, --build-id */
         } else if (audio_parse_option(argc, argv, &i)) {
             /* port/audio: --no-audio, --dump-audio, --spu-trace */
+        } else if (menu_parse_option(argc, argv, &i)) {
+            /* port/ui/menu.cpp: --ui-open, --ui-shot, --ui-set */
         } else {
             usage();
             return strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ? 0 : 1;

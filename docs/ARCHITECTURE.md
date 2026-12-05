@@ -17,6 +17,8 @@ port/render/     the native renderer (M2, docs/M2_CORE.md): the VRAM store (the 
                  memory, which the oracle draws into too), frame records filled by the decomp's
                  KF_PORT_HOOK sites, the record -> draw pipeline, the GL 3.3 / GLES 3.0 backend,
                  the oracle comparison; --renderer native|oracle (oracle by default)
+port/ui/          the F1 menu (Dear ImGui over the picture: the settings live, save states, teleport;
+                 docs/F1_MENU.md); third_party/imgui is Dear ImGui as released
 port/sdk/        the PsyQ SDK the game calls (LIBCD, LIBETC, LIBAPI, LIBGPU, LIBPAD, LIBSND, ...)
 port/sdk/include the SDK headers the decomp includes (LIBGPU.H, LIBCD.H, ...)
 port/spu/        the SPU (docs/AUDIO.md)

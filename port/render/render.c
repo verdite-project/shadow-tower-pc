@@ -22,6 +22,7 @@
 #include "render_png.h"
 #include "../platform/osd.h"
 #include "../platform/data_dir.h"
+#include "audio.h"
 #ifdef PORT_DRAW_CENSUS
 #include <port/draw_census.h>
 #endif
@@ -59,6 +60,10 @@ RenderSettings render_settings = {
     0,             /* extrapolate_camera: off */
     0,             /* display_hz: headless, one picture per frame shown */
     0,             /* realtime: headless, simulated time */
+    100,           /* volume */
+    1,             /* menu_pause: the game holds still while the F1 menu is open */
+    0,             /* show_fps */
+    100,           /* ui_scale: percent */
 };
 
 static const RenderBackend *backend;
@@ -223,7 +228,220 @@ static int set_option(const char *key, const char *value) {
             return -1;
         }
         render_settings.display_hz = n;
+    } else if (strcmp(key, "volume") == 0) {
+        int n = atoi(value);
+
+        if (n < 0 || n > 100 || (n == 0 && strcmp(value, "0") != 0)) {
+            return -1;
+        }
+        render_settings.volume = n;
+        audio_set_volume(n);
+    } else if (strcmp(key, "menu_pause") == 0) {
+        render_settings.menu_pause = atoi(value) != 0;
+    } else if (strcmp(key, "show_fps") == 0) {
+        render_settings.show_fps = atoi(value) != 0;
+    } else if (strcmp(key, "ui_scale") == 0) {
+        int n = atoi(value);
+
+        if (n < 50 || n > 300) {
+            return -1;
+        }
+        render_settings.ui_scale = n;
     } else {
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- the F1 menu's side (port/ui/menu.cpp) -------------------------------------------------------- */
+
+/* the keys set_option knows, in the settings file's order: render_settings_save appends a changed key the file
+ * lacks, and render_get_option formats each */
+static const char *const option_names[] = {
+    "renderer", "ps1_look", "window", "fullscreen", "aspect", "scale", "msaa", "supersample", "filter", "filter_2d",
+    "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
+    "display_hz", "volume", "menu_pause", "show_fps", "ui_scale",
+};
+#define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
+static unsigned char option_changed[OPTION_COUNT];
+
+static int option_index(const char *key) {
+    int i;
+
+    for (i = 0; i < OPTION_COUNT; i++) {
+        if (strcmp(option_names[i], key) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int render_set_option(const char *key, const char *value) {
+    int i = option_index(key);
+
+    if (i < 0 || set_option(key, value) != 0) {
+        return -1;
+    }
+    option_changed[i] = 1;
+    return 0;
+}
+
+static const char *filter_name(int f) {
+    return f == RF_NEAREST ? "nearest" : f == RF_3POINT ? "3point" : f == RF_SHARP ? "sharp" : "bilinear";
+}
+
+int render_get_option(const char *key, char *out, int size) {
+    const RenderSettings *s = &render_settings;
+
+    if (strcmp(key, "renderer") == 0) {
+        snprintf(out, (size_t)size, "%s", s->mode == RENDER_NATIVE ? "native" : "oracle");
+    } else if (strcmp(key, "ps1_look") == 0) {
+        snprintf(out, (size_t)size, "%d", s->ps1_look);
+    } else if (strcmp(key, "window") == 0) {
+        snprintf(out, (size_t)size, "%dx%d", s->window_w > 0 ? s->window_w : 1280, s->window_h > 0 ? s->window_h : 720);
+    } else if (strcmp(key, "fullscreen") == 0) {
+        snprintf(out, (size_t)size, "%d", s->fullscreen);
+    } else if (strcmp(key, "aspect") == 0) {
+        static const struct {
+            int w, h;
+        } ratios[] = { { 4, 3 }, { 16, 10 }, { 16, 9 }, { 21, 9 }, { 32, 9 } };
+        size_t k;
+
+        snprintf(out, (size_t)size, "%.4g", (double)s->aspect);
+        if (s->aspect <= 0.0f) {
+            snprintf(out, (size_t)size, "auto");
+        }
+        for (k = 0; k < sizeof ratios / sizeof ratios[0]; k++) {
+            if (fabs((double)s->aspect - (double)ratios[k].w / ratios[k].h) < 0.002) {
+                snprintf(out, (size_t)size, "%d:%d", ratios[k].w, ratios[k].h);
+            }
+        }
+    } else if (strcmp(key, "scale") == 0) {
+        snprintf(out, (size_t)size, "%d", s->scale);
+    } else if (strcmp(key, "msaa") == 0) {
+        snprintf(out, (size_t)size, "%d", s->msaa);
+    } else if (strcmp(key, "supersample") == 0) {
+        snprintf(out, (size_t)size, "%d", s->supersample);
+    } else if (strcmp(key, "filter") == 0) {
+        snprintf(out, (size_t)size, "%s", filter_name(s->filter_3d));
+    } else if (strcmp(key, "filter_2d") == 0) {
+        snprintf(out, (size_t)size, "%s", filter_name(s->filter_2d));
+    } else if (strcmp(key, "filter_picture") == 0) {
+        snprintf(out, (size_t)size, "%s", filter_name(s->filter_picture));
+    } else if (strcmp(key, "draw_distance") == 0) {
+        snprintf(out, (size_t)size, "%g", (double)s->draw_distance);
+    } else if (strcmp(key, "debug") == 0) {
+        snprintf(out, (size_t)size, "%s", s->debug == RENDER_DEBUG_VRAM ? "vram" : "none");
+    } else if (strcmp(key, "interpolate") == 0) {
+        snprintf(out, (size_t)size, "%d", s->interpolate);
+    } else if (strcmp(key, "vsync") == 0) {
+        snprintf(out, (size_t)size, "%d", s->vsync);
+    } else if (strcmp(key, "frame_cap") == 0) {
+        snprintf(out, (size_t)size, "%d", s->frame_cap);
+    } else if (strcmp(key, "extrapolate_camera") == 0) {
+        snprintf(out, (size_t)size, "%d", s->extrapolate_camera);
+    } else if (strcmp(key, "display_hz") == 0) {
+        snprintf(out, (size_t)size, "%d", s->display_hz);
+    } else if (strcmp(key, "volume") == 0) {
+        snprintf(out, (size_t)size, "%d", s->volume);
+    } else if (strcmp(key, "menu_pause") == 0) {
+        snprintf(out, (size_t)size, "%d", s->menu_pause);
+    } else if (strcmp(key, "show_fps") == 0) {
+        snprintf(out, (size_t)size, "%d", s->show_fps);
+    } else if (strcmp(key, "ui_scale") == 0) {
+        snprintf(out, (size_t)size, "%d", s->ui_scale);
+    } else {
+        if (size > 0) {
+            out[0] = 0;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+const char *render_settings_file(void) {
+    const char *p = render_settings.settings_path;
+
+    return p != NULL && strcmp(p, "none") != 0 ? p : NULL;
+}
+
+int render_settings_save(void) {
+    const char *path = render_settings_file();
+    unsigned char written[OPTION_COUNT];
+    char *text = NULL, tmp[1100];
+    size_t len = 0, cap = 0;
+    FILE *f;
+    int i, any = 0;
+
+    for (i = 0; i < OPTION_COUNT; i++) {
+        any |= option_changed[i];
+    }
+    if (!any) {
+        return 0;
+    }
+    if (path == NULL) {
+        return -1;
+    }
+    memset(written, 0, sizeof written);
+    /* the file as it is, each changed key's line replaced (its comment after the value kept) */
+    if ((f = fopen(path, "r")) != NULL) {
+        char line[512];
+
+        while (fgets(line, sizeof line, f)) {
+            char key[64], out[600];
+            int k = -1, n = 0;
+
+            if (line[0] != '#' && sscanf(line, " %63[a-z_0-9] =%n", key, &n) == 1 && n > 0) {
+                k = option_index(key);
+            }
+            if (k >= 0 && option_changed[k] && !written[k]) {
+                char value[128];
+                const char *comment = strchr(line + n, '#');
+
+                render_get_option(key, value, sizeof value);
+                snprintf(out, sizeof out, "%s = %s%s%s", key, value, comment != NULL ? "  " : "",
+                    comment != NULL ? comment : "\n");
+                written[k] = 1;
+            } else {
+                snprintf(out, sizeof out, "%s", line);
+            }
+            if (len + strlen(out) + 1 > cap) {
+                cap = (len + strlen(out) + 1) * 2 + 4096;
+                text = realloc(text, cap);
+            }
+            memcpy(text + len, out, strlen(out) + 1);
+            len += strlen(out);
+        }
+        fclose(f);
+    }
+    snprintf(tmp, sizeof tmp, "%s.part", path);
+    if ((f = fopen(tmp, "w")) == NULL) {
+        free(text);
+        port_log("[render] cannot write %s\n", tmp);
+        return -1;
+    }
+    if (len > 0) {
+        fwrite(text, 1, len, f);
+        if (text[len - 1] != '\n') {
+            fputc('\n', f);
+        }
+    }
+    for (i = 0; i < OPTION_COUNT; i++) {
+        if (option_changed[i] && !written[i]) {
+            char value[128];
+
+            render_get_option(option_names[i], value, sizeof value);
+            fprintf(f, "%s = %s\n", option_names[i], value);
+        }
+    }
+    free(text);
+    if (fclose(f) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    remove(path); /* (Windows' rename does not replace) */
+    if (rename(tmp, path) != 0) {
+        port_log("[render] cannot replace %s\n", path);
         return -1;
     }
     return 0;
@@ -391,7 +609,14 @@ static const char settings_template[] =
     "# at most N pictures a second (0: no cap)\n"
     "frame_cap = 0\n"
     "# the camera a tick ahead of the interpolated picture: no latency on turns, may overshoot (0: off)\n"
-    "extrapolate_camera = 0\n";
+    "extrapolate_camera = 0\n"
+    "# the sound's volume, 0..100\n"
+    "volume = 100\n"
+    "# the F1 menu: the game holds still while it is open (1), a pictures-a-second counter (show_fps), its size\n"
+    "# in percent (ui_scale)\n"
+    "menu_pause = 1\n"
+    "show_fps = 0\n"
+    "ui_scale = 100\n";
 
 static void read_settings(const char *path, int write_missing) {
     FILE *f = fopen(path, "r");
