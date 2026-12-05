@@ -8,7 +8,7 @@ core is [M2_CORE.md](M2_CORE.md), the world [M2_WORLD.md](M2_WORLD.md), the desi
 [M2_RENDERER_PLAN.md](M2_RENDERER_PLAN.md) section 2.2.
 
 **Status:** `--renderer native` shows the world, the models and the OSD; effects, 2D, menus and
-the HUD stay black until M2e. The PS1 look matches the oracle's model primitives on every schedule
+the HUD stayed black until M2e ([M2_2D.md](M2_2D.md)). The PS1 look matches the oracle's model primitives on every schedule
 and in every area of the tour (section 6). The oracle is still the default. The plan's M2d row
 also lists effects and placements: they are recorded by these hooks but their drawing and
 verification moved to a later phase (section 4, section 9).
@@ -71,8 +71,9 @@ at 91 KiB. The ring holds 4 MiB a tick (section 8).
 ## 4. The emitter
 
 `render_model_draw` (`port/render/render_model.c`) draws each part two ways. Effects and placements
-(`R_PATH_EFFECT`) are recorded but skipped (`ST_RENDER_EFFECT_MODELS` 0): M2e+ verifies and draws
-them.
+(`R_PATH_EFFECT`) were recorded but skipped (`ST_RENDER_EFFECT_MODELS` 0); M2e turned them on (the
+glows of s_combat match in the all-path comparison, [M2_2D.md](M2_2D.md)); camera-space parts take
+the PS1-look replay in both looks, without depth in modern.
 
 ### PS1 look (`--ps1-look`, and `--render-compare`)
 

@@ -5,9 +5,11 @@ M2f (front end, movies), M2g (picture features) and M2h (high frame rate) on top
 design and its reasons are in [M2_RENDERER_PLAN.md](M2_RENDERER_PLAN.md); this file says what
 exists, where, and how to plug into it.
 
-**Status:** the core is in, with M2c's world ([M2_WORLD.md](M2_WORLD.md)) and M2d's models
-([M2_MODELS.md](M2_MODELS.md)) on top of it: `--renderer native` shows the world, the models
-(creatures, NPCs, objects, items, the hands) and the OSD (effects and 2D are M2e+),
+**Status:** the core is in, with M2c's world ([M2_WORLD.md](M2_WORLD.md)), M2d's models
+([M2_MODELS.md](M2_MODELS.md)) and M2e's 2D, frame operations and draw distance
+([M2_2D.md](M2_2D.md)) on top of it: `--renderer native` shows every picture ST.EXE makes (the
+world, the models and effects, the HUD, text, menus, shops, tints and the loading picture) and the
+OSD; the front-end programs are M2f's,
 `--render-debug vram` shows the VRAM store live, and the oracle stays the default. The
 synthetic comparison (`st_render_test`) matches the oracle at 1x in the PS1 look on every case it
 draws (coverage exact on axis-aligned edges, colours within one 5-bit step).
@@ -100,7 +102,10 @@ Per record (`RFrame`): `index`, `vblank_open/close`, `tick_ns`, the logical scre
 from `PutDrawEnv`'s drawing area: 320x240 or 640x240), the projection (`RProjection`: H and the
 offset; the world hook sets it with `render_rec_projection`), the depth cue (`RFog`: on, near and
 far camera z, the far colour, the tint; the world hook sets it with `render_rec_fog`), the display
-area, the drawing offset the tick was drawn with (`draw_ofs_x/y`), the chunks.
+area, the drawing offset the tick was drawn with (`draw_ofs_x/y`), the chunks. Since M2e also the
+frame operation the picture starts from (`base`: clear, keep the last picture, a VRAM rectangle, the
+saved screen) and, once a texture transfer follows it, a copy of VRAM as it was
+([M2_2D.md](M2_2D.md) section 3).
 
 **Which record is on screen:** the game flips (`PutDispEnv`) before `DrawOTag`, so the picture
 displayed at a vblank is the *previous* tick's. `render_displayed()` returns the record whose
@@ -120,14 +125,18 @@ Emitters produce `RPrim`s: a triangle or quad (`R_PRIM_QUAD`; vertices 0,1,2 and
 - `space`: `R_SPACE_SCREEN` (logical pixels) or `R_SPACE_VIEW` (camera space in GTE units: the
   GPU projects `sx = ofs + H * x / z` with perspective, a depth buffer and near-plane clipping;
   the PS1 look snaps to whole pixels and goes affine);
-- `layer`: `R_LAYER_SCENE`, `R_LAYER_HANDS` (depth cleared first), `R_LAYER_2D`, `R_LAYER_OVERLAY`;
+- `layer`: `R_LAYER_SCENE`, `R_LAYER_UNDER_HANDS` (M2e: 2D drawn after the scene but before the
+  hands, no depth), `R_LAYER_HANDS` (depth cleared first), `R_LAYER_2D`, `R_LAYER_OVERLAY`;
 - material: `R_PRIM_TEXTURED` with `tpage` (PS1 texpage halfword: page x/y and depth 4/8/15-bit)
   and `clut` (PS1 CLUT halfword), `R_PRIM_RAW`, `R_PRIM_GOURAUD` (else vertex 0's colour),
   `R_PRIM_SEMI` with `abr` 0..3; colours are the PS1's (0x80 = 1.0 when modulating);
 - `ot_key`: the game's OT index (higher = farther = drawn first); `R_PRIM_IMMEDIATE` for DrawPrim
   items (call order); `R_PRIM_NO_DEPTH` for scene items that must not test depth;
 - `R_PRIM_FOG` (with `R_SPACE_VIEW`, modern): the colours are the lit ones before the depth cue;
-  the fragment shader applies the record's `RFog` per pixel from the camera z, then its tint.
+  the fragment shader applies the record's `RFog` per pixel from the camera z, then its tint;
+- `R_PRIM_2D` (M2e): sampled with the 2D filter (`filter_2d`) instead of the 3D one;
+  `R_PRIM_NO_DITHER`: not dithered in the PS1 look (what the GPU drew with E1h bit 9 clear, and
+  every rectangle).
 
 Texture sampling (bilinear and the modern nearest) is clamped to the primitive's texel rectangle
 (the min/max of its corners' UVs, `RGpuVertex.uv_min/max`), so a face never bleeds into its
@@ -172,10 +181,11 @@ per-picture work (most 2D).
 | `--renderer oracle\|native` | oracle | what is shown. Native: the oracle never walks an OT nor draws a DrawPrim (fills, clears and transfers still land in VRAM). The census still walks the OTs to count, drawing nothing |
 | `--render-scale N` | 0 | internal resolution: the output's size, or N x 240 |
 | `--ps1-look` | off | 1x, snapped, affine, OT order, 15-bit with dither, nearest (the one switch of the plan, section 3) |
-| `--render-filter nearest\|bilinear` | bilinear | 3D texture filtering (2D stays nearest: `filter_2d`, wired for M2e) |
+| `--render-filter nearest\|bilinear` | bilinear | 3D texture filtering |
+| `--render-filter-2d nearest\|bilinear` | nearest | the 2D's filtering (text, icons, windows, menus; M2e) |
 | `--render-debug vram` | off | the VRAM store over the picture |
 | `--render-settings FILE` | none | stub: `key = value` lines (`renderer`, `scale`, `ps1_look`, `filter`, `filter_2d`, `debug`, `draw_distance`); M2g grows it into the config file |
-| `draw_distance` (settings file) | 1 | 1..16: scales the modern depth-cue far distance (M2c plumbing; drawing past retail's range is M2e's, [M2_WORLD.md](M2_WORLD.md) section 5) |
+| `--draw-distance N` (settings `draw_distance`) | 1 | 1..16: scales the modern depth-cue far distance and, in modern only, draws world blocks past retail's range (M2e, [M2_2D.md](M2_2D.md) section 4); models stay at retail's set |
 | `--draw-only PATHS` | all | `world,model,effect,2d,frontend,other,all,none` |
 | `--render-compare DIR` | off | see below |
 
@@ -198,9 +208,14 @@ from edges, 1% in all, 97% within a step. `ST_RENDER_TEST_PNG=1` writes every ca
 **In game** (`--render-compare DIR`): the oracle is shown; after each shown frame (every
 `--render-compare-every`) the native picture is drawn at 1x in the PS1 look into a second target,
 read back and compared with the oracle's display area. `DIR/compare.txt` gets one line per picture
-(`frame w h same near off off_edge off_share`); pictures over `--render-compare-limit` (default 3%
-off away from edges) are written as `frame_N_{oracle,native,heat}.png` (the first 50). The exit
-log says `[render] compare: N pictures, M over the limit`.
+(`frame w h same near off off_edge off_share frontend`); pictures over `--render-compare-limit`
+(default 3% off away from edges) are written as `frame_N_{oracle,native,heat}.png` (the first 50).
+The exit log says `[render] compare: N pictures, M over the limit (...); front end (M2f): F
+pictures, G over`. Since M2e every picture is compared (the loading screen too), and a front-end
+program's pictures (`port_program_current` not ST.EXE: the title, the movies, the title after a
+game over) are counted apart (column 9 = 1, no PNGs) until M2f makes them native. With
+`--render-compare-every N` the pictures in between are still drawn natively (not read back), so a
+picture drawn over the last one has it.
 
 **Per path**: `--draw-only` filters the native emitters by path and, in the comparison build
 (`-DST_STATE_COMPARE=ON`), the oracle too: `port/platform/draw_census.c`'s
@@ -232,14 +247,14 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
 
 ## 10. Known gaps (for M2c and later)
 
-- Native draws the world (M2c) and the models (M2d); effects (recorded, skipped:
-  `ST_RENDER_EFFECT_MODELS`), 2D, menus and the HUD are black until M2e+.
+- Native draws the world (M2c), the models (M2d), and since M2e the effects as models
+  (`ST_RENDER_EFFECT_MODELS`, now on), all of ST.EXE's 2D and its frame operations. The front-end
+  programs (title, movies, the title after a game over) are black until M2f.
 - The world hook sets `render_rec_projection` and `render_rec_fog` each tick (before it, the record
   carries the default 300 at (160,120) and no fog). Records are only opened by `gfx_begin_frame`:
   the front-end programs (M2f) need their own begin/draw hooks or a LIBGPU-side record bracket.
-- A record is drawn with VRAM as it is at the picture, not as it was at `DrawOTag`: on the arrival
-  picture of a warp the next area's textures are already loaded (one picture per warp in the
-  comparison; M2e can hold the picture or snapshot the pages).
+- (Fixed in M2e: a record that a texture transfer follows keeps a copy of VRAM as it was, so the
+  arrival picture of a warp is drawn with its own textures.)
 - Interpolation is plumbed (`ctx->t`, `prev`, real tick timestamps) but no emitter uses it (M2h).
 - Depth is a 24-bit buffer with a standard projection (near 16, far 2^20 GTE units); reversed-Z
   float depth (`ARB_clip_control`) is an M2g option. No MSAA, supersampling or widescreen yet
@@ -249,10 +264,9 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
   `(B + F) >> 1` (within tolerance); dithering follows the hardware (PCSX-Redux's `ST_GPU_REDUX`
   quirk does not apply to native).
 - The texture window (E2h) is not supported; the census found none.
-- The saved screen, "keep the previous picture" and VRAM-rect-to-screen frame ops are M2e/M2f.
-- `--render-compare` skips a picture the oracle was given no primitive for (`gpu_prims_given`):
-  the loading screen is images moved into both display buffers and shown as is, a frame op
-  (M2e/M2f) the native side cannot draw from records. Once M2e handles it, drop that skip.
+- The saved screen, "keep the previous picture" and the VRAM-rectangle frame operations are
+  native since M2e (ST.EXE); the front-end programs' are M2f's (24-bit movie displays included).
+- (M2e dropped `--render-compare`'s `gpu_prims_given` skip: the loading screen is compared.)
 - `--render-compare` compares the display area at the oracle's size; 24-bit displays (movies) are
   compared as drawn by native (nothing until M2f).
 
@@ -260,7 +274,8 @@ limit". The census gate (zero oracle draws) is `tools/draw-census` on the compar
 
 `ST_RENDER_STATS=1` (environment) times `render_build` (every emitter, the ordering, the vertices)
 per picture and prints at exit `[render] build: N pictures, X ms mean, Y ms max, P primitives mean;
-record R KiB mean, M KiB max`. M2c's and M2d's numbers are in their files' "Performance" sections.
+record R KiB mean, M KiB max`. M2c's, M2d's and M2e's numbers are in their files' "Performance"
+sections.
 
 ### M2b
 
