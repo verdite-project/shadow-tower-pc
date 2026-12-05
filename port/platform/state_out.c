@@ -18,6 +18,16 @@
 
 static FILE *out;
 static FILE *full;
+static int vram_pending = -1;
+
+static void vram_dump(unsigned int frame) {
+    char path[1024];
+
+    snprintf(path, sizeof path, "%s/vram_%06u.bin", port_options.vram_out, frame);
+    if (gpu_dump_vram(path) != 0) {
+        port_log("[state] cannot write %s\n", path);
+    }
+}
 
 int port_state_enabled(void) {
     return port_options.state_out != NULL;
@@ -64,18 +74,25 @@ void port_state_write(unsigned int frame, unsigned int vblank_rel, const unsigne
         fflush(out);
     }
     /* tools/frame-compare: the whole VRAM, every --vram-every'th frame (PCSX-Redux's state.lua
-     * writes the same frames with ST_VRAM_EVERY) */
+     * writes the same frames with ST_VRAM_EVERY), now or at the next vblank */
     if (port_options.vram_out != NULL) {
         unsigned int every = port_options.vram_every > 0 ? (unsigned int)port_options.vram_every : 10;
 
         if (frame % every == 0) {
-            char path[1024];
-
-            snprintf(path, sizeof path, "%s/vram_%06u.bin", port_options.vram_out, frame);
-            if (gpu_dump_vram(path) != 0) {
-                port_log("[state] cannot write %s\n", path);
+            if (port_options.vram_at_vblank) {
+                vram_pending = (int)frame;
+            } else {
+                vram_dump(frame);
             }
         }
+    }
+}
+
+/* the vblank's start (port/sdk/etc.c): a --vram-at-vblank dump that waits for it */
+void port_state_vblank(void) {
+    if (vram_pending >= 0) {
+        vram_dump((unsigned int)vram_pending);
+        vram_pending = -1;
     }
 }
 

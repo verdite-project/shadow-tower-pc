@@ -12,6 +12,14 @@
 
 #include <port/host.h>
 
+#ifdef _WIN32
+#include <direct.h>
+#define make_dir(path) _mkdir(path)
+#else
+#include <sys/stat.h>
+#define make_dir(path) mkdir(path, 0777)
+#endif
+
 static uint32_t crc_table[256];
 
 static uint32_t crc32_update(uint32_t crc, const unsigned char *p, size_t n) {
@@ -129,6 +137,9 @@ void gpu_frame_shown(void) {
     if (port_options.dump_frames == NULL || n % (unsigned int)every != 0) {
         return;
     }
+    if (n == 0) {
+        make_dir(port_options.dump_frames); /* when missing; an error shows at the first write */
+    }
     if (!gpu_display_rgba(rgba, &w, &h)) {
         return;
     }
@@ -138,10 +149,22 @@ void gpu_frame_shown(void) {
     }
 }
 
+/* the VRAM, and beside it (<path>.ops) the GP0 command that last wrote each pixel (A0h for
+ * LoadImage, 80h MoveImage, 02h a fill), which compare_vram.py uses to sort differences by
+ * primitive */
 int gpu_dump_vram(const char *path) {
+    char ops_path[1024];
     FILE *f = fopen(path, "wb");
     int ok = f != NULL && fwrite(gpu_vram, sizeof gpu_vram, 1, f) == 1;
 
+    if (f != NULL && fclose(f) != 0) {
+        ok = 0;
+    }
+    snprintf(ops_path, sizeof ops_path, "%s.ops", path);
+    f = fopen(ops_path, "wb");
+    if (f == NULL || fwrite(gpu_pixel_op, sizeof gpu_pixel_op, 1, f) != 1) {
+        ok = 0;
+    }
     if (f != NULL && fclose(f) != 0) {
         ok = 0;
     }

@@ -38,6 +38,8 @@ void port_state_capture(void);
 /* host side: opens the outputs (game side passes the group names and entity counts) */
 int port_state_enabled(void);
 void port_state_header(int groups, const char *const *names, const int *counts, unsigned int values);
+/* host side: the start of a vblank (a --vram-at-vblank dump waits for it) */
+void port_state_vblank(void);
 /* host side: one frame's hashes (one per group entity) and, inside --state-full's
  * range, its values */
 void port_state_write(unsigned int frame, unsigned int vblank_rel, const unsigned int *hashes, int nh,
@@ -86,6 +88,8 @@ static inline void port_input_sync(unsigned int vblank) {
 static inline void port_state_capture(void) {
 }
 static inline void port_state_new_session(void) {
+}
+static inline void port_state_vblank(void) {
 }
 static inline int port_timing_active(void) {
     return 0;

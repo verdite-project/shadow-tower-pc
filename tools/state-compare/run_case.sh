@@ -22,7 +22,8 @@
 #                  vblank event, after that vblank's controller poll, so the game sees it a vblank later)
 #   PYTHON         the Python 3 that runs compare.py (default: python3 or python, whichever runs)
 #   ST_TIMING      1 (default): replay the retail run's timing trace; 0: the port's own timing
-#   ST_VRAM_EVERY  both sides write the whole VRAM every Nth captured frame (tools/frame-compare)
+#   ST_VRAM_EVERY  both sides write the whole VRAM every Nth captured frame (tools/frame-compare);
+#                  ST_VRAM_AT=vblank: at the vblank after the frame's capture
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -47,7 +48,7 @@ if [ "$mode" != "--port-only" ]; then
         wsl_card=
         [ -n "${ST_CARD:-}" ] && wsl_card=$(wsl.exe -d "$ST_WSL_DISTRO" -e wslpath -u "$(cygpath -w "$ST_CARD")" | tr -d '\r')
         MSYS_NO_PATHCONV=1 wsl.exe -d "$ST_WSL_DISTRO" -e env ST_STATES="${ST_STATES:-}" ST_SPEED="${ST_SPEED:-1}" \
-            ST_CARD="$wsl_card" ST_VRAM_EVERY="${ST_VRAM_EVERY:-}" \
+            ST_CARD="$wsl_card" ST_VRAM_EVERY="${ST_VRAM_EVERY:-}" ST_VRAM_AT="${ST_VRAM_AT:-}" \
             bash "$wsl_here/run_redux.sh" "$wsl_here/runs/r_$name" "$wsl_here/scripts/$name.txt" "$frames" "$full"
     else
         "$here/run_redux.sh" "$r" "$schedule" "$frames" "$full"
@@ -82,6 +83,7 @@ fi
 if [ -n "${ST_VRAM_EVERY:-}" ]; then
     mkdir -p "$p/vram"
     args+=(--vram-out "$p/vram" --vram-every "$ST_VRAM_EVERY")
+    [ "${ST_VRAM_AT:-}" = vblank ] && args+=(--vram-at-vblank)
 fi
 # ST_PORT_ARGS: more port options (--timing-log, ...)
 # shellcheck disable=SC2086

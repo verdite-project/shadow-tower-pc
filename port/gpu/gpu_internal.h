@@ -20,6 +20,11 @@ typedef struct {
 
 extern GpuDrawState gpu_ds;
 
+/* for tools/frame-compare: the GP0 command being drawn, and per VRAM pixel the command that last
+ * drew it (written beside each VRAM dump, gpu_dump_vram) */
+extern uint8_t gpu_current_op;
+extern uint8_t gpu_pixel_op[GPU_VRAM_W * GPU_VRAM_H];
+
 /* a texture: page, depth and CLUT, with the texture window */
 typedef struct {
     int base_x, base_y; /* the page, in VRAM pixels */
@@ -50,6 +55,9 @@ void gpu_triangle(const GpuVertex *v0, const GpuVertex *v1, const GpuVertex *v2,
     const GpuTexture *tex, int abr);
 void gpu_rect(int x, int y, int w, int h, const GpuVertex *c, int flags, const GpuTexture *tex, int abr);
 void gpu_line(const GpuVertex *a, const GpuVertex *b, int flags, int abr);
+
+/* raster.c: PCSX-Redux's software GPU's ways where they differ from the hardware (ST_GPU_REDUX=1) */
+extern int gpu_redux_quirks;
 
 /* gpu_link.c: the host address of a 24-bit OT link met at `from` (NULL: none) */
 const uint32_t *gpu_link_resolve(uint32_t link, const void *from);

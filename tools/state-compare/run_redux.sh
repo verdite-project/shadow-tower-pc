@@ -16,7 +16,7 @@ out=$(cd "$out" && pwd)
 schedule=$(cd "$(dirname "$schedule")" && pwd)/$(basename "$schedule")
 export ST_OUT="$out" ST_SCHEDULE="$schedule" ST_SC_DIR="$here" ST_FRAMES="$frames" ST_FULL="$full"
 # tools/frame-compare: the VRAM every ST_VRAM_EVERY captured frames
-if [ -n "${ST_VRAM_EVERY:-}" ]; then mkdir -p "$out/vram"; export ST_VRAM_EVERY; fi
+if [ -n "${ST_VRAM_EVERY:-}" ]; then mkdir -p "$out/vram"; export ST_VRAM_EVERY ST_VRAM_AT="${ST_VRAM_AT:-}"; fi
 # headless and silent: no display, the dummy SDL audio driver
 # the memory card (README.md, "Save and load"): with ST_CARD (a raw 128 KiB image, kept outside the
 # repo) the run starts from a copy of it under a home directory of its own, and leaves the card as the

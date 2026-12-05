@@ -46,6 +46,7 @@ typedef struct {
      * frame, into this directory */
     const char *vram_out;
     int vram_every;
+    int vram_at_vblank; /* at the vblank after the frame's capture */
 } PortOptions;
 
 extern PortOptions port_options;

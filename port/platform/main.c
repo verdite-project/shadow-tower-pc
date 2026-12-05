@@ -45,6 +45,7 @@ static void usage(void) {
         "  --timing-log      log each replayed timing event (twice: also each main-loop stage)\n"
         "  --vram-out DIR    write the whole VRAM (raw, 1 MiB) at captured frames: DIR/vram_NNNNNN.bin\n"
         "  --vram-every N    every Nth captured frame (default 10; tools/frame-compare)\n"
+        "  --vram-at-vblank  write it at the vblank after the frame's capture\n"
 #endif
         "The disc may also be given as the ST_DISC environment variable.\n");
 }
@@ -126,6 +127,8 @@ int main(int argc, char **argv) {
             port_options.vram_out = argv[++i];
         } else if (strcmp(arg, "--vram-every") == 0 && i + 1 < argc) {
             port_options.vram_every = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(arg, "--vram-at-vblank") == 0) {
+            port_options.vram_at_vblank = 1;
 #endif
         } else if (strcmp(arg, "--headless") == 0) {
             port_options.headless = 1;

@@ -13,6 +13,7 @@
 #include "sdk.h"
 
 void port_vblank(void) {
+    port_state_vblank(); /* tools/frame-compare (comparison build) */
     port_vblank_count++;
     /* the game's handler, then the controller interrupt; each can miss a vblank on the PS1
      * (the timing trace's H 0 and J 0), not always together (README.md, "Timing replay") */

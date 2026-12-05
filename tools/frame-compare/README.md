@@ -24,6 +24,15 @@ tools/frame-compare/run.sh s_main 228 10 --port-only     # reuse the PCSX-Redux 
 the worst frames `runs/frame_<name>/diff_NNNNNN.png` (retail, port, and a map of the differing
 pixels) and `vram_NNNNNN.png` (both whole VRAMs). It needs a Python with numpy and Pillow.
 
+Environment, besides `run_case.sh`'s (`ST_STATES`, `ST_SPEED=16` for speed, ...):
+
+- `ST_VRAM_AT=vblank`: both sides dump at the vblank after the captured frame. Use it: in
+  menu loops PCSX-Redux has not finished drawing at the capture point. A fresh PCSX-Redux run is
+  needed when this changes.
+- `ST_GPU_REDUX=1` (port only): follow PCSX-Redux's soft GPU where it differs from the hardware.
+  It does not dither flat texture-blended primitives. This isolates real differences;
+  `docs/RENDERER_ORACLE.md` lists them.
+
 `compare_vram.py <retail dir> <port dir>` can also be run by itself; `--fb-width 640` for a
 640-wide screen.
 

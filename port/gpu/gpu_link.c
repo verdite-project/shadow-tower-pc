@@ -7,9 +7,10 @@
  * tables live in a few places: the program's own data (packet_buffers and the
  * OTs in world_state, the overlays' tables), the main-RAM arena, and the stack
  * (loading_screen_show links a POLY_F4 and a DR_MODE of its frame). A link is
- * resolved to the address in one of those regions whose low 24 bits it holds;
- * when two regions offer one, the one nearest the primitive that held the link
- * wins (counted as ambiguous; none has been seen).
+ * resolved to the address whose low 24 bits it holds in the region of the
+ * primitive that held it, else in another region; port/platform/memory.c
+ * places the arena so that its low 24 bits never meet the program's. Two
+ * answers (the nearest wins) are counted as ambiguous; none has been seen.
  */
 #include "gpu_internal.h"
 
@@ -64,29 +65,51 @@ void gpu_link_begin(const void *stack_here) {
     regions[region_count - 1].hi = (uintptr_t)stack_here + ((uintptr_t)256 << 10);
 }
 
+/* the addresses in region i whose low 24 bits are `link`: how many, and the nearest to `here` */
+static int candidates(int i, uint32_t link, uintptr_t here, uintptr_t *best, uintptr_t *best_dist, int found) {
+    uintptr_t window;
+
+    for (window = regions[i].lo & ~(uintptr_t)0xffffff; window < regions[i].hi; window += 0x1000000) {
+        uintptr_t p = window | link;
+
+        if (p >= regions[i].lo && p + 4 <= regions[i].hi) {
+            uintptr_t dist = p > here ? p - here : here - p;
+
+            if (found == 0 || dist < *best_dist) {
+                *best = p;
+                *best_dist = dist;
+            }
+            found++;
+        }
+    }
+    return found;
+}
+
+/* A link leads into the region of the primitive that holds it when it can (a table and its
+ * packets live together: world_state's OTs and packet_buffers, a stack frame's OT and its
+ * primitives); else into whichever region has the address. */
 const uint32_t *gpu_link_resolve(uint32_t link, const void *from) {
     uintptr_t here = (uintptr_t)from;
     uintptr_t best = 0, best_dist = 0;
-    int found = 0, i;
+    int found = 0, i, cur = -1;
 
     if (link & 3) {
         gpu_stats.bad_links++;
         return NULL;
     }
-    for (i = 0; i < region_count; i++) {
-        uintptr_t window;
-
-        for (window = regions[i].lo & ~(uintptr_t)0xffffff; window < regions[i].hi; window += 0x1000000) {
-            uintptr_t p = window | link;
-
-            if (p >= regions[i].lo && p + 4 <= regions[i].hi) {
-                uintptr_t dist = p > here ? p - here : here - p;
-
-                if (found == 0 || dist < best_dist) {
-                    best = p;
-                    best_dist = dist;
-                }
-                found++;
+    for (i = region_count - 1; i >= 0; i--) {
+        if (here >= regions[i].lo && here < regions[i].hi) {
+            cur = i; /* the stack (last) first: it may lie inside another region's range */
+            break;
+        }
+    }
+    if (cur >= 0) {
+        found = candidates(cur, link, here, &best, &best_dist, 0);
+    }
+    if (found == 0) {
+        for (i = 0; i < region_count; i++) {
+            if (i != cur) {
+                found = candidates(i, link, here, &best, &best_dist, found);
             }
         }
     }

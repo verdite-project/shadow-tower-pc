@@ -57,6 +57,26 @@ def to_rgb(v):
     return np.stack([(r << 3) | (r >> 2), (g << 3) | (g >> 2), (b << 3) | (b >> 2)], axis=-1).astype(np.uint8)
 
 
+def op_name(op):
+    """the primitive class of a GP0 command byte (the port's .ops beside each dump)"""
+    if op == 0:
+        return "not drawn"
+    if op == 0x02:
+        return "fill"
+    if 0x20 <= op < 0x40:
+        name = ("G" if op & 0x10 else "F") + ("T" if op & 0x04 else "") + ("4" if op & 0x08 else "3")
+        return name + (" raw" if op & 0x04 and op & 0x01 else "") + (" semi" if op & 0x02 else "")
+    if 0x40 <= op < 0x60:
+        return "line" + (" semi" if op & 0x02 else "")
+    if 0x60 <= op < 0x80:
+        return ("SPRT" if op & 0x04 else "TILE") + (" semi" if op & 0x02 else "")
+    if 0x80 <= op < 0xa0:
+        return "MoveImage"
+    if 0xa0 <= op < 0xc0:
+        return "LoadImage"
+    return f"op {op:02x}"
+
+
 CLASS_COLORS = np.array([[255, 255, 255], [0, 0, 255], [0, 200, 0], [230, 200, 0], [255, 0, 0]], dtype=np.uint8)
 CLASS_NAMES = ["same", "mask", "off-by-1", "near", "far"]
 
@@ -82,10 +102,23 @@ def main():
     total = {"frames": 0, "frames_vram_identical": 0, "frames_fb_identical": 0, "fb_pixels": 0, "fb_same": 0,
              "tex_pixels": 0, "tex_same": 0, "classes": [0] * 5}
     rows = []
+    by_op = {}  # primitive class -> [pixels, differing, off-by-1, near, far]
     for f in frames:
         r, p = load(rdir / f"vram_{f:06d}.bin"), load(pdir / f"vram_{f:06d}.bin")
         fb_r, fb_p = r[:480, :fbw], p[:480, :fbw]
         cls = classify(fb_r, fb_p)
+        ops_path = pdir / f"vram_{f:06d}.bin.ops"
+        if ops_path.exists():
+            ops = np.fromfile(ops_path, dtype=np.uint8)[: W * H].reshape(H, W)[:480, :fbw]
+            for op in np.unique(ops):
+                sel = ops == op
+                c = cls[sel]
+                e = by_op.setdefault(op_name(int(op)), [0, 0, 0, 0, 0])
+                e[0] += int(sel.sum())
+                e[1] += int((c != 0).sum())
+                e[2] += int((c == 2).sum())
+                e[3] += int((c == 3).sum())
+                e[4] += int((c == 4).sum())
         counts = [int((cls == k).sum()) for k in range(5)]
         tex_mask = np.ones((H, W), dtype=bool)
         tex_mask[:480, :fbw] = False
@@ -114,8 +147,13 @@ def main():
           f"identical in {total['frames_fb_identical']}; frame buffers {100.0 * total['fb_same'] / total['fb_pixels']:.4f}% "
           f"same ({d} differ: " + ", ".join(f"{CLASS_NAMES[k]} {total['classes'][k]}" for k in range(1, 5))
           + f"); textures {100.0 * total['tex_same'] / total['tex_pixels']:.4f}% same")
+    if by_op:
+        print("by the primitive that drew the port's pixel (all frames): pixels, differing (off-by-1, near, far)")
+        for name, e in sorted(by_op.items(), key=lambda kv: -kv[1][1]):
+            print(f"  {name:14s} {e[0]:9d} px  {e[1]:8d} differ ({100.0 * e[1] / max(e[0], 1):6.3f}%: "
+                  f"{e[2]} off-by-1, {e[3]} near, {e[4]} far)")
     if args.json:
-        Path(args.json).write_text(json.dumps({"total": total, "frames": rows}, indent=1))
+        Path(args.json).write_text(json.dumps({"total": total, "frames": rows, "by_primitive": by_op}, indent=1))
     if args.diff_dir:
         from PIL import Image
 

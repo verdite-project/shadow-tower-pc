@@ -20,6 +20,11 @@
 
 #include <stdlib.h>
 
+/* ST_GPU_REDUX=1 (a diagnostic for tools/frame-compare): where PCSX-Redux's software GPU is known to
+ * differ from the hardware, do as it does, to tell those differences from others
+ * (docs/RENDERER_ORACLE.md) */
+int gpu_redux_quirks = -1;
+
 static const int8_t dither_matrix[4][4] = {
     { -4, 0, -3, 1 },
     { 2, -2, 3, -1 },
@@ -81,6 +86,7 @@ static inline void plot(int x, int y, uint16_t color, int semi, int abr) {
     }
     *d = (uint16_t)(color | gpu_ds.set_mask);
     gpu_stats.pixels++;
+    gpu_pixel_op[y * GPU_VRAM_W + x] = gpu_current_op;
 }
 
 void gpu_texture_setup(GpuTexture *t, uint32_t tpage, uint32_t clut) {
@@ -177,7 +183,8 @@ void gpu_triangle(const GpuVertex *v0, const GpuVertex *v1, const GpuVertex *v2,
     const GpuVertex *core;
     Edge e0, e1, e2;
     Gradient gr = { 0, 0, 0 }, gg = { 0, 0, 0 }, gb = { 0, 0, 0 }, gu = { 0, 0, 0 }, gv = { 0, 0, 0 };
-    int dither = (gpu_ds.mode & 0x200) && ((flags & GPU_GOURAUD) || ((flags & GPU_TEXTURED) && !(flags & GPU_RAW)));
+    int dither = (gpu_ds.mode & 0x200) &&
+                 ((flags & GPU_GOURAUD) || (!gpu_redux_quirks && (flags & GPU_TEXTURED) && !(flags & GPU_RAW)));
 
     min_x = max_x = v0->x;
     min_y = max_y = v0->y;
@@ -227,6 +234,7 @@ void gpu_triangle(const GpuVertex *v0, const GpuVertex *v1, const GpuVertex *v2,
     if (flags & GPU_TEXTURED) {
         gradient(&gu, v0, v1, v2, v0->u, v1->u, v2->u, one_div, core, core->u);
         gradient(&gv, v0, v1, v2, v0->v, v1->v, v2->v, one_div, core, core->v);
+
     }
 
     for (y = y0; y <= y1; y++) {

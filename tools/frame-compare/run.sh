@@ -24,4 +24,4 @@ fi
 ST_VRAM_EVERY=$every "$sc/run_case.sh" "$name" "$frames" $mode | tail -3
 "$py" "$here/compare_vram.py" "$sc/runs/r_$name/vram" "$sc/runs/p_$name/vram" \
     --diff-dir "$sc/runs/frame_$name" --json "$sc/runs/frame_$name.json" > "$sc/runs/frame_$name.txt"
-tail -1 "$sc/runs/frame_$name.txt"
+sed -n '/^TOTAL/,$p' "$sc/runs/frame_$name.txt"

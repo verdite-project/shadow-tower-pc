@@ -6,11 +6,14 @@
 #include "gpu_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 unsigned short gpu_vram[GPU_VRAM_W * GPU_VRAM_H];
 GpuDrawState gpu_ds;
 GpuStats gpu_stats;
+uint8_t gpu_current_op;
+uint8_t gpu_pixel_op[GPU_VRAM_W * GPU_VRAM_H];
 
 static GpuDisplay display;
 
@@ -19,8 +22,12 @@ static inline int sext11(int v) {
 }
 
 void gpu_reset(void) {
+    if (gpu_redux_quirks < 0) {
+        const char *q = getenv("ST_GPU_REDUX");
+
+        gpu_redux_quirks = q != NULL && q[0] == '1';
+    }
     memset(&gpu_ds, 0, sizeof gpu_ds);
-    gpu_ds.area_x2 = gpu_ds.area_y2 = 0;
     memset(&display, 0, sizeof display);
 }
 
@@ -35,6 +42,7 @@ void gpu_load_image(int x, int y, int w, int h, const unsigned short *src) {
 
             if (!(gpu_ds.check_mask && (*d & 0x8000))) {
                 *d = (uint16_t)(src[row * w + col] | gpu_ds.set_mask);
+                gpu_pixel_op[d - gpu_vram] = 0xa0;
             }
         }
     }
@@ -73,6 +81,7 @@ void gpu_move_image(int x, int y, int w, int h, int to_x, int to_y) {
 
             if (!(gpu_ds.check_mask && (*d & 0x8000))) {
                 *d = (uint16_t)(line[col] | gpu_ds.set_mask);
+                gpu_pixel_op[d - gpu_vram] = 0x80;
             }
         }
     }
@@ -89,6 +98,7 @@ void gpu_fill(int x, int y, int w, int h, unsigned int rgb24) {
     for (row = 0; row < h; row++) {
         for (col = 0; col < w; col++) {
             VRAM(x + col, y + row) = c;
+            gpu_pixel_op[((y + row) & (GPU_VRAM_H - 1)) * GPU_VRAM_W + ((x + col) & (GPU_VRAM_W - 1))] = 0x02;
         }
     }
 }
@@ -261,6 +271,7 @@ void gpu_gp0(const unsigned int *words, int count) {
         uint32_t op = w >> 24;
         int n = command_words(w);
 
+        gpu_current_op = (uint8_t)op;
         if (op >= 0x40 && op < 0x60 && (op & 0x08)) {
             /* a polyline: vertices until the 0x5xxx5xxx marker */
             int gouraud = (op & 0x10) != 0;
