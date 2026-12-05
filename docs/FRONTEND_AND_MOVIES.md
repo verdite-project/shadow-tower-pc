@@ -44,6 +44,24 @@ before END runs. A decomp change (below) spells it through `kf/lib/abi.h`'s
 new `KF_FIXED_ADDRESS`, which the port's override already defines as the
 variable's address; when the pin moves past it, `st_retail_page.c` goes.
 
+END.EXE's staff roll also reads a row past the end of its table:
+`play_staff_roll` keeps testing `staff_page_frames[staff_page]` after the
+seventh and last page has faded out, so it reads `staff_page_frames[7]`, on
+the PS1 the next 8 bytes of END.EXE's `.data`: LIBCD's register pointers
+0x1f801800 and 0x1f801801, which no frame count reaches, so the screen stays
+faded out to the end of STAFF.STR. In the port those bytes were the next
+global (a pointer), and the roll faded back in over the last 18 seconds. The
+port gives the table that eighth row: `CMakeLists.txt`
+(`ST_UNIT_PORT_PATCH_end.main`) copies the unit's source into the build tree
+with the row added, and stops the build if the text it replaces changes. The
+decomp change below spells it as `KF_PAST_END_ROW`, empty on the PS1 and a
+row in the port's `kf/lib/abi.h`; when the pin moves past it, the patch goes.
+
+`CdSearchFile` now clears all 16 bytes of the `CdlFILE`'s name before
+writing it, as LIBCD's copy from its directory cache does: STR.EXE searches
+AGETEC, OPEN and DEMO into one `CdlFILE`, and a shorter name left the end of
+the longer one behind.
+
 SDK calls only the front-end programs make: `SetPolyF4`, `LoadImage2`,
 `StoreImage2`, `ClearImage2` (`port/sdk/gpu_frontend.c`, the immediate
 transfers as the queued ones), LIBETC's `PadInit`/`PadRead`/`PadStop`
@@ -55,7 +73,10 @@ deleted when LIBSND has them).
 LIBPAD now reports port 1's digital pad as PCSX-Redux does: disconnected until
 the first exchange after `PadStartCom`, then `PadStateFindCTP1` (a pad that
 takes no actuator commands), where M0 answered `PadStateStable` at once. The
-front-end programs keep the state they read; ST does not.
+front-end programs keep the state they read; ST does not. ST's
+`pad_wait_stable` polls `PadGetState` with `VSync(-1)` between polls, which
+lets no time pass here: after 61 polls with no exchange `PadGetState` lets
+one vblank pass (`port_busy_wait`), so the exchange comes.
 
 ## Movies
 
@@ -130,10 +151,34 @@ the same way.
 
 `tools/state-compare` covers the front-end programs (its README, "Front-end
 programs"): their frames' globals, and the movies' MDEC output transfer by
-transfer. Results are in the pull request that added this.
+transfer. Results at M1 (Windows and Linux alike):
 
-## Decomp-side change (not pushed)
+- The ten ST.EXE schedules still match on every frame. The power-on ones
+  (s_main, s_walk, s_soak) and the game-over ones (s_death, s_soak) were
+  re-recorded in PCSX-Redux to get the front-end runs' sync lines; their ST
+  sync points did not move.
+- TITLE.EXE (497 and 144 frames) and OPTXT.EXE (2,545 and 48) match on every
+  frame. END.EXE (s_end) matches on all 4,083 frames.
+- STR.EXE matches on 383 of its 385 frames. The two programs reach a frame at
+  different vblanks (PCSX-Redux's player takes 3 vblanks for some frames
+  where the port takes 2: 18 vblanks over 382 frames), so the START press of
+  the schedule, which lands at the same vblank on both sides, reaches the
+  port 9 frames later in OPEN.STR. The port's stream timing is the 2x
+  drive's average rate, not a model of PCSX-Redux's seek and sector timing.
+- Movie pixels (both players decode 24-bit): 1,122 of STR's 2,580 transfers
+  and 13,455 of END's 81,620 are identical. In the 600 kept transfers of each,
+  4.5% (STR) and 11.8% (END) of the colour bytes differ, by 1 in 90% and 99.99%
+  of cases, never more than 5: rounding in the IDCT and colour conversion.
+  The port follows psx-spx; PCSX-Redux's MDEC is not bit-exact either, so
+  neither side is the hardware's reference.
 
-`port/m1-frontend` in the decomp (local, from 8e969514): `KF_FIXED_ADDRESS`
-in `include/kf/lib/abi.h`, used by END.EXE's `STAFF_ROLL_WORD`; the retail
-build is byte-identical.
+## Decomp-side changes (not pushed)
+
+`port/m1-frontend` in the decomp (local, from 8e969514), both with every
+retail image byte-identical and `tools/format.py --check` clean:
+
+- 43d19b72: `KF_FIXED_ADDRESS` in `include/kf/lib/abi.h`, used by END.EXE's
+  `STAFF_ROLL_WORD` (retires `game/st_retail_page.c`).
+- 43f79912: `KF_PAST_END_ROW` in `include/kf/lib/abi.h`, the row END.EXE's
+  staff roll reads past `staff_page_frames` (retires
+  `ST_UNIT_PORT_PATCH_end.main`).
