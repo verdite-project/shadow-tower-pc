@@ -50,7 +50,28 @@ void port_fiber_start(void);
  * stack bounds in its TEB (gs:0x08 StackBase, gs:0x10 StackLimit, gs:0x1478 DeallocationStack),
  * which exception dispatch checks frames against: each side carries its own. System V keeps rbx,
  * rbp, r12..r15. Both keep MXCSR's and the x87 control word's modes. A new fiber's stack is laid
- * out as if it had switched away, with the trampoline as its return address. */
+ * out as if it had switched away, with the trampoline as its return address. On Windows the
+ * trampoline has unwind data that ends the stack walk at the zero above it (it starts at the
+ * stack's top 16 bytes, left zero) and a handler that does what the frame at the bottom of a
+ * thread's stack does (and BaseFiberStart's for a fiber of CreateFiber): an exception nothing
+ * handled goes to the unhandled-exception filter, the crash report (port/platform/host.c).
+ * Without them a crash on the game's stack ended the process with no report. */
+#ifdef _WIN32
+EXCEPTION_DISPOSITION port_fiber_seh(EXCEPTION_RECORD *record, void *frame, CONTEXT *context, void *dispatch);
+EXCEPTION_DISPOSITION port_fiber_seh(EXCEPTION_RECORD *record, void *frame, CONTEXT *context, void *dispatch) {
+    EXCEPTION_POINTERS pointers;
+
+    (void)frame;
+    (void)dispatch;
+    if (record->ExceptionFlags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND)) {
+        return ExceptionContinueSearch;
+    }
+    pointers.ExceptionRecord = record;
+    pointers.ContextRecord = context;
+    UnhandledExceptionFilter(&pointers);
+    return ExceptionContinueSearch;
+}
+#endif
 #ifdef _WIN32
 #define SWAP_FRAME_SIZE 264 /* the xmm block (168), the TEB's three, eight registers, the return */
 __asm__(".pushsection .text\n"
@@ -113,10 +134,14 @@ __asm__(".pushsection .text\n"
         ".def port_fiber_trampoline; .scl 2; .type 32; .endef\n"
         ".p2align 4\n"
         "port_fiber_trampoline:\n"
-        "    andq $-16, %rsp\n"
-        "    subq $32, %rsp\n"
+        "    .seh_proc port_fiber_trampoline\n"
+        "    .seh_handler port_fiber_seh, @except\n"
+        "    subq $48, %rsp\n"
+        "    .seh_stackalloc 48\n"
+        "    .seh_endprologue\n"
         "    call port_fiber_start\n"
         "    ud2\n"
+        "    .seh_endproc\n"
         ".popsection\n");
 #else
 #define SWAP_FRAME_SIZE 64 /* MXCSR and the control word (8), six registers, the return */

@@ -357,6 +357,8 @@ add_library(st_sdk STATIC
     game/st_creature_types.c
     game/st_overlay.c
     game/st_programs.c
+    game/st_quicksave.c
+    game/st_teleport.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
 if(ST_STATE_COMPARE)
     target_sources(st_sdk PRIVATE port/sdk/timing.c game/st_state_watch.c game/st_timing_stages.c)
@@ -419,6 +421,7 @@ add_library(st_platform STATIC
     port/platform/images.c
     port/platform/lz4_block.c
     port/platform/memory.c
+    port/platform/osd.c
     port/platform/quicksave.c
     port/platform/savestate.c
     port/platform/state_file.c

@@ -1,5 +1,460 @@
-/* Quick saves (placeholder until the game's side is in). */
+/*
+ * Quick saves and the teleport, the host's side (port/include/port/quicksave.h,
+ * docs/SAVE_STATES.md): the requests from the keys and the command line, the files, the messages.
+ * The game's side is game/st_quicksave.c.
+ *
+ * Files: <data>/quicksaves/quick<N>.stquick (the PC header below, then the StSaveData image), and
+ * beside it quick<N>.ststate, the exact save state taken at the end of the same vblank.
+ */
 #include "quicksave.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <port/host.h>
+#include <port/overlays.h>
+#include <port/quicksave.h>
+#include <port/savestate.h>
+
+#include "data_dir.h"
+#include "state_file.h"
+
+#define QUICK_MAGIC "STQUICK"
+#define QUICK_VERSION 1
+#define IMAGE_MAX 0x4000
+#define KEY_PATIENCE 2.0 /* seconds a key's request waits for the game */
+#define MAX_AT 16
+
+uint64_t port_build_id(void); /* port/platform/savestate.c */
+
+typedef struct {
+    char magic[8];
+    uint32_t version;
+    uint32_t header_size;
+    uint32_t image_size;
+    uint32_t vblank;       /* its exact state's StateHeader.vblank (the count after this vblank) */
+    int64_t time;
+    uint64_t build_id;     /* the build that wrote it (for information: any build loads it) */
+    PortQuickInfo info;
+} QuickHeader;
+
+typedef struct {
+    int kind;              /* PORT_QUICK_ */
+    int slot;              /* -1: path */
+    char path[1024];
+    int area, place;       /* a teleport */
+    int patient;           /* the command line's: waits as long as it takes */
+    double since;
+    int refused_logged;
+} Request;
+
+static Request active;     /* kind PORT_QUICK_NONE: none */
+static PortQuickInfo asked;
+static int asked_known;
+
+typedef struct {
+    unsigned int vblank;
+    Request request;
+} AtRequest;
+
+static AtRequest at[MAX_AT]; /* the command line's, in order */
+static int at_count, at_next;
+static int image_only;      /* --quick-image-only */
+static uint8_t image_buf[IMAGE_MAX];
+
+static const char *const kind_names[] = { "", "Quick save", "Quick load", "Teleport" };
+
+static double host_seconds(void) {
+#ifdef _WIN32
+    return (double)GetTickCount64() / 1000.0;
+#else
+    struct timespec t;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+#endif
+}
+
+static void quick_path(char *out, size_t size, const Request *r, int create) {
+    if (r->slot < 0) {
+        snprintf(out, size, "%s", r->path);
+    } else {
+        char folder[900];
+
+        port_data_folder(folder, sizeof(folder), "quicksaves", create);
+        snprintf(out, size, "%s/quick%d.stquick", folder, r->slot);
+    }
+}
+
+/* the exact state beside a quick save: <file without .stquick>.ststate */
+static void exact_path(char *out, size_t size, const char *quick) {
+    size_t n = strlen(quick);
+
+    if (n > 8 && strcmp(quick + n - 8, ".stquick") == 0) {
+        snprintf(out, size, "%.*s.ststate", (int)(n - 8), quick);
+    } else {
+        snprintf(out, size, "%s.ststate", quick);
+    }
+}
+
+static void describe(char *out, size_t size, const Request *r) {
+    if (r->slot >= 0) {
+        snprintf(out, size, "slot %d", r->slot);
+    } else {
+        snprintf(out, size, "%s", r->path);
+    }
+}
+
+static void start(int kind, int slot, const char *path) {
+    memset(&active, 0, sizeof(active));
+    active.kind = kind;
+    active.slot = slot;
+    if (path != NULL) {
+        snprintf(active.path, sizeof(active.path), "%s", path);
+    }
+    active.since = host_seconds();
+}
+
+void port_quick_request_save(int slot) {
+    start(PORT_QUICK_SAVE, slot, NULL);
+}
+
+void port_quick_request_load(int slot) {
+    start(PORT_QUICK_LOAD, slot, NULL);
+}
+
+/* ---- The teleport's target (F9, F10) -------------------------------------------------------- */
+static int target_area = -1, target_place;
+
+static int area_index(int area) {
+    int i;
+
+    for (i = 0; i < port_overlay_count; i++) {
+        if (port_overlays[i].area == area) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+static void describe_place(char *out, size_t size, int area, int place) {
+    PortTeleportPlace p;
+    int n = st_teleport_place(area, place, &p);
+
+    if (place < 0 || place >= n) {
+        snprintf(out, size, "area %d (no arrival point)", area);
+    } else if (p.from_area >= 0) {
+        snprintf(out, size, "area %d, point %d of %d (the way in from area %d)", area, place + 1, n, p.from_area);
+    } else if (p.from_area == -1) {
+        snprintf(out, size, "area %d, point %d of %d (the start)", area, place + 1, n);
+    } else {
+        snprintf(out, size, "area %d, point %d of %d (by an exit)", area, place + 1, n);
+    }
+}
+
+/* the next (step 1) or previous (-1) arrival point over every area's in turn; 0: the first */
+void port_teleport_cycle(int step) {
+    char text[256];
+    int tries;
+
+    if (!st_teleport_ready()) {
+        port_state_notify("Teleport: only in the game");
+        return;
+    }
+    if (target_area < 0 || step == 0) {
+        target_area = port_overlays[0].area;
+        target_place = -1;
+        step = 1;
+    }
+    for (tries = 0; tries < 4 * 48 * 24; tries++) {
+        int n = st_teleport_place(target_area, 0, NULL);
+        int i;
+
+        target_place += step;
+        if (target_place >= 0 && target_place < n) {
+            break;
+        }
+        i = (area_index(target_area) + (step < 0 ? port_overlay_count - 1 : 1)) % port_overlay_count;
+        target_area = port_overlays[i].area;
+        target_place = step < 0 ? st_teleport_place(target_area, 0, NULL) : -1;
+    }
+    describe_place(text, sizeof(text), target_area, target_place);
+    port_state_notify("Teleport to %s: F10", text);
+}
+
+void port_teleport_go(void) {
+    if (target_area < 0) {
+        port_teleport_cycle(0);
+        if (target_area < 0) {
+            return;
+        }
+    }
+    start(PORT_QUICK_TELEPORT, -1, NULL);
+    active.area = target_area;
+    active.place = target_place;
+}
+
+/* ---- The game's side ------------------------------------------------------------------------- */
+int port_quick_wanted(void) {
+    return active.kind;
+}
+
+void port_quick_refuse(const char *why) {
+    if (active.patient) {
+        if (!active.refused_logged) {
+            port_log("[quick] waiting: %s\n", why);
+            active.refused_logged = 1;
+        }
+        return;
+    }
+    if (host_seconds() - active.since > KEY_PATIENCE) {
+        port_state_notify("%s: %s", kind_names[active.kind], why);
+        active.kind = PORT_QUICK_NONE;
+    }
+}
+
+void port_quick_fail(const char *why) {
+    port_state_notify("%s: %s", kind_names[active.kind], why);
+    active.kind = PORT_QUICK_NONE;
+}
+
+int port_quick_write(const void *image, int size, const PortQuickInfo *info) {
+    char path[1024], exact[1100], name[1100];
+    QuickHeader h;
+    FILE *f;
+    int ok;
+
+    describe(name, sizeof(name), &active);
+    quick_path(path, sizeof(path), &active, 1);
+    memset(&h, 0, sizeof(h));
+    memcpy(h.magic, QUICK_MAGIC, 8);
+    h.version = QUICK_VERSION;
+    h.header_size = sizeof(h);
+    h.image_size = (uint32_t)size;
+    h.vblank = port_vblank_count + 1; /* port_vblank counts this vblank before its safe point saves */
+    h.time = (int64_t)time(NULL);
+    h.build_id = port_build_id();
+    h.info = *info;
+    f = fopen(path, "wb");
+    ok = f != NULL && fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(image, 1, (size_t)size, f) == (size_t)size;
+    if (f != NULL && fclose(f) != 0) {
+        ok = 0;
+    }
+    active.kind = PORT_QUICK_NONE;
+    if (!ok) {
+        port_state_notify("Quick save: cannot write %s", path);
+        return 0;
+    }
+    /* and the exact state beside it, at the end of this vblank */
+    exact_path(exact, sizeof(exact), path);
+    port_state_request_save_file(exact);
+    port_state_notify("Quick saved: %s (area %d)", name, info->area);
+    return 1;
+}
+
+static int read_quick(const char *path, QuickHeader *h, uint8_t *image, size_t max) {
+    FILE *f = fopen(path, "rb");
+    int ok;
+
+    if (f == NULL) {
+        return 0;
+    }
+    ok = fread(h, sizeof(*h), 1, f) == 1 && memcmp(h->magic, QUICK_MAGIC, 8) == 0 && h->version == QUICK_VERSION &&
+         h->header_size == sizeof(*h) && h->image_size <= max &&
+         (image == NULL || fread(image, 1, h->image_size, f) == h->image_size);
+    fclose(f);
+    return ok;
+}
+
+int port_quick_load_exact(void) {
+    char path[1024], exact[1100], name[1100];
+    QuickHeader h;
+    StateHeader s;
+
+    if (image_only) {
+        return 0;
+    }
+    quick_path(path, sizeof(path), &active, 0);
+    exact_path(exact, sizeof(exact), path);
+    describe(name, sizeof(name), &active);
+    if (!read_quick(path, &h, NULL, IMAGE_MAX) || !state_read_header(exact, &s) || s.version != STATE_VERSION ||
+        s.build_id != port_build_id() || s.vblank != h.vblank) {
+        return 0;
+    }
+    port_log("[quick] %s: this build's exact state is beside it: loading %s\n", name, exact);
+    port_state_request_load_file(exact);
+    active.kind = PORT_QUICK_NONE;
+    return 1;
+}
+
+const void *port_quick_read(int size, PortQuickInfo *info) {
+    char path[1024], name[1100];
+    QuickHeader h;
+
+    quick_path(path, sizeof(path), &active, 0);
+    describe(name, sizeof(name), &active);
+    if (!read_quick(path, &h, image_buf, sizeof(image_buf))) {
+        port_state_notify("Quick load: there is no quick save in %s", name);
+        active.kind = PORT_QUICK_NONE;
+        return NULL;
+    }
+    if ((int)h.image_size != size) {
+        port_state_notify("Quick load: %s is not a save image of this game's size", name);
+        active.kind = PORT_QUICK_NONE;
+        return NULL;
+    }
+    *info = h.info;
+    asked = h.info;
+    asked_known = 1;
+    port_log("[quick] %s: loading the save image (area %d at %d %d %d, written by build %016llx)\n", name, h.info.area,
+        h.info.position[0], h.info.position[1], h.info.position[2], (unsigned long long)h.build_id);
+    return image_buf;
+}
+
+void port_quick_teleport_target(int *area, int *place) {
+    *area = active.area;
+    *place = active.place;
+}
+
+void port_quick_done(const PortQuickInfo *now) {
+    char name[1100];
+
+    describe(name, sizeof(name), &active);
+    if (active.kind == PORT_QUICK_TELEPORT) {
+        port_state_notify("Teleported: area %d at %d %d %d", now->area, now->position[0], now->position[1],
+            now->position[2]);
+    } else if (asked_known && (asked.area != now->area || asked.position[0] != now->position[0] ||
+                                  asked.position[1] != now->position[1] || asked.position[2] != now->position[2])) {
+        port_state_notify("Quick loaded: %s, but at area %d %d %d %d, not area %d %d %d %d", name, now->area,
+            now->position[0], now->position[1], now->position[2], asked.area, asked.position[0], asked.position[1],
+            asked.position[2]);
+    } else {
+        port_state_notify("Quick loaded: %s (area %d, HP %d/%d)", name, now->area, now->hp, now->max_hp);
+    }
+    asked_known = 0;
+    active.kind = PORT_QUICK_NONE;
+}
+
+/* ---- Each vblank, and the command line ------------------------------------------------------- */
 void port_quick_vblank(void) {
+    if (active.kind != PORT_QUICK_NONE && !active.patient && host_seconds() - active.since > KEY_PATIENCE + 1.0) {
+        /* (the game never reached its frame hook: a menu, the front end) */
+        port_state_notify("%s: not in play", kind_names[active.kind]);
+        active.kind = PORT_QUICK_NONE;
+    }
+    if (active.kind == PORT_QUICK_NONE && at_next < at_count && at[at_next].vblank <= port_vblank_count) {
+        active = at[at_next++].request;
+        active.since = host_seconds();
+    }
+}
+
+/* SLOT or FILE */
+static void parse_target(const char *text, Request *r) {
+    char *end;
+    long value = strtol(text, &end, 10);
+
+    if (*text != 0 && *end == 0 && value >= 0 && value < PORT_QUICK_SLOTS) {
+        r->slot = (int)value;
+    } else {
+        r->slot = -1;
+        snprintf(r->path, sizeof(r->path), "%s", text);
+    }
+}
+
+static AtRequest *add_at(int kind, unsigned int vblank) {
+    AtRequest *a;
+
+    if (at_count == MAX_AT) {
+        fprintf(stderr, "at most %d quick save, quick load and teleport requests\n", MAX_AT);
+        exit(1);
+    }
+    a = &at[at_count++];
+    memset(a, 0, sizeof(*a));
+    a->vblank = vblank;
+    a->request.kind = kind;
+    a->request.patient = 1;
+    return a;
+}
+
+/* [VBLANK:]REST: the vblank (0 without) and REST (a drive letter is not a vblank) */
+static const char *split_vblank(const char *text, unsigned int *vblank, int required) {
+    char *end;
+    unsigned long v = strtoul(text, &end, 10);
+
+    if (end != text && *end == ':' && end - text > 1) {
+        *vblank = (unsigned int)v;
+        return end + 1;
+    }
+    if (required) {
+        fprintf(stderr, "wants VBLANK:..., not %s\n", text);
+        exit(1);
+    }
+    *vblank = 0;
+    return text;
+}
+
+int port_quick_parse_option(int argc, char **argv, int *i) {
+    const char *arg = argv[*i];
+
+    if (strcmp(arg, "--quick-image-only") == 0) {
+        image_only = 1;
+        return 1;
+    }
+    if (*i + 1 >= argc) {
+        return 0;
+    }
+    if (strcmp(arg, "--quick-save-at") == 0) {
+        unsigned int v;
+        const char *rest = split_vblank(argv[++*i], &v, 1);
+
+        parse_target(rest, &add_at(PORT_QUICK_SAVE, v)->request);
+        return 1;
+    }
+    if (strcmp(arg, "--quick-load") == 0) {
+        unsigned int v;
+        const char *rest = split_vblank(argv[++*i], &v, 0);
+
+        parse_target(rest, &add_at(PORT_QUICK_LOAD, v)->request);
+        return 1;
+    }
+    if (strcmp(arg, "--teleport") == 0) {
+        /* [VBLANK:]AREA[:PLACE]: a vblank only with three numbers; PLACE counts from 1 */
+        const char *text = argv[++*i];
+        unsigned int n[3] = { 0, 0, 0 };
+        int count = sscanf(text, "%u:%u:%u", &n[0], &n[1], &n[2]);
+        AtRequest *a;
+        int place;
+
+        if (count < 1) {
+            fprintf(stderr, "--teleport wants [VBLANK:]AREA[:PLACE], not %s\n", text);
+            exit(1);
+        }
+        if ((count == 3 ? n[1] : n[0]) >= 48) {
+            fprintf(stderr, "--teleport: there is no area %u (0..47; VBLANK:AREA:PLACE with a vblank)\n",
+                count == 3 ? n[1] : n[0]);
+            exit(1);
+        }
+        a = add_at(PORT_QUICK_TELEPORT, count == 3 ? n[0] : 0);
+        a->request.area = (int)(count == 3 ? n[1] : n[0]);
+        place = (int)(count == 3 ? n[2] : count == 2 ? n[1] : 1);
+        a->request.place = place > 0 ? place - 1 : 0;
+        a->request.slot = -1;
+        return 1;
+    }
+    return 0;
+}
+
+const char *port_quick_usage(void) {
+    return "quick saves (docs/SAVE_STATES.md; F2 save, F4 load, in the slot F6 picks):\n"
+           "  --quick-save-at VBLANK:SLOT|FILE  a quick save once in play at or after that vblank\n"
+           "  --quick-load [VBLANK:]SLOT|FILE   a quick load once in play (this build's exact state beside\n"
+           "                    it if there is one, else the save image)\n"
+           "  --quick-image-only  quick loads load the save image even when the exact state would do\n"
+           "  --teleport [VBLANK:]AREA[:PLACE]  warp to arrival point PLACE (from 1) of AREA once in play\n"
+           "                    (F9/Shift+F9 pick one, F10 goes)\n";
 }

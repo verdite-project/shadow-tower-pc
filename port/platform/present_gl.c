@@ -14,6 +14,7 @@
 
 #include "../gpu/gpu.h"
 #include "present_gl.h"
+#include "osd.h"
 
 typedef unsigned int GLenum, GLuint, GLbitfield;
 typedef int GLint, GLsizei;
@@ -205,6 +206,7 @@ void present_gl_draw(int target_w, int target_h) {
     if (!gpu_display_rgba(rgba, &w, &h)) {
         return;
     }
+    port_osd_draw(rgba, w, h); /* a save state's message (port/platform/osd.c) */
     glBindTexture(GL_TEXTURE_2D, texture);
     if (w != tex_w || h != tex_h) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);

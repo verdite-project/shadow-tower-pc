@@ -17,6 +17,9 @@
 #include <port/savestate.h>
 #include <audio.h>
 
+int port_quick_parse_option(int argc, char **argv, int *i); /* port/platform/quicksave.c */
+const char *port_quick_usage(void);
+
 #ifdef PORT_STATE_COMPARE
 int port_input_load(const char *path);
 int port_timing_load(const char *path);
@@ -62,6 +65,7 @@ static void usage(void) {
         "The disc may also be given as the ST_DISC environment variable.\n");
     fputs(audio_usage(), stderr);
     fputs(port_state_usage(), stderr);
+    fputs(port_quick_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -184,6 +188,8 @@ int main(int argc, char **argv) {
             port_options.rand_seed = (unsigned int)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
             port_options.verbose++;
+        } else if (port_quick_parse_option(argc, argv, &i)) {
+            /* port/platform/quicksave.c: --quick-save-at, --quick-load, --teleport */
         } else if (port_state_parse_option(argc, argv, &i)) {
             /* port/platform/savestate.c: --load-state, --save-state-at, --build-id */
         } else if (audio_parse_option(argc, argv, &i)) {

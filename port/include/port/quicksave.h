@@ -1,0 +1,94 @@
+/*
+ * Quick saves and the teleport (port/platform/quicksave.c, game/st_quicksave.c,
+ * docs/SAVE_STATES.md).
+ *
+ * A quick save is the game's own save image, the StSaveData that save_pack_data fills for the
+ * memory card (it holds the area, the player's position and heading, HP and MP, the stats, the
+ * items and equipment, the world's flags), with a small PC header. Loading puts it back with
+ * save_unpack_data and then does what the pause menu's "Load data" does after a card load (stop
+ * the sounds, reload the equipment, load the area blocking), so the game goes on from it in play.
+ * Any build can read one: StSaveData is retail's layout (a card file's bytes).
+ *
+ * A quick save to a slot also takes an exact save state beside it (quick<N>.ststate), at the end of
+ * the same vblank; a quick load uses that when this build made it, so everything comes back as it
+ * was (the creatures where they stood). After an update the state no longer loads and the image is
+ * loaded instead.
+ *
+ * Requests are taken at the start of the area's frame hook (game/st_overlay.c), in play only: not
+ * in a menu, not while an area loads, not during the front-end programs. A key's request that the
+ * game has not taken within two seconds is dropped with a message; the command line's wait.
+ *
+ * The teleport moves the player to an arrival point of an area through the game's own warp
+ * (player_warp), as a door does. The arrival points are the targets of the area files' warp objects
+ * (kinds 237 and 239), read from FDAT.T (game/st_teleport.c).
+ *
+ * Safe to include from game-side code: no host headers, no `long`.
+ */
+#ifndef PORT_QUICKSAVE_H
+#define PORT_QUICKSAVE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PORT_QUICK_SLOTS 10
+
+/* what a quick save says about itself (the file's PC header), for messages and the checks */
+typedef struct {
+    int area;          /* area_state.loaded_area */
+    int position[3];   /* viewer.position (4096 a cell) */
+    int rotation[3];   /* viewer.view_rot: y the heading (4096 a turn) */
+    int hp, max_hp, mp, max_mp;
+    unsigned int play_seconds;
+} PortQuickInfo;
+
+/* Requests (the keys, the command line); slot 0..9 */
+void port_quick_request_save(int slot);
+void port_quick_request_load(int slot);
+/* F9/Shift+F9: the next or previous teleport target (shown on screen); F10: go there */
+void port_teleport_cycle(int step);
+void port_teleport_go(void);
+
+/* ---- The game's side calls these (game/st_quicksave.c) ---------------------------------------- */
+#define PORT_QUICK_NONE 0
+#define PORT_QUICK_SAVE 1
+#define PORT_QUICK_LOAD 2
+#define PORT_QUICK_TELEPORT 3
+
+/* what is asked for now */
+int port_quick_wanted(void);
+/* the game cannot do it now: why (a key's request waits a little, then is dropped) */
+void port_quick_refuse(const char *why);
+/* the request cannot be done at all (no such arrival point): dropped with a message */
+void port_quick_fail(const char *why);
+/* writes the image and its info as the requested slot or file (and asks for the exact state
+ * beside it); 1 when written */
+int port_quick_write(const void *image, int size, const PortQuickInfo *info);
+/* (a load) 1 when the exact state beside the quick save is this build's: the load is handed to the
+ * save states and the game does nothing; 0: the game loads the image */
+int port_quick_load_exact(void);
+/* the requested image (`size` bytes, the host's buffer) and its info, or NULL with a message */
+const void *port_quick_read(int size, PortQuickInfo *info);
+/* the load or teleport is done: where the game put the player, checked against what was asked */
+void port_quick_done(const PortQuickInfo *now);
+/* (a teleport) the target: area and arrival point (an index into st_teleport_place's list) */
+void port_quick_teleport_target(int *area, int *place);
+
+/* game/st_teleport.c: the arrival points of `area` (the game must be running ST.EXE). Returns how
+ * many there are; with place in range, fills the target (StWarp's fields) and the area its warp is
+ * in (-1: the area's start). */
+typedef struct {
+    unsigned char area, x, y, z;
+    short dx, dy, dz;
+    unsigned short yaw;
+    int from_area;
+} PortTeleportPlace;
+int st_teleport_place(int area, int place, PortTeleportPlace *out);
+/* 1 when ST.EXE runs and its archives are open (st_teleport_place can read) */
+int st_teleport_ready(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

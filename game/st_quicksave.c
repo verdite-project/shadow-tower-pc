@@ -1,0 +1,199 @@
+/*
+ * Quick saves and the teleport, the game's side (port/include/port/quicksave.h,
+ * docs/SAVE_STATES.md). Compiled like the game: it calls ST.EXE's own functions.
+ *
+ * st_quick_frame runs at the start of the area's frame hook (game/st_overlay.c), which the main
+ * loop reaches only in play: a menu, the game-over screen and the card screens run loops of their
+ * own inside player_update, and an area load runs the frame hook of area_hook_none. There, at
+ * the point of the frame where a warp object's door (objects_update) or the pause menu's load
+ * (player_update) would have run, it:
+ *
+ * - saves: save_pack_data into an image, as the card save does, without its side effect on
+ *   game_progress.save_id (the first save draws one from VSync and rand: undone, so a quick save
+ *   changes nothing in the game);
+ * - loads an image: save_unpack_data, then the pause menu's steps after a card load
+ *   (player_update, src/game/player/player_update.c: the sound objects stopped, the equipment
+ *   reloaded, the area loaded blocking, the motion stopped), as the game does when "Load data" is
+ *   chosen in play;
+ * - teleports: player_warp to the arrival point, as a door does.
+ *
+ * Returns 1 when the area changed (the frame hook of the area left is not called this frame).
+ */
+#include <kf/lib/types.h>
+#include <kf/lib/null.h>
+#include <sys/types.h>
+#include <LIBGTE.H>
+#include <game/core/data.h>
+#include <game/cd/cd.h>
+#include <game/area/area.h>
+#include <game/effect/effect.h>
+#include <game/input/pad.h>
+#include <game/menu/menu.h>
+#include <game/object/object.h>
+#include <game/player/player.h>
+#include <game/player/player_ids.h>
+#include <game/save/save.h>
+#include <game/sound/sound.h>
+#include <game/world/lighting.h>
+#include <game/world/vis.h>
+#include <game/world/world_ids.h>
+#include <port/host.h>
+#include <port/quicksave.h>
+#include <port/replay.h>
+
+extern int port_program_current; /* game/st_overlay.c */
+
+static StSaveData image;
+
+static void info_now(PortQuickInfo *info) {
+    info->area = area_state.loaded_area;
+    info->position[0] = viewer.position.vx;
+    info->position[1] = viewer.position.vy;
+    info->position[2] = viewer.position.vz;
+    info->rotation[0] = viewer.view_rot.vx;
+    info->rotation[1] = viewer.view_rot.vy;
+    info->rotation[2] = viewer.view_rot.vz;
+    info->hp = viewer.hp;
+    info->max_hp = viewer.max_hp;
+    info->mp = viewer.mp;
+    info->max_mp = viewer.max_mp;
+    info->play_seconds = viewer.play_seconds;
+}
+
+/* why the game cannot take a request now (NULL: it can) */
+static const char *not_now(int kind) {
+    if (port_program_current != 3) {
+        return "not in the game";
+    }
+    if (area_state.loading != 0) {
+        return "an area is loading";
+    }
+    if (kind == PORT_QUICK_SAVE && viewer.state != VIEWER_STATE_NORMAL && viewer.state != VIEWER_STATE_HURT) {
+        return "not now (the player is busy)";
+    }
+    if (kind != PORT_QUICK_SAVE && viewer.state == VIEWER_STATE_SCRIPTED) {
+        return "not during a scene";
+    }
+    return NULL;
+}
+
+static void quick_save(void) {
+    PortQuickInfo info;
+    s32 save_id = game_progress.save_id;
+    unsigned int seed = port_rand_state();
+
+    memset(&image, 0, sizeof(image));
+    save_pack_data(&image, 0);
+    /* a first save draws its id from VSync and rand(): the game is left as it was */
+    game_progress.save_id = save_id;
+    port_rand_seed(seed);
+    info_now(&info);
+    port_quick_write(&image, (int)sizeof(image), &info);
+}
+
+/* the pause menu's load in play, after its card screen (player_update) */
+static void quick_load_image(void) {
+    AreaObject *entry;
+    StEffect *fx;
+    int left, k;
+
+    lighting.paused = 1;
+    anim_free_all_for_menu();
+    pad_clear_input();
+    pad_vibrate(0);
+    entry = vis_table_b.entries;
+    for (left = 240; left--; entry++) {
+        if (entry->kind == OBJECT_KIND_SOUND && entry->kind_data.snd.voice != -1) {
+            sound_stop(entry->kind_data.snd.voice, entry->params.snd.sound + 1108);
+            entry->kind_data.snd.voice = -1;
+        }
+    }
+    save_unpack_data(&image);
+    hud_clear_damage_numbers();
+    pad_clear_input();
+    pad_state.disabled = 1;
+    fade_reset();
+    viewer.red_fade = viewer.red_fade_step = viewer.yellow_fade = viewer.yellow_fade_step = 0;
+    fade_run_frames(2, 4096, 4096, 0);
+    fade_run_frames(2, 4096, 4096, 0);
+    cd_wait_idle();
+    player_reload_equipment();
+    vis_table_a.zone = 254;
+    vis_table_a.zone_history[0] = vis_table_a.zone_history[1] = vis_table_a.zone_history[2] =
+            vis_table_a.zone_history[3] = 255;
+    pad_vibrate(0);
+    fx = effects.slots;
+    for (k = ST_EFFECT_SLOTS; k--; fx++) {
+        fx->flags = ST_EFFECT_FREE;
+    }
+    area_load_set_blocking(area_state.loaded_area, area_state.loaded_area, area_state.loaded_area,
+            area_state.loaded_sound_bank, area_state.unk8, 255);
+    cd_wait_idle();
+    player_stop_motion();
+    player_sum_equipment_bonuses();
+    player_update_durability_warning();
+    pad_clear_input();
+    lighting.paused = 2;
+    viewer.state = VIEWER_STATE_NORMAL;
+}
+
+int st_quick_frame(void) {
+    int kind = port_quick_wanted();
+    const char *why;
+    PortQuickInfo info;
+
+    if (kind == PORT_QUICK_NONE) {
+        return 0;
+    }
+    why = not_now(kind);
+    if (why != NULL) {
+        port_quick_refuse(why);
+        return 0;
+    }
+    switch (kind) {
+    case PORT_QUICK_SAVE:
+        quick_save();
+        return 0;
+    case PORT_QUICK_LOAD:
+        if (port_quick_load_exact()) {
+            return 0; /* the save states load it at the end of this vblank */
+        }
+    {
+        const void *src = port_quick_read((int)sizeof(image), &info);
+
+        if (src == NULL) {
+            return 0;
+        }
+        memcpy(&image, src, sizeof(image));
+    }
+        quick_load_image();
+        info_now(&info);
+        port_quick_done(&info);
+        return 1;
+    case PORT_QUICK_TELEPORT: {
+        int area, place;
+        PortTeleportPlace p;
+        StWarp to;
+
+        port_quick_teleport_target(&area, &place);
+        if (place >= st_teleport_place(area, place, &p)) {
+            port_quick_fail("no such arrival point");
+            return 0;
+        }
+        to.area = p.area;
+        to.x = p.x;
+        to.y = p.y;
+        to.z = p.z;
+        to.dx = p.dx;
+        to.dy = p.dy;
+        to.dz = p.dz;
+        to.yaw = p.yaw;
+        player_warp(&to, 0);
+        info_now(&info);
+        port_quick_done(&info);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}

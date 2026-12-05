@@ -14,6 +14,8 @@
 
 #include <port/host.h>
 #include <port/platform.h>
+#include <port/quicksave.h>
+#include <port/savestate.h>
 
 #include "../gpu/gpu.h"
 #include "present_gl.h"
@@ -191,6 +193,38 @@ static void gamepad_removed(SDL_JoystickID id) {
     }
 }
 
+/* the save states' and quick saves' keys (docs/SAVE_STATES.md) */
+static void state_key(SDL_Scancode key, int shift) {
+    int slot = port_state_slot();
+
+    switch (key) {
+    case SDL_SCANCODE_F5:
+        port_state_request_save(slot);
+        break;
+    case SDL_SCANCODE_F7:
+        port_state_request_load(slot);
+        break;
+    case SDL_SCANCODE_F6:
+        port_state_set_slot((slot + (shift ? PORT_STATE_SLOTS - 1 : 1)) % PORT_STATE_SLOTS);
+        port_state_notify("Slot %d", port_state_slot());
+        break;
+    case SDL_SCANCODE_F2:
+        port_quick_request_save(slot);
+        break;
+    case SDL_SCANCODE_F4:
+        port_quick_request_load(slot);
+        break;
+    case SDL_SCANCODE_F9:
+        port_teleport_cycle(shift ? -1 : 1);
+        break;
+    case SDL_SCANCODE_F10:
+        port_teleport_go();
+        break;
+    default:
+        break;
+    }
+}
+
 void platform_pump(void) {
     SDL_Event e;
 
@@ -206,6 +240,9 @@ void platform_pump(void) {
             if (!e.key.repeat && (e.key.scancode == SDL_SCANCODE_F11 ||
                                      (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            }
+            if (!e.key.repeat) {
+                state_key(e.key.scancode, (e.key.mod & SDL_KMOD_SHIFT) != 0);
             }
             break;
         case SDL_EVENT_GAMEPAD_ADDED:

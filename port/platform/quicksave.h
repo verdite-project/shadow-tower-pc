@@ -2,7 +2,10 @@
 #ifndef PORT_QUICKSAVE_HOST_H
 #define PORT_QUICKSAVE_HOST_H
 
-/* (port_vblank's safe point) moves a request on, and drops a stale one */
+/* (each vblank, on the host's stack) moves the command line's requests on, drops stale ones */
 void port_quick_vblank(void);
+/* --quick-save-at, --quick-load, --quick-image-only, --teleport: 1 when taken */
+int port_quick_parse_option(int argc, char **argv, int *i);
+const char *port_quick_usage(void);
 
 #endif

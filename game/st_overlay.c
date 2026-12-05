@@ -34,10 +34,18 @@ int port_program_current = -1; /* PSX.EXE's index of the program running (game/s
 /* the current overlay's frame handler, counted: one call per main-loop frame. The comparison
  * build counts (and captures) at area_run_frame_hook's entry instead (port/sdk/timing.c), as
  * PCSX-Redux does: while an area loads, area_state.hooks can be another table (area_hook_none). */
+int st_quick_frame(void); /* game/st_quicksave.c */
+
 static void counted_frame_hook(void) {
 #ifndef PORT_STATE_COMPARE
     port_frame_hook_calls++;
 #endif
+    /* a quick save, quick load or teleport asked for (game/st_quicksave.c): the frame's point in
+     * play where the game's own doors and loads run; after an area change the hook of the area
+     * left is not called */
+    if (st_quick_frame()) {
+        return;
+    }
     frame_hook();
 }
 
