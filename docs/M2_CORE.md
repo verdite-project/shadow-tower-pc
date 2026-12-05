@@ -190,7 +190,7 @@ per-picture work (most 2D).
 | `--render-filter-2d nearest\|bilinear` | nearest | the 2D's filtering (text, icons, windows, menus; M2e) |
 | `--render-filter-picture nearest\|bilinear\|sharp` | bilinear | movies and pictures shown from VRAM, scaled to the output (M2f; sharp bilinear: M2g) |
 | `--msaa N`, `--supersample N`, `--aspect A`, `--window WxH`, `--fullscreen` | 4, 1, auto, 1280x720, off | M2g's picture features: [M2_FEATURES.md](M2_FEATURES.md) |
-| `--render-debug vram` | off | the VRAM store over the picture |
+| `--render-debug vram\|lighting\|albedo\|occlusion` | off | the VRAM store over the picture; the 3D's light alone, its textures alone, its ambient occlusion alone ([M2_LIGHTING.md](M2_LIGHTING.md)) |
 | `--render-settings FILE\|none` | the data folder's `settings.ini` (with a window) | the settings file: `key = value` lines of every key of `set_option`; written with the defaults when missing; the command line wins ([M2_FEATURES.md](M2_FEATURES.md) section 6) |
 | `--draw-distance N` (settings `draw_distance`) | 1 | 1..16: scales the modern depth-cue far distance and, in modern only, draws world blocks past retail's range (M2e, [M2_2D.md](M2_2D.md) section 4); models stay at retail's set |
 | `--interpolate`, `--vsync`, `--frame-cap N`, `--extrapolate-camera`, `--display-hz N`, `--realtime`, `--picture-log FILE`, `--dump-pictures DIR` | 1, 1, 0, 0, 0, off | M2h's high frame rate: [M2_HIGHFPS.md](M2_HIGHFPS.md) section 4 |
