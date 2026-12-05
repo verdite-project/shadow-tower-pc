@@ -1,0 +1,34 @@
+# Runtime UBSan suppressions of the *-asan presets (the program's default UBSAN_OPTIONS names this file,
+# port/platform/asan.c). Each entry is a proven retail behaviour, harmless in the port's layout too; the
+# evidence is in docs/SANITIZERS.md ("Suppressions"), by the number in the comment. Everything else UBSan
+# finds is a bug. A pattern matches the function's or the file's name.
+
+# U1. ground_items_clear clears collected_bits[0..9]: one word past the 9-word array, into model_slots[0..3],
+# which item_model_slots_clear sets to 0xff right after (as in retail; ItemTable's layout is the same here).
+bounds:ground_items_clear
+# U2. vis_lists.visible[128] is filled and read past its end, into unk46CE[] (the next 256 bytes of the
+# same struct, nothing else uses them): the visible list holds up to 256 ids in retail.
+bounds:vis_build_visible
+bounds:vis_cull_by_range
+bounds:vis_id_is_visible
+bounds:world_transform_parts
+bounds:world_project_parts
+bounds:world_draw_ft3_near
+bounds:world_draw_ft4_near
+bounds:world_draw_gt3_near
+bounds:world_draw_gt4_near
+bounds:world_draw_ft3_far
+bounds:world_draw_ft4_far
+bounds:world_draw_gt3_far
+bounds:world_draw_gt4_far
+# U3. scratch.model_needed[40] is indexed by model id (up to 332): the flags run on over the scratchpad's
+# later fields, as game/core/scratch.h documents; the port's scratchpad keeps the layout, no pointers in it.
+bounds:world_draw_objects
+bounds:world_draw_ground_items
+# U4. Callbacks stored as one function type and called through a cast to the type they really have, with
+# its arguments: the CD request's done callback (cd_request_sync_callback: area_load_records_done and the
+# rest, StCdDone), an area's load_object hook (objects_load: area_hook_none, declared void (void)). The
+# match is on the calling function. Harmless in the host's calling convention (arguments a callee does
+# not take are ignored), as on the PS1.
+function:cd_request_sync_callback
+function:objects_load

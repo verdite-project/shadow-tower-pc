@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <port/asan.h>
 #include <port/disc.h>
 #include <port/host.h>
 #include <port/images.h>
@@ -217,6 +218,9 @@ int main(int argc, char **argv) {
     port_install_crash_handler();
     port_memory_init();
     port_images_init();
+#if PORT_ASAN
+    port_asan_init(); /* port/platform/asan.c */
+#endif
     if (port_disc_open(port_options.disc) != 0) {
         return 1;
     }

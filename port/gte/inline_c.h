@@ -101,7 +101,7 @@ static inline void stgte_set_matrix_regs(unsigned base, const void *m)
     stgte_ctc2(base + 1, b);
     a = stgte_rd32(m, 8);
     b = stgte_rd32(m, 12);
-    uint32_t c = stgte_rd32(m, 16);
+    uint32_t c = stgte_rd16u(m, 16); /* m33 alone: a short[3][3] has no pad after it (mat_write keeps 16 bits) */
     stgte_ctc2(base + 2, a);
     stgte_ctc2(base + 3, b);
     stgte_ctc2(base + 4, c);

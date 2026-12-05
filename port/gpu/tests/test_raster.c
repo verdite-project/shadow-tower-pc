@@ -19,6 +19,25 @@
 /* what the renderer takes from the rest of the port */
 PortOptions port_options;
 unsigned char *port_main_ram;
+/* the program's data as port/platform/memory.c gives it (here: the whole test program) */
+#ifdef _WIN32
+#include <windows.h>
+void port_image_data_range(size_t *lo, size_t *hi) {
+    HMODULE self = GetModuleHandleA(NULL);
+    const IMAGE_NT_HEADERS *nt =
+        (const IMAGE_NT_HEADERS *)((const char *)self + ((const IMAGE_DOS_HEADER *)self)->e_lfanew);
+
+    *lo = (size_t)self;
+    *hi = *lo + nt->OptionalHeader.SizeOfImage;
+}
+#else
+extern char __executable_start[];
+extern char _end[];
+void port_image_data_range(size_t *lo, size_t *hi) {
+    *lo = (size_t)__executable_start;
+    *hi = (size_t)_end;
+}
+#endif
 void port_log(const char *format, ...) {
     va_list args;
 

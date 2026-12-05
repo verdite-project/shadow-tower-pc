@@ -33,6 +33,26 @@ int ClearImage2(RECT *rect, unsigned char r, unsigned char g, unsigned char b);
 /* what the renderer takes from the rest of the port */
 PortOptions port_options;
 unsigned char *port_main_ram;
+/* the program's data as port/platform/memory.c gives it (here: the whole test program) */
+#ifdef _WIN32
+/* (no windows.h here: its RECT is not LIBGPU's) the PE header: e_lfanew, then SizeOfImage */
+extern const unsigned char __ImageBase[];
+void port_image_data_range(size_t *lo, size_t *hi) {
+    uint32_t pe, size;
+
+    memcpy(&pe, __ImageBase + 0x3c, 4);
+    memcpy(&size, __ImageBase + pe + 24 + 56, 4);
+    *lo = (size_t)__ImageBase;
+    *hi = *lo + size;
+}
+#else
+extern char __executable_start[];
+extern char _end[];
+void port_image_data_range(size_t *lo, size_t *hi) {
+    *lo = (size_t)__executable_start;
+    *hi = (size_t)_end;
+}
+#endif
 void port_log(const char *format, ...) {
     va_list args;
 

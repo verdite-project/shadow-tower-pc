@@ -56,4 +56,14 @@ void port_busy_wait(void);
  * of .data, LIBCD's register pointers): the port defines it, so the staff roll ends as on the PS1 */
 #define KF_PAST_END_ROW(a, b) , { a, b }
 
+/* a display buffer index retail lets leave 0..1 (loading_screen_show before the first gfx_flip, frame
+ * 255: draw[255] and draw[-254]): kept in range (decomp PR #25; used once the pin moves to it) */
+#define KF_DRAW_INDEX(i) ((i) & 1)
+
+/* a record retail indexes past its table's end for a field it only compares (menu_equip_info_draw_slots: an
+ * empty hand's item type, types[0xffff], on the PS1 a zero byte of RAM's mirror): a zeroed record (decomp
+ * PR #27; used once the pin moves to it; at most 64-byte records) */
+#define KF_PAST_END_RECORD(table, i, n) \
+    (*((unsigned)(i) < (unsigned)(n) ? &(table)[i] : (__typeof__(&(table)[0]))(void *)port_null_page))
+
 #endif

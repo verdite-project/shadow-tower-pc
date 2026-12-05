@@ -45,6 +45,7 @@
 #include <link.h>
 #endif
 
+#include <port/asan.h>
 #include <port/host.h>
 #include <port/images.h>
 #include <port/platform.h>
@@ -253,6 +254,14 @@ typedef struct {
     size_t section_at; /* the open section's size field */
 } StateBuffer;
 
+/* A state crosses the globals' redzones, poisoned heap space and the game stack's frames in an ASan
+ * build: it is copied without checking, and the shadow is rebuilt after a load (port_asan_resync). */
+#if PORT_ASAN
+#define STATE_COPY port_asan_copy
+#else
+#define STATE_COPY memcpy
+#endif
+
 static void buffer_bytes(PortStateIo *io, void *data, port_state_size size) {
     StateBuffer *b = (StateBuffer *)io;
 
@@ -260,7 +269,7 @@ static void buffer_bytes(PortStateIo *io, void *data, port_state_size size) {
         if (size > b->size - b->at) {
             port_exit(1, "the save state ends early");
         }
-        memcpy(data, b->data + b->at, size);
+        STATE_COPY(data, b->data + b->at, size);
         b->at += size;
         return;
     }
@@ -276,7 +285,7 @@ static void buffer_bytes(PortStateIo *io, void *data, port_state_size size) {
         }
         b->capacity = capacity;
     }
-    memcpy(b->data + b->size, data, size);
+    STATE_COPY(b->data + b->size, data, size);
     b->size += size;
 }
 
@@ -370,7 +379,15 @@ static void sync_all(StateBuffer *b) {
     PART(b, "input", port_input_state(io));
     PART(b, "timing", port_timing_state(io));
 #endif
+#if PORT_ASAN
+    PART(b, "asan", port_block_heap_asan_state(io));
+#endif
     PART(b, "end", (void)0);
+#if PORT_ASAN
+    if (io->loading) {
+        port_asan_resync(); /* the shadow of what was loaded */
+    }
+#endif
 }
 
 /* ---- Writing in the background ------------------------------------------------------------

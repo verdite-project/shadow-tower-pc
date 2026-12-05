@@ -19,4 +19,9 @@ extern unsigned char port_mailbox[16];
 /* Allocates the arena; the first thing main does. */
 void port_memory_init(void);
 
+/* Where the program's writable data lies ([*lo, *hi): .data and .bss), the only part of its image an
+ * ordering-table link can name (port/gpu/gpu_link.c). Not the whole image: with its code and, on Windows,
+ * the DWARF sections MinGW maps, an ASan build's image is larger than the 16 MiB a 24-bit link spans. */
+void port_image_data_range(__typeof__(sizeof(0)) *lo, __typeof__(sizeof(0)) *hi);
+
 #endif

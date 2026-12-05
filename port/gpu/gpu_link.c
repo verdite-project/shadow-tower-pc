@@ -19,6 +19,7 @@
 #include <windows.h>
 #endif
 
+#include <port/asan.h>
 #include <port/memory.h>
 
 typedef struct {
@@ -36,21 +37,12 @@ static void add_region(uintptr_t lo, uintptr_t hi) {
     }
 }
 
-#ifndef _WIN32
-extern char __executable_start[];
-extern char _end[];
-#endif
 
 static void init_regions(void) {
-#ifdef _WIN32
-    HMODULE self = GetModuleHandleA(NULL);
-    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)self;
-    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)((const char *)self + dos->e_lfanew);
+    size_t lo, hi;
 
-    add_region((uintptr_t)self, (uintptr_t)self + nt->OptionalHeader.SizeOfImage);
-#else
-    add_region((uintptr_t)__executable_start, (uintptr_t)_end);
-#endif
+    port_image_data_range(&lo, &hi); /* (port/platform/memory.c: .data and .bss only) */
+    add_region(lo, hi);
     add_region((uintptr_t)port_main_ram, (uintptr_t)port_main_ram + PORT_MAIN_RAM_BYTES);
     add_region(0, 1); /* the stack, set by each walk */
 }
@@ -66,13 +58,21 @@ void gpu_link_begin(const void *stack_here) {
 }
 
 /* the addresses in region i whose low 24 bits are `link`: how many, and the nearest to `here` */
+/* An ASan build: a candidate in a redzone or freed space is not the primitive (its .data and .bss grow
+ * past the 16 MiB a link spans with the redzones, so a link can have two candidates there) */
+#if PORT_ASAN
+#define LINK_POISONED(p) __asan_address_is_poisoned((const void *)(p))
+#else
+#define LINK_POISONED(p) 0
+#endif
+
 static int candidates(int i, uint32_t link, uintptr_t here, uintptr_t *best, uintptr_t *best_dist, int found) {
     uintptr_t window;
 
     for (window = regions[i].lo & ~(uintptr_t)0xffffff; window < regions[i].hi; window += 0x1000000) {
         uintptr_t p = window | link;
 
-        if (p >= regions[i].lo && p + 4 <= regions[i].hi) {
+        if (p >= regions[i].lo && p + 4 <= regions[i].hi && !LINK_POISONED(p)) {
             uintptr_t dist = p > here ? p - here : here - p;
 
             if (found == 0 || dist < *best_dist) {

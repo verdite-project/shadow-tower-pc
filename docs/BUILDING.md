@@ -128,6 +128,10 @@ cmake -B out/windows-clang -DST_TEST_DISC="path/to/Shadow Tower (USA).cue"
 ctest --test-dir out/windows-clang --output-on-failure
 ```
 
+The `linux-clang-asan` and `windows-clang-asan` presets build with AddressSanitizer and UBSan,
+including checks on the game's own heaps; `tools/sanitizers/tour.py` plays every area headless on
+them ([SANITIZERS.md](SANITIZERS.md)).
+
 - `image_layout`: every overlay's renamed globals lie between its image
   markers, so resetting an overlay covers all of its data.
 - `st_duplicates`: ST.EXE's objects define no global twice except the two

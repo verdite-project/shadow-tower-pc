@@ -1,0 +1,8 @@
+# Findings of the sanitizer tour (tools/sanitizers/tour.py) that are understood and fixed elsewhere, or still
+# open: the tour lists them as known instead of failing a leg on them. One per line: a regular expression
+# over "WHERE KIND" as findings.txt shows them, a tab, the status. docs/SANITIZERS.md has the evidence.
+# Remove a line once its fix is in (the decomp pin moved).
+loading_screen\.c	K1: draw[255]/draw[-254] before the first gfx_flip (retail); fixed by decomp PR #25 (KF_DRAW_INDEX), pending the pin
+\(PutDrawEnv\)	K1: PutDrawEnv(&draw[255]) from loading_screen_show; decomp PR #25, pending the pin
+equip_info_draw\.c	K2: types[0xffff] for an empty hand slot (retail, PS1 RAM mirror); fixed by decomp PR #27 (KF_PAST_END_RECORD), pending the pin
+effect_run\.c:29	K3: effects.defs[kind] for kinds 214..242, past the 176 definitions (retail, into effects.slots); open: harmless unless such an effect emits
