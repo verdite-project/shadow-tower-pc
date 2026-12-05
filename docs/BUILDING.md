@@ -148,6 +148,9 @@ ctest --test-dir out/windows-clang --output-on-failure
   menu with the input replay in the comparison build); `state_audio`: no click where a state
   loads in the title music; `quick_image`: a quick save loaded from its save image
   ([SAVE_STATES.md](SAVE_STATES.md), "Tests"). `st_osd_test`: the on-screen line.
+- `shop_warp_back_{44,45,46}` (with `ST_TEST_DISC`): a teleport into a shop; its keeper sends the new
+  character away and the warp back must come back to area 0 (it hung after the XA line); in the
+  comparison build also `tablet_warp`, the tablet in area 5 to the shop and back by `s_tablet`'s presses.
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your
