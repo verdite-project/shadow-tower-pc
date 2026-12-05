@@ -104,8 +104,43 @@ between drawers with distance. Semi-transparent faces are sorted by an OT key fr
 Faces retail would split get `clut_base` (the plan's decision 5: some models swap palettes on
 large faces). Shadows (`R_KIND_SHADOW`) lie on the floor: they are pulled toward the eye along the
 view ray by `4 + z/512` units, so the picture does not move and the depth test keeps them over the
-floor. The hands are their own layer: depth cleared, then drawn over the scene, as `ot2` at OT 0
-was.
+floor. Decals get the same pull (below). The hands are their own layer: depth cleared, then drawn
+over the scene, as `ot2` at OT 0 was.
+
+**Decals (decal-zfight, 2026-12-05).** Some area objects are flat pictures laid on a wall or floor:
+area 4's red painted writing (object model 477, six quads in one plane, semi-transparent) sits in
+the plane of the wall behind it. Retail needs no depth for it: the OT key of a world face is its
+farthest corner (`z_max >> 5`), a model face's its mean depth, so a part lying in a wall's plane
+always lands in a nearer OT slot and is drawn after the wall. With the depth buffer the two fight:
+the object's pose comes from the GTE's 12-bit matrices (`rt`, `tr`), and measured against the wall
+face in camera space the writing wobbled between 0.3 units behind and 0.9 in front of it as the
+view pitched (the wall itself is exact). Whenever it was behind, the wall won and the writing
+vanished for a picture (15 of 349 pictures in the owner's spot, more often while the view moved).
+The fix is at the model emitter (`render_model.c`, `part_is_decal`): an area object's or ground
+item's part whose model-space vertices all lie in one plane (within a unit) is a decal and is pulled
+toward the eye like a shadow, `4 + z/512` units (10 at 3,300): several times the pose's wobble,
+growing with distance as the depth buffer's step does, and far less than a wall's thickness, so no
+decal shows through a wall (a flat part 60 units behind a wall stays hidden: `st_render_test`).
+Solid parts (doors, chests) and creatures are not decals: only something flat can lie in a surface.
+The PS1 look is not affected (it replays the OT).
+
+The sweep (the 36-area tour's arrival points with the tour's input, every 30th picture; camera-space
+faces of the world and of every model part compared for coplanar overlap within 3 units):
+
+- model parts lying in a world face: only area 4's writing (fixed) and area 2's door (model 402),
+  whose edge faces touch the door frame 1 unit inside it; the door looks the same in modern and in
+  the oracle (no visible face is involved);
+- flat parts the rule now pulls: models 285 (areas 2, 23), 370 (6), 395 (44), 404 (20), 411 (18,
+  20, 24), 427 (37), 475 (3, 6), 476 (12), 477 (4). Pictures of the tour in areas 2, 3, 6, 12,
+  18, 20, 23, 24, 37 and 44 (960x720, 4x MSAA, every 5th) are identical before and after the change
+  but for one pixel in area 20: nothing pulled shows through anything;
+- world faces in one plane: area 37's blocks carry each of some triangles twice (the same three
+  vertices, one with `depth_bias` -10/-20): both semi-transparent, so modern draws them in the OT's
+  order like retail (depth tested, not written): no fight.
+
+`tools/zspots/zspot_test.py` replays the owner's spot (a quick save kept outside git, the view
+pitching down by `look` lines) and fails a picture where the writing's red pixels drop under a
+quarter of those three pictures before and after: before the fix 15 pictures fail, after it none.
 
 Camera-space parts (`camera` set: effects with no view matrix) always use the PS1-look replay; they
 only appear when effects are drawn.
@@ -193,6 +228,12 @@ area banner over black at 100), dies, and the title shows from 125. Both are in
 - `render_compare_model_npc`: area 44's arrival (the snake lady's shop), models only, 300 frames:
   298 pictures, 99.73% exact; two over, both frame ops (loading, and the shop entry at 181, drawn
   with the VRAM the shop has already loaded; from 182 on the pictures are exact).
+- `st_render_test` (no disc, GL): a wall block and an area object through the world and model
+  emitters in modern with 4x MSAA: a flat object a unit behind the wall's plane is drawn over it
+  (decal-zfight), a solid one a unit behind and a flat one 60 units behind stay hidden.
+- Local, not in ctest (the quick save is a player's): `tools/zspots/zspot_test.py --exe
+  out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder of zfight-decal-1205/>`
+  (section 4).
 
 ## 8. Performance
 
