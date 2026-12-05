@@ -101,7 +101,11 @@ static inline void stgte_set_matrix_regs(unsigned base, const void *m)
     stgte_ctc2(base + 1, b);
     a = stgte_rd32(m, 8);
     b = stgte_rd32(m, 12);
-    uint32_t c = stgte_rd32(m, 16);
+    /* The last register holds only m33: the game passes 18-byte short[3][3]s
+     * (mesh.c's lighting_load_gte), and a 32-bit load there reads two bytes past
+     * the object. mat_write keeps the low half, as the hardware does. Retail's
+     * DMPSX macro does the 32-bit load too; it was harmless on the PS1. */
+    uint32_t c = stgte_rd16u(m, 16);
     stgte_ctc2(base + 2, a);
     stgte_ctc2(base + 3, b);
     stgte_ctc2(base + 4, c);
