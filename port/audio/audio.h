@@ -18,7 +18,7 @@
 
 #if defined(STGTE_NO_HOST_HEADERS) || defined(long)
 typedef __INT16_TYPE__ audio_s16;
-typedef __UINT64_TYPE__ audio_u64;
+typedef unsigned int audio_u64 __attribute__((mode(DI))); /* 64-bit without naming `long` */
 #else
 #include <stdint.h>
 typedef int16_t audio_s16;
