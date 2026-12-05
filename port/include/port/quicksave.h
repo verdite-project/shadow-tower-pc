@@ -48,6 +48,11 @@ void port_quick_request_load(int slot);
 /* F9/Shift+F9: the next or previous teleport target (shown on screen); F10: go there */
 void port_teleport_cycle(int step);
 void port_teleport_go(void);
+/* the F1 menu: the teleport's target set directly (area, arrival point from 0; port_teleport_go goes there), a
+ * target's description ("area 13, point 2 of 5 (the way in from area 12)"), and a quick save slot's file */
+void port_teleport_select(int area, int place);
+void port_teleport_describe(int area, int place, char *out, int size);
+void port_quick_slot_file(int slot, char *out, int size);
 
 /* ---- The game's side calls these (game/st_quicksave.c) ---------------------------------------- */
 #define PORT_QUICK_NONE 0

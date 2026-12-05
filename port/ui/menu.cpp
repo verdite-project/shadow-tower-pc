@@ -1,0 +1,1129 @@
+// The F1 menu (port/include/port/menu.h, docs/F1_MENU.md): Dear ImGui (third_party/imgui) with its SDL3 and
+// OpenGL 3 backends, drawn into the window after the game's picture (either renderer), on the host's stack.
+//
+// The settings tabs are tables of Rows (menu_rows.h): each row is a settings-file key, changed live through
+// render_set_option and written into settings.ini at once. The Tools tab has the save states, the quick saves,
+// the teleport, the pictures-a-second readout and the renderer's debug view. The Controls tab is
+// menu_controls.cpp's.
+//
+// F1, or a controller's L3 + R3, opens and closes it; Escape, Start, or B with nothing open in the menu close it.
+// While it is open the game sees no input, the mouse cursor is shown, and the keyboard and the controller move
+// through it (Dear ImGui's navigation: arrows / d-pad, Enter / A, Escape / B; Ctrl+Tab or L1 / R1 change tabs).
+// By default the game holds still while it is open (menu_pause): platform_vblank keeps presenting pictures, with
+// the menu, until it closes, so the game's 20 Hz ticks and its state never see the menu. A save state, quick
+// save or teleport asked for in the menu lets the game run until it is taken.
+#include <SDL3/SDL.h>
+
+#include <cfloat>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <sys/stat.h>
+
+#include "backends/imgui_impl_opengl3.h"
+#include "backends/imgui_impl_opengl3_loader.h"
+#include "backends/imgui_impl_sdl3.h"
+#include "imgui.h"
+#include "imgui_internal.h" // (the context's windowing keys)
+
+#include "menu_rows.h"
+
+#include <port/menu.h>
+#include <port/platform.h>
+#include <port/quicksave.h>
+
+extern "C" {
+// (port/include/port/host.h and savestate.h are C only: _Noreturn) the save states' side the menu uses
+#define PORT_STATE_SLOTS 10
+void port_state_request_save(int slot);
+void port_state_request_load(int slot);
+int port_state_slot(void);
+void port_state_set_slot(int slot);
+const char *port_state_message(void);
+int port_state_pending(void);
+void port_state_slot_file(int slot, char *out, int size);
+void port_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern unsigned int port_vblank_count;
+#include <port/overlays.h>
+// port/render/render.h's settings side (render.h itself is C only)
+int render_set_option(const char *key, const char *value);
+int render_get_option(const char *key, char *out, int size);
+int render_settings_save(void);
+const char *render_settings_file(void);
+unsigned long render_pictures_presented(void);
+int render_write_png(const char *path, const unsigned char *rgba, int w, int h);
+}
+
+namespace menu {
+
+namespace {
+
+// ---- State ------------------------------------------------------------------------------------------------------
+SDL_Window *window;
+bool ready;
+bool headless;
+bool is_open;
+int tab_now;            // the tab shown
+int tab_request = -1;   // a tab to select at the next frame (--ui-open, L1 / R1, Ctrl+Tab)
+bool focus_request;     // the window takes the keyboard and controller focus at the next frame
+bool popup_was_open;    // a combo was open at the last frame (its Escape / B closes it, not the menu)
+unsigned int held_at_close; // the pad's buttons held when the menu closed: the game sees them once let go
+bool cursor_was_shown, relative_was_on; // the mouse as it was before the menu opened
+float style_scale;      // the scale the style was made with
+const char *help_text;  // the help line: the row hovered or focused this frame
+const char *help_shown; // the line shown (last frame's)
+char status[256];       // the last change: "Saved to ..." or why not
+double status_until;
+
+// ---- Pictures a second (every picture shown) ----------------------------------------------------------------------
+const int FRAME_RING = 240;
+float frame_ms[FRAME_RING];
+int frame_next, frame_count;
+Uint64 last_draw_ns;
+
+// ---- --ui-open, --ui-shot, --ui-set -------------------------------------------------------------------------------
+const char *open_tab_at_start;
+struct Shot {
+    char tab[32];
+    unsigned int vblank;
+};
+const int MAX_SHOTS = 16;
+Shot shots[MAX_SHOTS];
+int shot_count, shot_next;
+bool shot_opened;   // shots[shot_next]'s menu is open
+int shot_draws;     // pictures drawn since it opened
+const int SHOT_SETTLE = 4; // pictures before it is written (the windows' sizes settle in two)
+const char *shot_dir = ".";
+struct Set {
+    unsigned int vblank;
+    char key[48], value[80];
+};
+const int MAX_SETS = 16;
+Set sets[MAX_SETS];
+int set_count, set_next;
+
+const ImVec4 colour_title(0.95f, 0.8f, 0.45f, 1.0f);
+const ImVec4 colour_dim(0.62f, 0.62f, 0.62f, 1.0f);
+const ImVec4 colour_good(0.55f, 0.85f, 0.55f, 1.0f);
+const ImVec4 colour_bad(0.95f, 0.45f, 0.4f, 1.0f);
+
+double now_s() {
+    return (double)SDL_GetTicksNS() / 1e9;
+}
+
+// a settings key's value, or "" (render_get_option)
+const char *value_of(const char *key, char *buf, int size) {
+    if (render_get_option(key, buf, size) != 0) {
+        buf[0] = 0;
+    }
+    return buf;
+}
+
+bool is(const char *key, const char *value) {
+    char buf[64];
+    return std::strcmp(value_of(key, buf, sizeof buf), value) == 0;
+}
+
+int int_of(const char *key) {
+    char buf[64];
+    return std::atoi(value_of(key, buf, sizeof buf));
+}
+
+void set_status(const char *text) {
+    std::snprintf(status, sizeof status, "%s", text);
+    status_until = now_s() + 4.0;
+}
+
+// ---- The settings' tables -----------------------------------------------------------------------------------------
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+const Choice renderers[] = {{"Native (the PC renderer)", "native"}, {"Oracle (the PS1 reference)", "oracle"}};
+const Choice windows[] = {{"960 x 720", "960x720"},     {"1280 x 720", "1280x720"},   {"1280 x 960", "1280x960"},
+                          {"1600 x 900", "1600x900"},   {"1920 x 1080", "1920x1080"}, {"2560 x 1080", "2560x1080"},
+                          {"2560 x 1440", "2560x1440"}, {"3440 x 1440", "3440x1440"}, {"3840 x 2160", "3840x2160"}};
+const Choice aspects[] = {{"Auto (the window's)", "auto"}, {"4:3 (the PS1's)", "4:3"}, {"16:10", "16:10"},
+                          {"16:9", "16:9"},                {"21:9", "21:9"},          {"32:9", "32:9"}};
+const Choice scales[] = {{"The window's", "0"},  {"1x (240 lines)", "1"},  {"2x (480)", "2"},
+                         {"3x (720)", "3"},      {"4x (960)", "4"},        {"5x (1200)", "5"},
+                         {"6x (1440)", "6"},     {"8x (1920)", "8"},       {"9x (2160)", "9"}};
+const Choice msaas[] = {{"Off", "0"}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}};
+const Choice supersamples[] = {{"Off", "1"}, {"2x", "2"}, {"3x", "3"}, {"4x", "4"}};
+const Choice filters_3d[] = {{"Nearest (sharp texels)", "nearest"}, {"Bilinear", "bilinear"},
+                             {"3-point (the N64's)", "3point"}};
+const Choice filters_2d[] = {{"Nearest", "nearest"}, {"Bilinear", "bilinear"}};
+const Choice filters_picture[] = {{"Nearest", "nearest"}, {"Bilinear", "bilinear"}, {"Sharp bilinear", "sharp"}};
+const Choice distances[] = {{"1x (the PS1's fog and range)", "1"}, {"1.5x", "1.5"}, {"2x", "2"}, {"3x", "3"},
+                            {"4x", "4"},  {"6x", "6"},  {"8x", "8"}, {"12x", "12"}, {"16x", "16"}};
+const Choice frame_caps[] = {{"None", "0"},  {"30", "30"},   {"60", "60"},   {"120", "120"},
+                             {"144", "144"}, {"165", "165"}, {"240", "240"}, {"360", "360"}};
+
+const Row display_rows[] = {
+    {nullptr, "Renderer", "", RowKind::heading},
+    {"renderer", "Renderer",
+     "Native: the PC renderer (widescreen, MSAA, high frame rate). Oracle: the PS1's GPU in software, the "
+     "comparison's reference. Switches at once; the screen shown may be off until the next one.",
+     RowKind::choice, renderers, COUNT(renderers)},
+    {"ps1_look", "PS1 Look",
+     "The PS1's own picture: 320x240, wobble, dither, 20 fps, 4:3. Turns every picture feature off.", RowKind::toggle,
+     nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE},
+    {nullptr, "Window", "", RowKind::heading},
+    {"fullscreen", "Fullscreen", "Borderless at the screen's resolution. F11 or Alt+Enter also switch it.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_WINDOW},
+    {"window", "Window Size", "The window's size (and its size at the next start).", RowKind::choice, windows,
+     COUNT(windows), 0, 0, 1, "%d", NEEDS_WINDOW},
+    {"aspect", "Aspect Ratio",
+     "Auto: the window's shape when wider than 4:3 (widescreen, Hor+: more to the sides). Menus and movies stay "
+     "4:3.",
+     RowKind::choice, aspects, COUNT(aspects), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"scale", "Internal Resolution",
+     "The 3D's resolution: the window's, or N times the PS1's 240 lines (sharp, large pixels at low N).",
+     RowKind::choice, scales, COUNT(scales), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+};
+
+const Row graphics_rows[] = {
+    {nullptr, "Anti-Aliasing", "", RowKind::heading},
+    {"msaa", "MSAA", "Multisampling of the 3D's edges. The 2D (text, HUD, menus) stays sharp.", RowKind::choice,
+     msaas, COUNT(msaas), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"supersample", "Supersampling",
+     "Draws at N times the window and filters down: smooths everything, costs N x N the pixels.", RowKind::choice,
+     supersamples, COUNT(supersamples), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {nullptr, "Filtering", "", RowKind::heading},
+    {"filter", "3D Textures", "Bilinear: smooth. 3-point: the N64's three-tap filter. Nearest: the PS1's texels.",
+     RowKind::choice, filters_3d, COUNT(filters_3d), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"filter_2d", "2D (Text, HUD, Menus)", "Nearest keeps the pixel art sharp.", RowKind::choice, filters_2d,
+     COUNT(filters_2d), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"filter_picture", "Pictures and Movies",
+     "The movies, the title and the loading picture scaled to the window. Sharp bilinear: whole pixels, no blur.",
+     RowKind::choice, filters_picture, COUNT(filters_picture), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {nullptr, "World", "", RowKind::heading},
+    {"draw_distance", "Draw Distance and Fog",
+     "How far the world is drawn; the fog moves out with it. 1x is the PS1's (the fog is part of the "
+     "atmosphere). Creatures and objects keep the game's own range.",
+     RowKind::choice, distances, COUNT(distances), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+};
+
+const Row frame_rows[] = {
+    {nullptr, "High Frame Rate", "", RowKind::heading},
+    {"interpolate", "Interpolate",
+     "Pictures between the game's 20 ticks a second, moved smoothly (one tick behind). Off: 20 fps as the PS1.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"vsync", "Vertical Sync", "One picture per display refresh. Off: as many as the frame cap allows.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_WINDOW},
+    {"frame_cap", "Frame Cap", "At most this many pictures a second (with vertical sync off, or under it).",
+     RowKind::choice, frame_caps, COUNT(frame_caps), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_HIGH_RATE},
+    {"extrapolate_camera", "Extrapolate Camera",
+     "The camera a tick ahead: no latency on turns, but it may overshoot a little when a turn stops.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_HIGH_RATE},
+    {nullptr, "Counter", "", RowKind::heading},
+    {"show_fps", "FPS Counter", "Pictures a second and the frame time, in the window's top right corner.",
+     RowKind::toggle},
+};
+
+const Row audio_rows[] = {
+    {nullptr, "Sound", "", RowKind::heading},
+    {"volume", "Volume", "The sound's volume (music, effects, voices, movies).", RowKind::slider, nullptr, 0, 0, 100,
+     5, "%d%%"},
+};
+
+const Row menu_rows[] = {
+    {nullptr, "This Menu", "", RowKind::heading},
+    {"menu_pause", "Pause While Open", "The game holds still while this menu is open.", RowKind::toggle},
+    {"ui_scale", "Menu Size", "The menu's size, over the display's own scaling.", RowKind::slider, nullptr, 0, 50,
+     200, 10, "%d%%"},
+};
+
+void tools_tab();
+
+const Tab tabs[] = {
+    {"display", "Display", display_rows, COUNT(display_rows), nullptr},
+    {"graphics", "Graphics", graphics_rows, COUNT(graphics_rows), nullptr},
+    {"framerate", "Frame Rate", frame_rows, COUNT(frame_rows), nullptr},
+    {"audio", "Audio", audio_rows, COUNT(audio_rows), nullptr},
+    {"controls", "Controls", nullptr, 0, controls_tab},
+    {"tools", "Tools", nullptr, 0, tools_tab},
+};
+const int TAB_COUNT = COUNT(tabs);
+
+int tab_index(const char *id) {
+    for (int i = 0; i < TAB_COUNT; i++) {
+        if (std::strcmp(tabs[i].id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// ---- Looks ------------------------------------------------------------------------------------------------------
+void load_font() {
+    ImGuiIO &io = ImGui::GetIO();
+    static const char *const candidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    };
+    for (const char *path : candidates) {
+        if (FILE *file = std::fopen(path, "rb")) {
+            std::fclose(file);
+            if (io.Fonts->AddFontFromFileTTF(path, 18.0f)) {
+                return;
+            }
+        }
+    }
+    io.Fonts->AddFontDefault();
+}
+
+// the display's scaling (150% is 1.5) times the menu's size setting; headless, the picture's height over 720
+float wanted_scale(int h) {
+    float scale = 1.0f;
+    if (headless) {
+        scale = h > 720 ? (float)h / 720.0f : 1.0f;
+    } else if (window != nullptr) {
+        float display = SDL_GetWindowDisplayScale(window);
+        scale = display > 0.5f ? display : 1.0f;
+    }
+    return scale * (float)int_of("ui_scale") / 100.0f;
+}
+
+void apply_style(float scale) {
+    ImGuiStyle &style = ImGui::GetStyle();
+    style = ImGuiStyle();
+    ImGui::StyleColorsDark();
+    style.WindowRounding = 6.0f;
+    style.FrameRounding = 4.0f;
+    style.GrabRounding = 4.0f;
+    style.TabRounding = 4.0f;
+    style.WindowBorderSize = 1.0f;
+    style.DisabledAlpha = 0.4f; // (a setting that cannot apply now is clearly greyed)
+    style.Colors[ImGuiCol_WindowBg].w = 0.94f;
+    style.ScaleAllSizes(scale);
+    style.FontScaleMain = scale;
+    style_scale = scale;
+}
+
+// ---- Opening and closing ------------------------------------------------------------------------------------------
+void set_open(bool want) {
+    if (want == is_open || !ready) {
+        return;
+    }
+    is_open = want;
+    ImGuiIO &io = ImGui::GetIO();
+    if (is_open) {
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+        focus_request = true;
+        if (window != nullptr && !headless) {
+            cursor_was_shown = SDL_CursorVisible();
+            relative_was_on = SDL_GetWindowRelativeMouseMode(window);
+            SDL_SetWindowRelativeMouseMode(window, false);
+            SDL_ShowCursor();
+        }
+        io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+        port_log("[menu] open (vblank %u)\n", port_vblank_count);
+    } else {
+        held_at_close = 0; // (so platform_pad_buttons, through menu_pad_filter, gives what is held now)
+        held_at_close = platform_pad_buttons(0);
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+        if (window != nullptr && !headless) {
+            SDL_SetCursor(SDL_GetDefaultCursor());
+            if (!cursor_was_shown) {
+                SDL_HideCursor();
+            }
+            SDL_SetWindowRelativeMouseMode(window, relative_was_on);
+        }
+        port_log("[menu] closed (vblank %u)\n", port_vblank_count);
+    }
+}
+
+bool is_input_event(Uint32 type) {
+    switch (type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_TEXT_EDITING:
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// ---- Rows -------------------------------------------------------------------------------------------------------
+// why a row cannot apply now (NULL: it can)
+const char *row_blocked(const Row &row) {
+    if ((row.needs & NEEDS_WINDOW) && headless) {
+        return "Only with a window.";
+    }
+    if ((row.needs & NEEDS_NATIVE) && !is("renderer", "native")) {
+        return "The native renderer only (Display > Renderer).";
+    }
+    if ((row.needs & NEEDS_MODERN) && is("ps1_look", "1")) {
+        return "Off in the PS1 look (Display > PS1 Look).";
+    }
+    if ((row.needs & NEEDS_HIGH_RATE) && (is("interpolate", "0") || is("ps1_look", "1"))) {
+        return "Needs Interpolate on.";
+    }
+    return nullptr;
+}
+
+void row_help(const Row &row, const char *blocked) {
+    static char text[640];
+    if (!(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())) {
+        return;
+    }
+    std::snprintf(text, sizeof text, "%s%s%s%s", row.help, blocked != nullptr ? "\n" : "",
+                  blocked != nullptr ? blocked : "",
+                  (row.needs & NEEDS_RESTART) ? "\nTakes effect at the next start." : "");
+    help_text = text;
+}
+
+void draw_row(const Row &row) {
+    char value[96], id[64];
+    const float label_w = ImGui::GetFontSize() * 13.0f;
+
+    if (row.kind == RowKind::heading) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colour_title);
+        ImGui::SeparatorText(row.label);
+        ImGui::PopStyleColor();
+        return;
+    }
+    const char *blocked = row_blocked(row);
+    value_of(row.key, value, sizeof value);
+    std::snprintf(id, sizeof id, "##%s", row.key);
+
+    ImGui::AlignTextToFramePadding();
+    if (blocked != nullptr) {
+        ImGui::TextColored(colour_dim, "%s", row.label);
+    } else {
+        ImGui::TextUnformatted(row.label);
+    }
+    ImGui::SameLine(label_w);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::BeginDisabled(blocked != nullptr);
+    switch (row.kind) {
+    case RowKind::toggle: {
+        bool on = std::atoi(value) != 0;
+        if (ImGui::Checkbox(id, &on)) {
+            menu_apply(row.key, on ? "1" : "0");
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(colour_dim, "%s", on ? "On" : "Off");
+        break;
+    }
+    case RowKind::choice: {
+        int current = -1;
+        for (int i = 0; i < row.choice_count; i++) {
+            if (std::strcmp(row.choices[i].value, value) == 0) {
+                current = i;
+            }
+        }
+        char custom[128];
+        std::snprintf(custom, sizeof custom, "%s (from the settings file)", value);
+        if (ImGui::BeginCombo(id, current >= 0 ? row.choices[current].label : custom)) {
+            for (int i = 0; i < row.choice_count; i++) {
+                bool selected = i == current;
+                if (ImGui::Selectable(row.choices[i].label, selected) && !selected) {
+                    menu_apply(row.key, row.choices[i].value);
+                }
+                if (selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        break;
+    }
+    case RowKind::slider: {
+        int v = std::atoi(value);
+        // (applied when let go: the volume and the menu's size would otherwise write the file at every step)
+        static int dragging_value;
+        static const char *dragging_key;
+        if (dragging_key == row.key) {
+            v = dragging_value;
+        }
+        if (ImGui::SliderInt(id, &v, row.min, row.max, row.format, ImGuiSliderFlags_AlwaysClamp)) {
+            v = row.min + (v - row.min + row.step / 2) / row.step * row.step;
+            dragging_key = row.key;
+            dragging_value = v;
+            if (std::strcmp(row.key, "volume") == 0) {
+                char text[16];
+                std::snprintf(text, sizeof text, "%d", v);
+                render_set_option(row.key, text); // (heard while dragging; saved when let go)
+            }
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit() || (dragging_key == row.key && !ImGui::IsItemActive())) {
+            if (dragging_key == row.key) {
+                char text[16];
+                std::snprintf(text, sizeof text, "%d", dragging_value);
+                dragging_key = nullptr;
+                menu_apply(row.key, text);
+            }
+        }
+        break;
+    }
+    case RowKind::heading:
+        break;
+    }
+    ImGui::EndDisabled();
+    row_help(row, blocked);
+}
+
+// ---- The Tools tab ------------------------------------------------------------------------------------------------
+void file_time(const char *path, char *out, int size) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        std::snprintf(out, (size_t)size, "empty");
+        return;
+    }
+    time_t t = st.st_mtime;
+    struct tm *tm = std::localtime(&t);
+    if (tm == nullptr || std::strftime(out, (size_t)size, "%Y-%m-%d %H:%M:%S", tm) == 0) {
+        std::snprintf(out, (size_t)size, "saved");
+    }
+}
+
+void tool_button(const char *label, const char *help, bool *pressed) {
+    *pressed = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 9.5f, 0.0f));
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+        help_text = help;
+    }
+}
+
+void heading(const char *text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, colour_title);
+    ImGui::SeparatorText(text);
+    ImGui::PopStyleColor();
+}
+
+void states_section() {
+    char path[1024], when_state[64], when_quick[64];
+    int slot = port_state_slot();
+    bool pressed;
+
+    heading("Save States and Quick Saves");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Slot");
+    ImGui::SameLine(ImGui::GetFontSize() * 13.0f);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.5f);
+    if (ImGui::SliderInt("##slot", &slot, 0, PORT_STATE_SLOTS - 1, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        port_state_set_slot(slot);
+    }
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+        help_text = "The slot F5 / F7 and F2 / F4 use (F6 and Shift+F6 change it).";
+    }
+    port_state_slot_file(slot, path, sizeof path);
+    file_time(path, when_state, sizeof when_state);
+    port_quick_slot_file(slot, path, sizeof path);
+    file_time(path, when_quick, sizeof when_quick);
+
+    tool_button("Save State (F5)", "Everything, exact. Loads only in this build.", &pressed);
+    if (pressed) {
+        port_state_request_save(slot);
+    }
+    ImGui::SameLine();
+    tool_button("Load State (F7)", "Loads the slot's state and closes the menu.", &pressed);
+    if (pressed) {
+        port_state_request_load(slot);
+        set_open(false);
+    }
+    ImGui::SameLine();
+    ImGui::TextColored(colour_dim, "%s", when_state);
+
+    tool_button("Quick Save (F2)", "The game's own save data and where you stand: survives updates. Taken in play.",
+                &pressed);
+    if (pressed) {
+        port_quick_request_save(slot);
+    }
+    ImGui::SameLine();
+    tool_button("Quick Load (F4)", "Loads the slot's quick save and closes the menu.", &pressed);
+    if (pressed) {
+        port_quick_request_load(slot);
+        set_open(false);
+    }
+    ImGui::SameLine();
+    ImGui::TextColored(colour_dim, "%s", when_quick);
+}
+
+void teleport_section() {
+    static int area = -1, place;
+    char text[256];
+    bool pressed;
+
+    heading("Teleport");
+    if (!st_teleport_ready()) {
+        ImGui::TextColored(colour_dim, "The places are known once the game has run.");
+        tool_button("Start the Game (F10)", "Starts a new game from the front end.", &pressed);
+        if (pressed) {
+            port_teleport_go();
+            set_open(false);
+        }
+        return;
+    }
+    if (area < 0) {
+        area = port_overlays[0].area;
+    }
+    const float label_w = ImGui::GetFontSize() * 13.0f;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Area");
+    ImGui::SameLine(label_w);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    std::snprintf(text, sizeof text, "Area %d", area);
+    if (ImGui::BeginCombo("##area", text)) {
+        int last = -1;
+        for (int i = 0; i < port_overlay_count; i++) {
+            int a = port_overlays[i].area;
+            if (a == last) {
+                continue;
+            }
+            last = a;
+            char label[48];
+            int n = st_teleport_place(a, 0, nullptr);
+            std::snprintf(label, sizeof label, "Area %d  (%d place%s)", a, n, n == 1 ? "" : "s");
+            if (ImGui::Selectable(label, a == area)) {
+                area = a;
+                place = 0;
+            }
+            if (a == area) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+        help_text = "Any area with a way in (the arrival points of its doors and warps).";
+    }
+    int n = st_teleport_place(area, 0, nullptr);
+    if (place >= n) {
+        place = 0;
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Place");
+    ImGui::SameLine(label_w);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    port_teleport_describe(area, place, text, sizeof text);
+    if (ImGui::BeginCombo("##place", n > 0 ? text : "(no arrival point)")) {
+        for (int p = 0; p < n; p++) {
+            char label[256];
+            port_teleport_describe(area, p, label, sizeof label);
+            if (ImGui::Selectable(label, p == place)) {
+                place = p;
+            }
+            if (p == place) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::BeginDisabled(n == 0);
+    tool_button("Teleport", "Warps there through the game's own warp, and closes the menu. Waits for play.",
+                &pressed);
+    ImGui::EndDisabled();
+    if (pressed) {
+        port_teleport_select(area, place);
+        port_teleport_go();
+        set_open(false);
+    }
+}
+
+void performance_section() {
+    heading("Performance");
+    float sum = 0.0f, worst = 0.0f;
+    int n = frame_count < FRAME_RING ? frame_count : FRAME_RING;
+    for (int i = 0; i < n; i++) {
+        sum += frame_ms[i];
+        worst = frame_ms[i] > worst ? frame_ms[i] : worst;
+    }
+    float mean = n > 0 ? sum / (float)n : 0.0f;
+    ImGui::Text("%.1f pictures a second", mean > 0.0f ? 1000.0f / mean : 0.0f);
+    ImGui::SameLine();
+    ImGui::TextColored(colour_dim, "  frame time %.2f ms mean, %.2f ms worst (the last %d pictures)", mean, worst, n);
+    float ordered[FRAME_RING];
+    for (int i = 0; i < n; i++) {
+        ordered[i] = frame_ms[(frame_next - n + i + FRAME_RING) % FRAME_RING];
+    }
+    char overlay[32];
+    std::snprintf(overlay, sizeof overlay, "%.2f ms", mean);
+    ImGui::PlotLines("##frames", ordered, n, 0, overlay, 0.0f, worst > 1.0f ? worst * 1.2f : 1.0f,
+                     ImVec2(-FLT_MIN, ImGui::GetFontSize() * 3.0f));
+    ImGui::TextColored(colour_dim, "Vblank %u, %lu pictures drawn by the native renderer. The game ticks at 20 Hz.",
+                       port_vblank_count, render_pictures_presented());
+    if (is_open && menu_paused()) {
+        ImGui::TextColored(colour_dim, "The game is paused while the menu is open (Pause While Open).");
+    }
+}
+
+const Choice debugs[] = {{"None", "none"}, {"VRAM (the PS1's texture memory)", "vram"}};
+const Row debug_rows[] = {
+    {nullptr, "Renderer Debugging", "", RowKind::heading},
+    {"debug", "Debug View", "VRAM: the VRAM store drawn over the picture (textures, CLUTs, the frame buffers).",
+     RowKind::choice, debugs, COUNT(debugs), 0, 0, 1, "%d", NEEDS_NATIVE},
+};
+
+void tools_tab() {
+    states_section();
+    teleport_section();
+    performance_section();
+    menu_draw_rows(debug_rows, COUNT(debug_rows));
+    menu_draw_rows(menu_rows, COUNT(menu_rows));
+    const char *message = port_state_message();
+    if (message != nullptr && message[0] != 0) {
+        ImGui::Spacing();
+        ImGui::TextColored(colour_dim, "Last: %s", message);
+    }
+}
+
+// ---- The window -------------------------------------------------------------------------------------------------
+void draw_menu(int w, int h) {
+    ImGuiIO &io = ImGui::GetIO();
+    const float em = ImGui::GetFontSize();
+
+    // Escape or B with no combo open, Start: closed (F1 and L3 + R3 are menu_event's)
+    if (!popup_was_open && !ImGui::IsAnyItemActive() &&
+        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
+        set_open(false);
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) {
+        set_open(false);
+        return;
+    }
+    // L1 / R1, Ctrl+Tab / Ctrl+Shift+Tab: the next or previous tab
+    int step = 0;
+    if (!popup_was_open) {
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) {
+            step = -1;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) {
+            step = 1;
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+            step = io.KeyShift ? -1 : 1;
+        }
+    }
+    if (step != 0) {
+        tab_request = (tab_now + step + TAB_COUNT) % TAB_COUNT;
+    }
+
+    ImVec2 size(em * 40.0f, em * 30.0f);
+    size.x = size.x < (float)w - em ? size.x : (float)w - em;
+    size.y = size.y < (float)h - em ? size.y : (float)h - em;
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    if (focus_request) {
+        ImGui::SetNextWindowFocus();
+    }
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoSavedSettings;
+    bool keep = true;
+    if (!ImGui::Begin("Shadow Tower  -  Settings (F1)", &keep, flags)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
+        for (int i = 0; i < TAB_COUNT; i++) {
+            ImGuiTabItemFlags tab_flags = tab_request == i ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem(tabs[i].name, nullptr, tab_flags)) {
+                // a tab opened or changed to: the keyboard's and controller's focus on its first row
+                static int tab_last = -1;
+                bool tab_changed = tab_last != i || focus_request;
+                tab_last = i;
+                tab_now = i;
+                const float footer = em * 3.6f;
+                if (ImGui::BeginChild("rows", ImVec2(0.0f, -footer), ImGuiChildFlags_NavFlattened)) {
+                    if (tab_changed) {
+                        ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);
+                    }
+                    if (tabs[i].rows != nullptr) {
+                        menu_draw_rows(tabs[i].rows, tabs[i].row_count);
+                    }
+                    if (tabs[i].draw != nullptr) {
+                        tabs[i].draw();
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+        }
+        ImGui::EndTabBar();
+    }
+    tab_request = -1;
+    focus_request = false;
+
+    // the footer: the help of the row under the mouse or the focus, then the settings file's status
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(colour_dim, "%s", help_shown != nullptr ? help_shown : "");
+    ImGui::PopTextWrapPos();
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - em * 1.6f);
+    if (status[0] != 0 && now_s() < status_until) {
+        ImGui::TextColored(std::strncmp(status, "Saved", 5) == 0 ? colour_good : colour_bad, "%s", status);
+    } else {
+        ImGui::TextColored(colour_dim, "F1 / Esc / Start: close    L1 / R1, Ctrl+Tab: tabs");
+    }
+    popup_was_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    ImGui::End();
+    if (!keep) {
+        set_open(false);
+    }
+}
+
+void draw_fps_counter() {
+    int n = frame_count < 30 ? frame_count : 30;
+    float sum = 0.0f;
+    for (int i = 0; i < n; i++) {
+        sum += frame_ms[(frame_next - 1 - i + FRAME_RING) % FRAME_RING];
+    }
+    float mean = n > 0 ? sum / (float)n : 0.0f;
+    char text[64];
+    std::snprintf(text, sizeof text, "%.0f fps  %.2f ms", mean > 0.0f ? 1000.0f / mean : 0.0f, mean);
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    float size = ImGui::GetFontSize();
+    ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    ImVec2 at(ImGui::GetIO().DisplaySize.x - extent.x - size * 0.6f, size * 0.4f);
+    draw->AddRectFilled(ImVec2(at.x - size * 0.3f, at.y - size * 0.1f),
+                        ImVec2(at.x + extent.x + size * 0.3f, at.y + extent.y + size * 0.1f), IM_COL32(0, 0, 0, 150),
+                        size * 0.2f);
+    draw->AddText(font, size, at, IM_COL32(255, 235, 170, 255), text);
+}
+
+// ---- --ui-shot ----------------------------------------------------------------------------------------------------
+typedef void(APIENTRYP BindFramebufferProc)(GLenum target, GLuint framebuffer);
+
+void shot_write(unsigned int fbo, int w, int h) {
+    static BindFramebufferProc bind_framebuffer;
+    if (bind_framebuffer == nullptr) {
+        bind_framebuffer = (BindFramebufferProc)SDL_GL_GetProcAddress("glBindFramebuffer");
+    }
+    unsigned char *rgba = (unsigned char *)std::malloc((size_t)w * (size_t)h * 4);
+    unsigned char *row = (unsigned char *)std::malloc((size_t)w * 4);
+    if (rgba == nullptr || row == nullptr || bind_framebuffer == nullptr) {
+        std::free(rgba);
+        std::free(row);
+        return;
+    }
+    bind_framebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    for (int y = 0; y < h / 2; y++) { // (GL's rows are bottom up)
+        unsigned char *a = rgba + (size_t)y * w * 4, *b = rgba + (size_t)(h - 1 - y) * w * 4;
+        std::memcpy(row, a, (size_t)w * 4);
+        std::memcpy(a, b, (size_t)w * 4);
+        std::memcpy(b, row, (size_t)w * 4);
+    }
+    char path[1100];
+    std::snprintf(path, sizeof path, "%s/ui_%s_%06u.png", shot_dir, shots[shot_next].tab, shots[shot_next].vblank);
+    if (render_write_png(path, rgba, w, h) == 0) {
+        port_log("[menu] vblank %u: %dx%d, %s\n", port_vblank_count, w, h, path);
+    } else {
+        port_log("[menu] cannot write %s\n", path);
+    }
+    std::free(rgba);
+    std::free(row);
+}
+
+} // namespace
+
+// ---- Shared with the tabs (menu_rows.h) ---------------------------------------------------------------------------
+void menu_draw_rows(const Row *rows, int count) {
+    for (int i = 0; i < count; i++) {
+        ImGui::PushID(i);
+        draw_row(rows[i]);
+        ImGui::PopID();
+    }
+}
+
+int menu_apply(const char *key, const char *value) {
+    char text[1200];
+
+    if (render_set_option(key, value) != 0) {
+        std::snprintf(text, sizeof text, "%s = %s: not a choice", key, value);
+        set_status(text);
+        port_log("[menu] %s\n", text);
+        return -1;
+    }
+    platform_apply_settings();
+    port_log("[menu] %s = %s\n", key, value);
+    if (render_settings_save() == 0) {
+        std::snprintf(text, sizeof text, "Saved to %s", render_settings_file());
+    } else if (render_settings_file() == nullptr) {
+        std::snprintf(text, sizeof text, "Applied (no settings file in this run: not saved)");
+    } else {
+        std::snprintf(text, sizeof text, "Applied, but %s cannot be written", render_settings_file());
+    }
+    set_status(text);
+    return 0;
+}
+
+void menu_set_help(const char *text) {
+    help_text = text;
+}
+
+} // namespace menu
+
+// ---- The platform's side (port/include/port/menu.h) -----------------------------------------------------------------
+using namespace menu;
+
+extern "C" int menu_parse_option(int argc, char **argv, int *i) {
+    const char *arg = argv[*i];
+    const char *next = *i + 1 < argc ? argv[*i + 1] : nullptr;
+
+    if (next == nullptr) {
+        return 0;
+    }
+    if (std::strcmp(arg, "--ui-open") == 0) {
+        if (tab_index(next) < 0) {
+            std::fprintf(stderr, "--ui-open: no tab %s (display, graphics, framerate, audio, controls, tools)\n", next);
+            std::exit(1);
+        }
+        open_tab_at_start = next;
+    } else if (std::strcmp(arg, "--ui-shot") == 0) {
+        char text[1024];
+        std::snprintf(text, sizeof text, "%s", next);
+        for (char *item = std::strtok(text, ","); item != nullptr; item = std::strtok(nullptr, ",")) {
+            char *at = std::strchr(item, '@');
+            if (at == nullptr || shot_count == MAX_SHOTS) {
+                std::fprintf(stderr, "--ui-shot wants TAB@VBLANK[,...] (at most %d), not %s\n", MAX_SHOTS, item);
+                std::exit(1);
+            }
+            *at = 0;
+            if (tab_index(item) < 0) {
+                std::fprintf(stderr, "--ui-shot: no tab %s (display, graphics, framerate, audio, controls, tools)\n",
+                             item);
+                std::exit(1);
+            }
+            std::snprintf(shots[shot_count].tab, sizeof shots[shot_count].tab, "%s", item);
+            shots[shot_count].vblank = (unsigned int)std::strtoul(at + 1, nullptr, 10);
+            shot_count++;
+        }
+    } else if (std::strcmp(arg, "--ui-shot-dir") == 0) {
+        shot_dir = next;
+    } else if (std::strcmp(arg, "--ui-set") == 0) {
+        char text[1024];
+        std::snprintf(text, sizeof text, "%s", next);
+        for (char *item = std::strtok(text, ","); item != nullptr; item = std::strtok(nullptr, ",")) {
+            char *end;
+            unsigned long vblank = std::strtoul(item, &end, 10);
+            char *eq = std::strchr(item, '=');
+            if (end == item || *end != ':' || eq == nullptr || set_count == MAX_SETS) {
+                std::fprintf(stderr, "--ui-set wants VBLANK:KEY=VALUE[,...] (at most %d), not %s\n", MAX_SETS, item);
+                std::exit(1);
+            }
+            *eq = 0;
+            sets[set_count].vblank = (unsigned int)vblank;
+            std::snprintf(sets[set_count].key, sizeof sets[set_count].key, "%s", end + 1);
+            std::snprintf(sets[set_count].value, sizeof sets[set_count].value, "%s", eq + 1);
+            set_count++;
+        }
+    } else {
+        return 0;
+    }
+    (*i)++;
+    return 1;
+}
+
+extern "C" const char *menu_usage(void) {
+    return "the F1 menu (docs/F1_MENU.md):\n"
+           "  --ui-open TAB     open the menu at the start on TAB (display, graphics, framerate, audio, controls,\n"
+           "                    tools)\n"
+           "  --ui-shot TAB@VBLANK[,...]  open the menu on TAB at that vblank and write the window's picture, the menu\n"
+           "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too)\n"
+           "  --ui-shot-dir DIR where --ui-shot writes (default .)\n"
+           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n";
+}
+
+extern "C" int menu_init(void *sdl_window, void *sdl_gl_context, int es, int is_headless) {
+    if (ready) {
+        return 0;
+    }
+    headless = is_headless != 0;
+    if (headless && open_tab_at_start == nullptr && shot_count == 0) {
+        return -1; // (headless: only for --ui-open and --ui-shot; tests and comparisons never start it)
+    }
+    window = static_cast<SDL_Window *>(sdl_window);
+    // the GL functions from SDL (the context may be GLES 3.0): before ImGui_ImplOpenGL3_Init, which then does not
+    // load its own
+    if (imgl3wInit2((GL3WGetProcAddressProc)SDL_GL_GetProcAddress) != 0) {
+        port_log("[menu] no GL functions: no F1 menu\n");
+        return -1;
+    }
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr; // (the window's place is fixed: nothing to keep)
+    io.LogFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad |
+                      ImGuiConfigFlags_NoMouseCursorChange;
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyNext = 0; // (Ctrl+Tab changes tabs: draw_menu)
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = 0;
+    ImGui::GetCurrentContext()->ConfigNavWindowingWithGamepad = false;
+    load_font();
+    apply_style(1.0f);
+    if (!ImGui_ImplSDL3_InitForOpenGL(window, sdl_gl_context) ||
+        !ImGui_ImplOpenGL3_Init(es ? "#version 300 es" : "#version 330 core")) {
+        port_log("[menu] Dear ImGui did not start: no F1 menu\n");
+        ImGui::DestroyContext();
+        return -1;
+    }
+    ready = true;
+    if (open_tab_at_start != nullptr) {
+        tab_request = tab_index(open_tab_at_start);
+        set_open(true);
+    }
+    return 0;
+}
+
+extern "C" void menu_shutdown(void) {
+    if (!ready) {
+        return;
+    }
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+    ready = false;
+}
+
+extern "C" int menu_event(const void *sdl_event) {
+    const SDL_Event *e = static_cast<const SDL_Event *>(sdl_event);
+
+    if (!ready) {
+        return 0;
+    }
+    // (ImGui keeps its own list of controllers)
+    if (e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED) {
+        ImGui_ImplSDL3_ProcessEvent(e);
+        return 0;
+    }
+    // F1, or L3 + R3 together: open or close
+    if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F1) {
+        if (!e->key.repeat) {
+            set_open(!is_open);
+        }
+        return 1;
+    }
+    if (e->type == SDL_EVENT_KEY_UP && e->key.scancode == SDL_SCANCODE_F1) {
+        return 1;
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+        (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK || e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
+        SDL_Gamepad *pad = SDL_GetGamepadFromID(e->gbutton.which);
+        SDL_GamepadButton other = e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK ? SDL_GAMEPAD_BUTTON_RIGHT_STICK
+                                                                                     : SDL_GAMEPAD_BUTTON_LEFT_STICK;
+        if (pad != nullptr && SDL_GetGamepadButton(pad, other)) {
+            set_open(!is_open);
+            return 1;
+        }
+    }
+    if (!is_open) {
+        return 0;
+    }
+    // F11 / Alt+Enter still switch fullscreen (platform_sdl.c's)
+    if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) &&
+        (e->key.scancode == SDL_SCANCODE_F11 ||
+         (e->key.scancode == SDL_SCANCODE_RETURN && (e->key.mod & SDL_KMOD_ALT)))) {
+        return 0;
+    }
+    ImGui_ImplSDL3_ProcessEvent(e);
+    return is_input_event(e->type) ? 1 : 0;
+}
+
+extern "C" unsigned int menu_pad_filter(unsigned int held) {
+    if (is_open) {
+        return 0;
+    }
+    held_at_close &= held; // (a button let go is the game's again)
+    return held & ~held_at_close;
+}
+
+extern "C" int menu_holds_input(void) {
+    return is_open ? 1 : 0;
+}
+
+extern "C" int menu_paused(void) {
+    return is_open && !headless && shot_count == 0 && int_of("menu_pause") != 0 && !port_state_pending() &&
+           port_quick_wanted() == PORT_QUICK_NONE;
+}
+
+extern "C" void menu_vblank(void) {
+    while (set_next < set_count && sets[set_next].vblank <= port_vblank_count) {
+        menu::menu_apply(sets[set_next].key, sets[set_next].value);
+        set_next++;
+    }
+    if (!ready || shot_next >= shot_count || shot_opened || port_vblank_count < shots[shot_next].vblank) {
+        return;
+    }
+    tab_request = tab_index(shots[shot_next].tab);
+    help_shown = help_text = nullptr;
+    set_open(true);
+    shot_opened = true;
+    shot_draws = 0;
+}
+
+extern "C" void menu_draw(unsigned int fbo, int w, int h) {
+    if (!ready || w <= 0 || h <= 0) {
+        return;
+    }
+    Uint64 now = SDL_GetTicksNS();
+    if (last_draw_ns != 0) {
+        frame_ms[frame_next] = (float)((double)(now - last_draw_ns) / 1e6);
+        frame_next = (frame_next + 1) % FRAME_RING;
+        frame_count++;
+    }
+    last_draw_ns = now;
+    bool fps = int_of("show_fps") != 0;
+    if (!is_open && !fps) {
+        return;
+    }
+    float scale = wanted_scale(h);
+    if (scale != style_scale) {
+        apply_style(scale);
+    }
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGuiIO &io = ImGui::GetIO();
+    if (headless) { // (the hidden window's size is not the offscreen picture's)
+        io.DisplaySize = ImVec2((float)w, (float)h);
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    }
+    ImGui::NewFrame();
+    help_text = nullptr;
+    if (is_open) {
+        draw_menu(w, h);
+    }
+    if (help_text != nullptr || !is_open) {
+        help_shown = help_text;
+    }
+    if (fps) {
+        draw_fps_counter();
+    }
+    ImGui::Render();
+    static BindFramebufferProc bind_framebuffer;
+    if (bind_framebuffer == nullptr) {
+        bind_framebuffer = (BindFramebufferProc)SDL_GL_GetProcAddress("glBindFramebuffer");
+    }
+    if (bind_framebuffer != nullptr) {
+        bind_framebuffer(0x8D40 /* GL_FRAMEBUFFER */, fbo);
+    }
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (shot_opened && ++shot_draws >= SHOT_SETTLE) {
+        shot_write(fbo, w, h);
+        shot_opened = false;
+        shot_next++;
+        if (shot_next >= shot_count || shots[shot_next].vblank > port_vblank_count + 1) {
+            set_open(false);
+        }
+    }
+}

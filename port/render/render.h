@@ -56,6 +56,11 @@ typedef struct {
                              shown, as before) */
     int realtime;         /* headless (timing harness): paced at real time like a window, pictures capped by
                              frame_cap (no vsync offscreen), each finished on the GPU */
+    /* the F1 menu's own keys (port/ui/menu.cpp, docs/F1_MENU.md), kept in the same settings file */
+    int volume;           /* the sound's volume at the device, 0..100 (100, default); --dump-audio is not changed */
+    int menu_pause;       /* the game holds still while the F1 menu is open (1, default) */
+    int show_fps;         /* a pictures-a-second counter in the window's top right corner (0, default) */
+    int ui_scale;         /* the F1 menu's size in percent, over the display's scaling (100, default) */
 } RenderSettings;
 
 extern RenderSettings render_settings;
@@ -66,6 +71,18 @@ int render_parse_option(int argc, char **argv, int *i);
 const char *render_usage(void);
 /* after the options: reads the settings file, checks combinations; 0: fine */
 int render_options_done(void);
+
+/* The F1 menu (port/ui/menu.cpp): a settings key set as the settings file sets it, and remembered as changed for
+ * render_settings_save; 0: taken, -1: not a key or not one of its values */
+int render_set_option(const char *key, const char *value);
+/* the key's current value as the settings file writes it; 0: a key */
+int render_get_option(const char *key, char *out, int size);
+/* writes the keys render_set_option changed into the settings file, keeping its other lines (comments, the keys
+ * not changed, the order); 0: written or nothing to write, -1: no settings file (headless without
+ * --render-settings, or none) or it cannot be written */
+int render_settings_save(void);
+/* the settings file's path, or NULL when there is none */
+const char *render_settings_file(void);
 
 /* ---- frame records --------------------------------------------------------------------------- */
 

@@ -12,13 +12,13 @@
       "name": "windows-clang",
       "displayName": "Windows, clang (llvm-mingw)",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang" }
+      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
     },
     {
       "name": "linux-clang",
       "displayName": "Linux, clang",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang" }
+      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
     },
     {
       "name": "windows-clang-compare",
@@ -36,7 +36,7 @@
       "name": "linux-gcc",
       "displayName": "Linux, gcc",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "gcc" }
+      "cacheVariables": { "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" }
     },
     {
       "name": "linux-clang-asan",
