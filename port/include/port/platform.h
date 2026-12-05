@@ -35,7 +35,7 @@ unsigned int platform_pad_buttons(int port);
 int platform_pad_connected(int port);
 
 /* one simulated vertical blank (port/sdk/etc.c): events, a frame shown when the game showed a
- * new one, and with a window the wait for real time (59.94 Hz) */
+ * new one, and with a window the wait for real time (59.826 Hz, the PS1's NTSC vblank) */
 void platform_vblank(void);
 
 #ifdef __cplusplus

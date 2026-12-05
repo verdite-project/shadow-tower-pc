@@ -27,9 +27,11 @@ the hardware:
 - the master volume (`SsSetMVol`) and SPU mute.
 
 The stream plays at the SPU's pace, which follows the game's vblanks (737.24 samples a vblank),
-not the wall clock. A producer that decodes ahead (the M0 CD layer reads 8 sectors a vblank) should
-keep `audio_stream_queued` around a few vblanks' worth, or push at the rate the drive delivers the
-channel's sectors on the PS1 (150 sectors a second at double speed, every Nth one the channel's).
+not the wall clock, and starts two vblanks after its first frames arrive. A producer must deliver
+in the SPU's time: a real-time CD read does (`audio_cd_vblank_sectors`: a sector every 294 samples
+at double speed, as the PS1's drive and SPU share a clock); any other producer should keep
+`audio_stream_queued` around a few vblanks' worth. A producer only slightly slower than the SPU
+runs the stream dry over and over, a periodic click (docs/AUDIO.md, "Clocks").
 
 LIBCD's `CdlSetfilter`/`CdlSetmode` (which XA channel plays, XA on/off) stay in the CD layer.
 
@@ -50,5 +52,6 @@ reference-counted, beside port/platform's `SDL_Init`) and opens the default devi
 `-DST_SDL3=OFF` there is no device and `--dump-audio` still works. A headless run (`--headless`,
 and every comparison run, which port/platform makes headless) never opens the device. On Linux the
 SDL built from source has the audio drivers whose development files are installed (PipeWire,
-PulseAudio, ALSA); with none, there is no device. When the game runs ahead of real time, at most
-200 ms are queued and the rest of each vblank's samples is dropped.
+PulseAudio, ALSA); with none, there is no device. The device stream's playback ratio keeps its queue
+at 50 ms (`rate.c`, at most 0.5% off the nominal speed), so the device's own clock never makes it
+drop or run dry; only past 250 ms (fast forward) are a vblank's samples dropped.

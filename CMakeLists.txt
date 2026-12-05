@@ -396,6 +396,20 @@ endif()
 add_subdirectory(port/spu)
 add_subdirectory(port/audio)
 target_include_directories(st_sdk PRIVATE port/spu port/audio)
+# the clocks of the sound: XA through the CD input without gaps, the device fed without drops or
+# underruns (port/audio/tests/test_audio.c; never opens a device)
+add_executable(st_audio_test port/audio/tests/test_audio.c)
+target_link_libraries(st_audio_test PRIVATE st_audio st_spu)
+target_compile_options(st_audio_test PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+    target_link_libraries(st_audio_test PRIVATE m)
+endif()
+add_test(NAME st_audio_test COMMAND st_audio_test)
+add_executable(st_wav_check port/audio/tests/wav_check.c)
+target_compile_options(st_wav_check PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+    target_link_libraries(st_wav_check PRIVATE m)
+endif()
 
 add_library(st_platform STATIC
     port/platform/disc.c
@@ -464,4 +478,23 @@ if(ST_TEST_DISC)
         --max-vblanks 4000)
     add_test(NAME frontend_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --start end --until-program title
         --max-vblanks 12000)
+    # their sound (docs/AUDIO.md, "Clocks"): the boot movies are heard (CdInit's CD_initvol; PCSX-Redux
+    # plays them with either BIOS), at the CD volume CD_initvol sets, and the movies, the title music
+    # and the opening text's XA have no click (a gap or drop in the XA stream). Each run writes a WAV
+    # that st_wav_check reads; the times are in the dump's own (simulated) seconds.
+    set(audio_dir ${CMAKE_BINARY_DIR}/test_audio)
+    file(MAKE_DIRECTORY ${audio_dir})
+    add_test(NAME frontend_str_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --until-program title --max-vblanks 12000 --dump-audio ${audio_dir}/str.wav)
+    add_test(NAME frontend_str_audio COMMAND st_wav_check ${audio_dir}/str.wav 12 80 2000 6000)
+    add_test(NAME frontend_title_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start title --until-program str --max-vblanks 3000 --dump-audio ${audio_dir}/title.wav)
+    add_test(NAME frontend_title_audio COMMAND st_wav_check ${audio_dir}/title.wav 0.1 12 1500 6000)
+    add_test(NAME frontend_optxt_audio_run COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --start optxt --until-program st --max-vblanks 4000 --dump-audio ${audio_dir}/optxt.wav)
+    add_test(NAME frontend_optxt_audio COMMAND st_wav_check ${audio_dir}/optxt.wav 0.1 40 1500 6000)
+    foreach(t str title optxt)
+        set_tests_properties(frontend_${t}_audio_run PROPERTIES FIXTURES_SETUP audio_${t})
+        set_tests_properties(frontend_${t}_audio PROPERTIES FIXTURES_REQUIRED audio_${t})
+    endforeach()
 endif()

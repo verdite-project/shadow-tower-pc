@@ -18,7 +18,16 @@
 #include "../gpu/gpu.h"
 #include "present_gl.h"
 
-#define VBLANK_NS 16683350ull /* NTSC: 59.94 Hz */
+/* The PS1's NTSC vblank: 263 lines of 3,413 clocks at 53.693175 MHz, 59.826 Hz. It is the simulated
+ * vblank the SPU renders 737.24 samples for (port/audio/audio.h, AUDIO_VBLANK_NUM/DEN), so paced at
+ * this rate the sound reaches the device at 44,100 Hz; paced at 59.94 Hz it came 0.19% fast and the
+ * device's queue filled until a vblank's sound was dropped (a click every 8 s). */
+#define VBLANK_NS 16717572ull /* rounded */
+/* the time of the nth vblank since the pacing started: n * 1e9 * 263 * 3413 / 53693175 ns, exact to
+ * the microsecond (no overflow for 90 hours) */
+static Uint64 vblank_time_ns(unsigned int n) {
+    return (Uint64)n * (263ull * 3413 * 1000000) / 53693175ull * 1000ull;
+}
 
 static int headless;
 static int sdl_up;
@@ -274,14 +283,14 @@ void platform_present(void) {
     SDL_GL_SwapWindow(window);
 }
 
-/* the simulated vblank at real time: 59.94 a second, with a window (Tab held: as fast as it
+/* the simulated vblank at real time: 59.826 a second, with a window (Tab held: as fast as it
  * goes); a run more than a few frames behind starts counting again rather than racing */
 static void pace(void) {
     Uint64 now = SDL_GetTicksNS();
     Uint64 due;
 
     pace_vblanks++;
-    due = pace_start + (Uint64)pace_vblanks * VBLANK_NS;
+    due = pace_start + vblank_time_ns(pace_vblanks);
     if (fast_forward || now > due + 6 * VBLANK_NS) {
         pace_start = now;
         pace_vblanks = 0;
