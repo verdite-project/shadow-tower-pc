@@ -178,6 +178,26 @@ interpolation, which muffles; PCSX-Redux's interpolation setting could not be re
 a non-Gaussian interpolation leaves exactly this kind of treble and imaging (the game's samples
 mostly play at pitch 0x0800, half rate). A listening check is still worth doing.
 
+### The oracle's SPU clock
+
+When a sound ends is game state: LIBSND frees a voice only after its envelope has read 0 at 15
+flushes in a row, and `SsUtKeyOn` returns the first free voice, which the game keeps (a creature's
+`voice`). PCSX-Redux's vblank is 1/60 s of the 33.8688 MHz clock (564,480 cycles) and its SPU makes
+a sample every 768 cycles: 735 samples a vblank. The PS1's vblank (263 lines of 3,413 clocks at
+53.693175 MHz) holds 737.24. So a sound lasts 0.3% more vblanks in PCSX-Redux: a 30-vblank sound
+ends on the same vblank, a long one often a vblank later. In s_area5 an 85-vblank sound (VAB 3,
+pitch 0x023e) on voice 1 read 0 one flush later in PCSX-Redux, voice 1 was released a vblank later
+there, and the creature's next sound, keyed on in exactly that vblank, got voice 2 in PCSX-Redux and
+voice 1 in the port (`creature[1].voice`, frames 476..539; found by reading libsnd's voice records,
+0x801e8f00 with a stride of 0x36, at each `_SsVmFlush` on both sides).
+
+The port keeps the PS1's clock. For the comparison `--spu-oracle-clock` (run_case.sh passes it)
+renders 735 samples a vblank instead, so the envelope that LIBSND and `SpuGetAllKeysStatus` read
+follows PCSX-Redux's. With it every sound of s_area5 (641 frames, 52 key-ons) goes silent on the same
+flush on both sides; without it five did a flush early in the port, all of 85 vblanks or longer, none
+of the 30-vblank ones. Only the samples a vblank change, not the drive's sector clock or the pacing;
+a `--dump-audio` made with it plays 0.3% slow.
+
 Not exercised by these schedules: voice stealing, key-off by
 voice (`SsUtKeyOffV`), XA (agent C), TITLE's `SsUtSetVVol`.
 

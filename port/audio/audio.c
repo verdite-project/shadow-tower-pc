@@ -22,6 +22,9 @@
 /* 737.24 SPU samples a vblank, counted exactly (audio.h) */
 #define VBLANK_NUM AUDIO_VBLANK_NUM
 #define VBLANK_DEN AUDIO_VBLANK_DEN
+/* --spu-oracle-clock: PCSX-Redux's, 735 a vblank (its vblank is 1/60 s of the 33.8688 MHz clock,
+ * 564,480 cycles, and a sample 768 cycles) */
+#define ORACLE_VBLANK_SAMPLES 735u
 
 #define STREAMS 4
 #define STREAM_CAPACITY (44100 * 4) /* source frames a stream holds */
@@ -53,6 +56,7 @@ static struct {
     unsigned int dump_frames;
     FILE *trace;
     unsigned long long frac;
+    int oracle_clock; /* --spu-oracle-clock */
     Stream streams[STREAMS];
     /* a save state's load (port_audio_state): the output fades from the last sample played before
      * it into the state's sound over FADE_SAMPLES, so the jump is not a click */
@@ -85,6 +89,10 @@ int audio_parse_option(int argc, char **argv, int *i) {
         au.trace_path = argv[++*i];
         return 1;
     }
+    if (strcmp(arg, "--spu-oracle-clock") == 0) {
+        au.oracle_clock = 1;
+        return 1;
+    }
     return 0;
 }
 
@@ -109,7 +117,9 @@ void audio_no_device(void) {
 const char *audio_usage(void) {
     return "  --no-audio        no audio device (also with --headless or ST_NO_AUDIO=1; tests)\n"
            "  --dump-audio FILE write the sound to a WAV file (44,100 Hz stereo, in step with the frames)\n"
-           "  --spu-trace FILE  write the SPU event trace (key on/off and the voices' registers)\n";
+           "  --spu-trace FILE  write the SPU event trace (key on/off and the voices' registers)\n"
+           "  --spu-oracle-clock render 735 SPU samples a vblank (PCSX-Redux's clock) instead of the\n"
+           "                    PS1's 737.24: tools/state-compare, so sounds end on retail's vblank\n";
 }
 
 /* ---- the WAV file ---------------------------------------------------------------------- */
@@ -347,9 +357,13 @@ void audio_vblank(void) {
     audio_s16 buf[2 * 800];
     unsigned int n;
 
-    au.frac += VBLANK_NUM;
-    n = (unsigned int)(au.frac / VBLANK_DEN);
-    au.frac %= VBLANK_DEN;
+    if (au.oracle_clock) {
+        n = ORACLE_VBLANK_SAMPLES;
+    } else {
+        au.frac += VBLANK_NUM;
+        n = (unsigned int)(au.frac / VBLANK_DEN);
+        au.frac %= VBLANK_DEN;
+    }
     spu_render(buf, (int)n);
     if (n > 0) {
         unsigned int i;

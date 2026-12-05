@@ -41,6 +41,7 @@ LIBCD's `CdlSetfilter`/`CdlSetmode` (which XA channel plays, XA on/off) stay in 
 | --- | --- |
 | `--no-audio` | no audio device; tests use it (`boot_headless`, `tools/state-compare/run_case.sh`) |
 | `--dump-audio FILE` | writes the output as a 16-bit stereo 44,100 Hz WAV, rendered offline in step with the game's vblanks (works headless and with `--no-audio`). Never commit a dump |
+| `--spu-oracle-clock` | 735 SPU samples a vblank (PCSX-Redux's clock) instead of the PS1's 737.24; the state comparison passes it (docs/AUDIO.md, "The oracle's SPU clock") |
 | `--spu-trace FILE` | the SPU event trace: SsUtKeyOn/Off calls and each key-on/key-off libsnd's flush writes, with the voice's registers (docs/AUDIO.md, "Verification") |
 
 ## SDL

@@ -103,6 +103,10 @@ if [ -n "${ST_CARD:-}" ]; then
     cp "$ST_CARD" "$p/card.mcd"
     args+=(--card "$p/card.mcd")
 fi
+# PCSX-Redux's SPU clock: 735 samples a vblank (its vblank is 1/60 s), not the PS1's 737.24. The game
+# sees when a sound ends (the envelope LIBSND reads for its voice allocation, SpuGetAllKeysStatus), and
+# a long sound ends a vblank later in PCSX-Redux (docs/AUDIO.md, "The oracle's SPU clock").
+args+=(--spu-oracle-clock)
 # ST_SPU_TRACE=1: the SPU event trace on both sides (spu_trace.lua; compare with spu_compare.py)
 [ -n "${ST_SPU_TRACE:-}" ] && args+=(--spu-trace "$p/spu.trace")
 # ST_VRAM_EVERY: both sides write the whole VRAM every Nth captured frame (tools/frame-compare)

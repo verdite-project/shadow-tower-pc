@@ -12,4 +12,8 @@
 2720 press R1 10
 2760 press L1 10
 2800 press UP 300
-3150 quit
+3120 press RIGHT 60
+3190 press UP 200
+3420 press LEFT 30
+3460 press UP 250
+3800 quit

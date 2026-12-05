@@ -74,7 +74,7 @@ variable.
 | `s_items` | `r_optxt_end` | the same, then the pause menu, uses the potion, the equip page (loops of their own) |
 | `s_soak` | power-on | title, new game, lift, fight, pickup, menus, lift back, death, game over, a second new game (15,000 vblanks) |
 | `s_card` | `r_optxt_end` | the menu's LOAD DATA with `ST_CARD` (a blank card in slot 1, slot 2 empty) |
-| `s_area5` | `r_optxt_end` | a warp to area 5 (Hidden Region, "Warps" below), where a creature spawns dormant, then a walk with L1 and R1 |
+| `s_area5` | `r_optxt_end` | a warp to area 5 (Hidden Region, "Warps" below), where a creature spawns dormant, then a walk with L1 and R1 that goes on past a long sound, so the voice a creature's next sound gets depends on when it ended (641 frames) |
 | `s_equip_info` | `r_optxt_end` | the pause menu's EQUIP INFO page: CROSS on a weapon slot (the reported crash: its list), then out |
 | `s_menus` | `r_optxt_end` | each menu screen from a freshly opened menu: use item, area info, equip (two item lists, equipping), arrange items (list, then icons with R1), creature book, EQUIP INFO's list for every slot kind (equipping a weapon, the ring magic grid), options (8,600 frames) |
 | `s_menu`, `s_new_x2` | power-on, `r_title` | make the save states |
@@ -201,7 +201,10 @@ Kinds: a value that depends on how long the PS1 took to load rather than on the 
 compared relative to frame 0 (`rel`: the vsync clock, play time) or to frame 0's vsync count
 (`tick`: timers holding a vsync count; `sound_tick`: an object's timer word while it is a sound
 source). The SPU voices LIBSND gives creatures' and objects' sounds are compared raw: the port's
-LIBSND allocates them as retail's does (docs/AUDIO.md).
+LIBSND allocates them as retail's does (docs/AUDIO.md). Which voice is free depends on when the
+last sound on it ended, so run_case.sh gives the port `--spu-oracle-clock`: its SPU renders 735
+samples a vblank, PCSX-Redux's clock, instead of the PS1's 737.24 (docs/AUDIO.md, "The oracle's
+SPU clock").
 
 ## Timing replay
 
