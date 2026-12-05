@@ -18,10 +18,40 @@
 
 #if defined(STGTE_NO_HOST_HEADERS) || defined(long)
 typedef __INT16_TYPE__ audio_s16;
+typedef unsigned int audio_u64 __attribute__((mode(DI))); /* 64-bit without naming `long` */
 #else
 #include <stdint.h>
 typedef int16_t audio_s16;
+typedef uint64_t audio_u64;
 #endif
+
+/* ---- the clocks ---- */
+
+/* The PS1's NTSC vertical blank, 263 lines of 3,413 video clocks at 53.693175 MHz (59.826 Hz), in
+ * SPU samples (44,100 Hz): AUDIO_VBLANK_NUM / AUDIO_VBLANK_DEN = 737.24 exactly. The SPU renders
+ * this many samples a simulated vblank, port/platform paces the vblanks to this rate, and real-time
+ * CD reads deliver their sectors by it, so the three keep one time. */
+#define AUDIO_VBLANK_NUM (44100ull * 263 * 3413)
+#define AUDIO_VBLANK_DEN 53693175ull
+/* On the PS1 the drive's sector clock and the SPU's sample clock come from the same 44.1 kHz
+ * timebase: at double speed a sector every 294 samples (150 a second), 588 at single speed. */
+#define AUDIO_SAMPLES_PER_SECTOR_2X 294u
+
+/* A real-time CD read (XA audio, movies): adds one vblank to *credit (0 when the read starts) and
+ * returns how many sectors the drive delivers in it. The XA sectors' audio is then produced at
+ * exactly the rate the SPU's CD input plays it; a drive paced by another clock (60000/1001 Hz
+ * vblanks: 0.19% too slow) lets the XA stream run dry every few vblanks, a periodic click. */
+static inline unsigned int audio_cd_vblank_sectors(audio_u64 *credit, int double_speed) {
+    audio_u64 cost = AUDIO_VBLANK_DEN * AUDIO_SAMPLES_PER_SECTOR_2X * (double_speed ? 1u : 2u);
+    unsigned int n = 0;
+
+    *credit += AUDIO_VBLANK_NUM;
+    while (*credit >= cost) {
+        *credit -= cost;
+        n++;
+    }
+    return n;
+}
 
 /* ---- the M1 contract (docs/AUDIO.md) ---- */
 
@@ -33,7 +63,9 @@ int audio_init(int sample_rate);
  * input. Returns a handle (>= 0), or -1 when all streams are in use. */
 int audio_stream_open(int rate, int channels);
 /* Queues `frames` sample frames. The stream is played at the SPU's pace, which follows the game's
- * vblanks; a stream may hold about four seconds, and what does not fit is dropped (logged once). */
+ * vblanks; a stream may hold about four seconds, and what does not fit is dropped (logged once).
+ * A stream starts playing two vblanks after its first frames arrive (and again after it ran dry),
+ * so a producer that delivers in bursts on vblanks (a sector at a time) never leaves a gap. */
 void audio_stream_push(int handle, const audio_s16 *pcm, int frames);
 /* Frames queued and not yet played (to pace a producer). */
 int audio_stream_queued(int handle);

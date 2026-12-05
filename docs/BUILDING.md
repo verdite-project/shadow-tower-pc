@@ -115,6 +115,11 @@ ctest --test-dir out/windows-clang --output-on-failure
 - `boot_headless` (with `ST_TEST_DISC`): boots and runs 300 main-loop frames
   with `--headless`.
   On Linux under WSL give it a copy of the disc on the Linux filesystem.
+- `st_audio_test`: the sound's clocks (XA through the CD input without a gap,
+  the device fed without drops or underruns; never opens a device), and with
+  `ST_TEST_DISC` `frontend_{str,title,optxt}_audio`: the boot movies, the
+  title music and the opening text dumped and checked by `st_wav_check` (sound
+  at the expected level, no click) (docs/AUDIO.md, "Clocks").
 - `st_gte_test_gte`, `st_gte_test_libgte`: the C GTE's and LIBGTE's unit tests
   (`port/gte/tests`).
 - `st_gte_test_libgte_retail`: LIBGTE's generated lookup tables against your

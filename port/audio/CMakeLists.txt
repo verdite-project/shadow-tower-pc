@@ -2,7 +2,7 @@
 # CD input, and the SPU trace file. Host code. SDL3's audio subsystem (the SDL3::SDL3 target of
 # cmake/sdl3.cmake) when ST_SDL3 is on; with -DST_SDL3=OFF there is no audio device, and --dump-audio and
 # --no-audio still work.
-add_library(st_audio STATIC audio.c)
+add_library(st_audio STATIC audio.c rate.c)
 target_include_directories(st_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(st_audio PUBLIC st_spu)
 target_include_directories(st_audio PRIVATE ${CMAKE_SOURCE_DIR}/port/include)

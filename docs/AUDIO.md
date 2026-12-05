@@ -89,8 +89,49 @@ See port/audio/README.md: the contract, the options (`--no-audio`, `--dump-audio
 
 The SPU renders one vblank's worth of samples per simulated vblank: 263 lines of 3,413 clocks at
 53.693175 MHz, so 59.826 Hz and 737.24 samples (counted exactly). The WAV dump is therefore in step
-with the game's frames whatever the host does, headless included. To the device, at most 200 ms are
-queued; when the game runs ahead of real time the rest is dropped.
+with the game's frames whatever the host does, headless included.
+
+## Clocks
+
+Three clocks meet in the sound, and every place they disagreed was an audible click (the first
+hands-on run, 2026-12-05):
+
+- **The drive and the SPU.** On the PS1 the drive's sector clock and the SPU's sample clock share
+  one 44.1 kHz timebase: at double speed a sector every 294 samples. A real-time read now delivers
+  its sectors by that clock (`audio_cd_vblank_sectors` in audio.h, used by port/sdk/cd.c), 737.24 /
+  294 = 2.5076 sectors a vblank. It used to count 150 sectors a second of 60000/1001 Hz vblanks
+  (2.5025 a vblank), so XA arrived 0.19% slower than the CD input played it: TITLE.XA (one sector
+  in eight, 2,016 frames at 37,800 Hz) ran dry on the 4-vblank gaps between its sectors, a gap of
+  about 36 samples every 16 vblanks (0.2675 s) in `--dump-audio` with `--start title`.
+- **The streams' start.** Sectors arrive on vblanks, so just before one arrives the queue can be a
+  vblank short of what the arrival times promise. A stream starts playing two vblanks after its
+  first frames come (and again after it ran dry). The CD input also drains while SPUCNT has the SPU
+  off, as the hardware's does: the audio is lost rather than kept for later (the boot movies used
+  to fill a stream that TITLE then played four seconds late).
+- **The game and the device.** port/platform paces the vblanks at the same 59.826 Hz (it paced
+  59.94 Hz: 44,190 samples a second for a 44,100 Hz device), and the device stream's playback ratio
+  (`SDL_SetAudioStreamFrequencyRatio`, port/audio/rate.c) holds its queue at 50 ms, changing the
+  speed by at most 0.5% to follow the device's crystal and the pacing's jitter. Before, the queue
+  grew by 90 frames a second up to its 200 ms cap and then a whole vblank (16.7 ms) was dropped
+  every 737.24 / 90.2 = 8.2 s. Now samples are dropped only past 250 ms (fast forward, Tab), and
+  after the device ran dry the queue is refilled to the target at once.
+
+`st_audio_test` puts a sine through the drive's clock, `audio_stream_*` and the SPU for 600 s and
+counts discontinuities (none; the old drive pacing clicks), and simulates the device (48 kHz,
+10 ms buffers, its crystal 0, +-300 and +-1000 ppm off, the pacing late by up to 3 ms) under
+rate.c (no drop, no underrun; the old fixed queue drops every 8.15 s). With the disc,
+`frontend_{str,title,optxt}_audio` dump the boot movies, the title music and the opening text and
+`st_wav_check` requires sound (per-second RMS) at the expected level and no click.
+
+## The boot movies' sound
+
+STR.EXE never initialises the sound; its movies are heard because LIBCD's `CdInit` runs
+`CD_initvol` (retail STR.EXE 0x80014f08): the main volume 0x3fff if the SPU's current main volume
+reads 0, the CD input volume 0x3fff, SPUCNT 0xc001 (on, unmuted, CD audio on) and the drive's audio
+matrix straight through. The port's `CdInit` does the same (the drive's matrix is always straight
+through here). PCSX-Redux has exactly these SPU values while STR.EXE runs, with Sony's SCPH-1001
+BIOS and with OpenBIOS. The port's movie level (RMS about 3,500 over the OPEN movie) is half of
+PCSX-Redux's (5,000 to 7,000), as the CD input volume 0x3fff asks: PCSX-Redux ignores that register.
 
 ## Verification
 
