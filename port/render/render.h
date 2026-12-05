@@ -29,6 +29,8 @@ typedef struct {
     int ps1_look;         /* the PS1-look switch (docs/M2_RENDERER_PLAN.md 3): 1x, snapped, affine, OT order,
                              15-bit with dither, nearest */
     int filter_3d, filter_2d; /* RF_*: bilinear and nearest by default */
+    int filter_picture;   /* M2f, RF_*: pictures shown from VRAM (movies, the front end's pictures, the loading
+                             picture) scaled to the output; bilinear by default (the PS1 look: nearest) */
     int debug;            /* RENDER_DEBUG_* */
     unsigned int draw_only; /* R_PATH_BIT mask of the paths drawn (both renderers in compare mode) */
     const char *compare_dir; /* --render-compare: oracle vs native at 1x PS1 look, per picture */
@@ -88,7 +90,8 @@ typedef struct {
     int base;
     r_u8 base_rgb[3];
     r_u8 clip_empty;
-    int base_rect[4];     /* R_BASE_VRAM: x, y, w, h */
+    int base_rect[4];     /* R_BASE_VRAM: x, y, w, h (x in halfwords, w in pixels) */
+    r_u8 base_24;         /* M2f: R_BASE_VRAM is a 24-bit display (the movies) */
     r_u32 saved_id;       /* R_BASE_SNAPSHOT: the saved screen's number (render_saved) */
     /* M2e: VRAM as it was when the record closed, when a texture transfer came after it (the next
      * area's textures loading under the last picture): its pictures are drawn with this copy */
@@ -189,6 +192,10 @@ void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
 void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 /* render_2d.c: R_EMIT_2D, M2e */
 void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* M2f: one DrawPrim packet's words (after its tag; at most R2D_ITEM_WORDS) as a front-end R_EMIT_2D chunk of the
+ * open record, drawn with E1h draw mode `mode`; returns the draw mode after it */
+#define R2D_ITEM_WORDS 16
+r_u32 render_2d_rec_prim(const r_u32 *w, int nw, r_u32 mode);
 
 /* render_emitters.c: indexed by RenderEmitterId */
 extern const RenderEmitter render_emitters[R_EMIT_COUNT];

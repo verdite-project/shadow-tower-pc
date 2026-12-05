@@ -33,13 +33,13 @@
 #include "../gpu/gpu_internal.h"
 
 /* the longest command packet copied (a GT4 is 12 words) */
-#define R2D_WORDS 16
+#define R2D_WORDS R2D_ITEM_WORDS
 #define R2D_MAX 16384
 
 typedef struct {
     r_u8 nwords;           /* the packet's words after its tag */
     r_u8 layer;            /* R_LAYER_* */
-    r_u16 pad;
+    r_u16 front_end;       /* M2f: a front-end program's DrawPrim (R_PATH_FRONTEND) */
     r_u32 mode;            /* the E1h draw mode in force before it */
     int ot_key;            /* its OT entry (0 for ot2 and tables of one entry) */
 } R2DItem;                 /* followed by nwords words */
@@ -148,7 +148,7 @@ void render_rec_ot(const void *start, const void *stack_here) {
 
                 walk[n].item.nwords = (r_u8)nw;
                 walk[n].item.layer = R_LAYER_2D;
-                walk[n].item.pad = 0;
+                walk[n].item.front_end = 0;
                 walk[n].item.mode = mode;
                 walk[n].item.ot_key = key;
                 walk[n].pos = pos;
@@ -191,6 +191,26 @@ void render_rec_ot(const void *start, const void *stack_here) {
     render_walk_close(own);
 }
 
+r_u32 render_2d_rec_prim(const r_u32 *w, int nw, r_u32 mode) {
+    unsigned char *base = render_rec_alloc(R_EMIT_2D, R_ID(R_KIND_UI, 1, 0, 0),
+        (r_u32)sizeof(R2DHeader) + (r_u32)sizeof(R2DItem) + (r_u32)nw * 4u);
+
+    if (base != NULL) {
+        R2DHeader *h = (R2DHeader *)(void *)base;
+        R2DItem *it = (R2DItem *)(void *)(h + 1);
+
+        h->count = 1;
+        h->words = (r_u32)(sizeof(R2DItem) / 4) + (r_u32)nw;
+        it->nwords = (r_u8)nw;
+        it->layer = R_LAYER_2D;
+        it->front_end = 1;
+        it->mode = mode;
+        it->ot_key = 0;
+        memcpy(it + 1, w, (size_t)nw * 4u);
+    }
+    return mode_after(w, nw, mode);
+}
+
 /* ---- drawing ------------------------------------------------------------------------------------ */
 
 static float sext11(r_u32 v) {
@@ -220,7 +240,7 @@ static void set_uv(RVertex *v, r_u32 uv) {
 /* a primitive of the item's layer: over everything and under the hands in the walk's order
  * (immediate), among the scene's at its OT entry without depth */
 static RPrim *add_prim(RDrawList *out, const R2DItem *it, r_u16 flags) {
-    RPrim *p = render_list_add(out, R_PATH_2D);
+    RPrim *p = render_list_add(out, it->front_end ? R_PATH_FRONTEND : R_PATH_2D);
 
     if (p != NULL) {
         p->layer = it->layer;

@@ -52,6 +52,7 @@ void gpu_draw_prim(const void *prim);
 void gpu_draw_otag(const void *start);
 /* the same walk for the draw census alone: nothing is drawn (--renderer native) */
 void gpu_census_otag(const void *start);
+void gpu_census_prim(const void *prim);
 /* the draw census (comparison build only, port/include/port/draw_census.h): called for each
  * primitive packet drawn (from_drawprim 0: an OT walk) and at the start of each OT walk */
 extern void (*gpu_census_prim_hook)(const void *prim, int from_drawprim);

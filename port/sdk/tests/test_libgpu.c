@@ -52,9 +52,13 @@ void render_note_add_prims(const void *ot, const void *p0, const void *p1) {
 }
 void render_rec_ot(const void *start, const void *stack_here) {
 }
+void render_rec_draw_prim(const void *p) {
+}
 void render_note_vram_write(int kind, int x, int y, int w, int h, const void *src, int sx, int sy) {
 }
 void render_note_store_image(int x, int y, int w, int h, const void *dst) {
+}
+void render_note_vram_done(int x, int y, int w, int h) {
 }
 void render_note_display(int x, int y, int w, int h, int rgb24) {
 }

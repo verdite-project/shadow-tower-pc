@@ -649,7 +649,27 @@ if(ST_TEST_DISC)
             --frames 900 --max-vblanks 8000 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_all_menu)
         set_tests_properties(render_compare_all render_compare_all_walk render_compare_all_npc render_compare_all_shop
             render_compare_all_menu PROPERTIES PASS_REGULAR_EXPRESSION "compare: [1-9][0-9]* pictures, 0 over the limit")
+        # M2f, the front-end programs (docs/M2_FRONTEND.md "Comparison"): STR.EXE from power-on (AGETEC.STR,
+        # the FROM SOFTWARE logo's fades, OPEN.STR: 24-bit movies); TITLE.EXE (the title, its timeout's fade,
+        # DEMO.STR with the title blended over it); OPTXT.EXE (the text pages, the picture of part 2); END.EXE
+        # (END.STR 24-bit, then STAFF.STR 16-bit under the staff roll). They end at the vblank limit (exit 2)
+        add_test(NAME render_compare_fe_boot COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --max-vblanks 1500 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_boot)
+        add_test(NAME render_compare_fe_title COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start title --max-vblanks 1700 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_title)
+        add_test(NAME render_compare_fe_optxt COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start optxt --max-vblanks 1700 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_optxt)
+        add_test(NAME render_compare_fe_end COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start end --max-vblanks 5600 --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_fe_end)
+        set_tests_properties(render_compare_fe_boot render_compare_fe_title render_compare_fe_optxt render_compare_fe_end
+            PROPERTIES PASS_REGULAR_EXPRESSION
+            "compare: [1-9][0-9]* pictures, 0 over the limit.*front end: [1-9][0-9]* pictures, 0 over")
     endif()
+    # M2f: the front end shown natively (movies 24-bit, the logo, the title), in modern at 3x
+    add_test(NAME render_native_dump_fe COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --max-vblanks 900 --renderer native --render-scale 3 --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_fe
+        --dump-every 100)
+    set_tests_properties(render_native_dump_fe PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
     add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
@@ -717,6 +737,12 @@ if(ST_TEST_DISC)
     st_state_test(movies 400 900 "--start;str")
     st_state_test(title 300 800 "--start;title")
     st_state_test(optxt 300 900 "--start;optxt")
+    # M2f: the same with the native renderer shown (the front end's records too are host memory): in the logo's
+    # fade (STR at 300: AGETEC.STR is 314 vblanks), in a 24-bit movie, in the title, in the opening text
+    st_state_test(logo_native 340 700 "--start;str;--renderer;native")
+    st_state_test(movies_native 400 900 "--start;str;--renderer;native")
+    st_state_test(title_native 300 800 "--start;title;--renderer;native")
+    st_state_test(optxt_native 300 900 "--start;optxt;--renderer;native")
     # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
     # the boot movie's first frames, in the opening movie with its XA, in the title
     st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")

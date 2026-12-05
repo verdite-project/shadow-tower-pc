@@ -30,6 +30,7 @@
 PortOptions port_options;
 unsigned char *port_main_ram;
 unsigned int port_vblank_count;
+int port_program_current = 3; /* (game/st_overlay.c: ST.EXE; render_frame.c brackets the front end's records otherwise) */
 void port_log(const char *format, ...) {
     va_list args;
 

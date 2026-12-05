@@ -372,6 +372,15 @@ void gpu_draw_prim(const void *prim) {
     gpu_gp0(p + 1, (int)(p[0] >> 24));
 }
 
+/* a DrawPrim for the draw census alone: nothing is drawn (--renderer native) */
+void gpu_census_prim(const void *prim) {
+    const uint32_t *p = (const uint32_t *)prim;
+
+    if (gpu_census_prim_hook && (p[0] >> 24)) {
+        gpu_census_prim_hook(prim, 1);
+    }
+}
+
 static int census_only;
 
 void gpu_census_otag(const void *start) {

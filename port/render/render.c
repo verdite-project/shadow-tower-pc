@@ -39,6 +39,7 @@ RenderSettings render_settings = {
     0,             /* ps1_look */
     RF_BILINEAR,   /* filter_3d */
     RF_NEAREST,    /* filter_2d */
+    RF_BILINEAR,   /* filter_picture */
     RENDER_DEBUG_NONE,
     R_PATH_ALL,    /* draw_only */
     NULL, 1, 0.03, /* compare_dir, compare_every, compare_limit */
@@ -114,14 +115,16 @@ static int set_option(const char *key, const char *value) {
         render_settings.scale = atoi(value);
     } else if (strcmp(key, "ps1_look") == 0) {
         render_settings.ps1_look = atoi(value) != 0;
-    } else if (strcmp(key, "filter") == 0 || strcmp(key, "filter_2d") == 0) {
+    } else if (strcmp(key, "filter") == 0 || strcmp(key, "filter_2d") == 0 || strcmp(key, "filter_picture") == 0) {
         int f = strcmp(value, "bilinear") == 0 ? RF_BILINEAR : strcmp(value, "nearest") == 0 ? RF_NEAREST : -1;
 
         if (f < 0) {
             return -1;
         }
-        if (key[6] == '_') {
+        if (strcmp(key, "filter_2d") == 0) {
             render_settings.filter_2d = f;
+        } else if (strcmp(key, "filter_picture") == 0) {
+            render_settings.filter_picture = f;
         } else {
             render_settings.filter_3d = f;
         }
@@ -152,12 +155,13 @@ int render_parse_option(int argc, char **argv, int *i) {
         return 0;
     }
     if (strcmp(arg, "--renderer") == 0 || strcmp(arg, "--render-scale") == 0 || strcmp(arg, "--render-filter") == 0 ||
-            strcmp(arg, "--render-filter-2d") == 0 || strcmp(arg, "--render-debug") == 0 ||
-            strcmp(arg, "--draw-distance") == 0) {
+            strcmp(arg, "--render-filter-2d") == 0 || strcmp(arg, "--render-filter-picture") == 0 ||
+            strcmp(arg, "--render-debug") == 0 || strcmp(arg, "--draw-distance") == 0) {
         const char *key = strcmp(arg, "--renderer") == 0 ? "renderer"
                           : strcmp(arg, "--render-scale") == 0 ? "scale"
                           : strcmp(arg, "--render-filter") == 0 ? "filter"
                           : strcmp(arg, "--render-filter-2d") == 0 ? "filter_2d"
+                          : strcmp(arg, "--render-filter-picture") == 0 ? "filter_picture"
                           : strcmp(arg, "--draw-distance") == 0 ? "draw_distance"
                                                                  : "debug";
 
@@ -193,11 +197,13 @@ const char *render_usage(void) {
            "  --ps1-look        native: the PS1's picture (1x, snapped, affine, OT order, 15-bit, dither)\n"
            "  --render-filter nearest|bilinear  native: 3D texture filtering (default bilinear)\n"
            "  --render-filter-2d nearest|bilinear  native: 2D (HUD, text, menus) filtering (default nearest)\n"
+           "  --render-filter-picture nearest|bilinear  native: movies and pictures shown from VRAM (the title,\n"
+           "                    the logos, the loading picture) scaled to the window (default bilinear)\n"
            "  --draw-distance N native, modern: extend the view N times (1..16; default 1: retail's fog and\n"
            "                    the map's range cut; creatures and objects keep retail's)\n"
            "  --render-debug vram  native: show the VRAM store\n"
-           "  --render-settings FILE  key = value lines: renderer, scale, ps1_look, filter, filter_2d, debug,\n"
-           "                    draw_distance\n"
+           "  --render-settings FILE  key = value lines: renderer, scale, ps1_look, filter, filter_2d,\n"
+           "                    filter_picture, debug, draw_distance\n"
            "  --render-compare DIR  show the oracle, draw native at 1x PS1 look beside it, compare\n"
            "                    each picture (DIR/compare.txt, PNGs of pictures over the limit)\n"
            "  --render-compare-every N, --render-compare-limit F  every Nth picture; the share of\n"
@@ -443,9 +449,16 @@ static int draw_record(int target, int w, int h, const RenderSettings *s, const 
     if (base == R_BASE_KEEP && keep_from != target && keep_from >= 0) {
         backend->blit(keep_from);
     } else if (base == R_BASE_VRAM) {
-        backend->vram_rect(cur->base_rect[0], cur->base_rect[1], cur->base_rect[2], cur->base_rect[3]);
+        backend->vram_rect(cur->base_rect[0], cur->base_rect[1], cur->base_rect[2], cur->base_rect[3],
+            (cur->base_24 ? R_VRAM_RECT_24 : 0) |
+                (!s->ps1_look && s->filter_picture == RF_BILINEAR ? R_VRAM_RECT_BILINEAR : 0));
     } else if (base == R_BASE_SNAPSHOT && snap_from >= 0) {
         backend->blit(snap_from);
+    } else if (base == R_BASE_SNAPSHOT) {
+        /* M2f: no saved screen of ours (a state was loaded in a menu: the records are not in it): the saved
+         * screen as the game loaded it into the frame buffer, from the state's RAM (the PS1's 320x240) */
+        backend->vram_rect(cur->base_rect[0], cur->base_rect[1], cur->base_rect[2], cur->base_rect[3],
+            !s->ps1_look && s->filter_picture == RF_BILINEAR ? R_VRAM_RECT_BILINEAR : 0);
     }
     if (cur == NULL || !cur->clip_empty) {
         draw_prims(s, cur, prev, now_ns);
@@ -575,15 +588,14 @@ static void compare_picture(unsigned int n) {
         return;
     }
     render_compare_rgba(pixels2, pixels, nw, nh, &s, heat);
+    /* (M2f: the front-end programs' pictures are native too: counted with the rest, and also apart) */
     fe = port_program_current != 3;
     if (fe) {
-        /* a front-end program's picture (M2f's): logged, counted apart */
         cmp.fe_pictures++;
         cmp.fe_over += s.off_share > render_settings.compare_limit;
-    } else {
-        cmp.pictures++;
     }
-    if (!fe && s.off_share > cmp.worst) {
+    cmp.pictures++;
+    if (s.off_share > cmp.worst) {
         cmp.worst = s.off_share;
         cmp.worst_frame = n;
     }
@@ -592,14 +604,14 @@ static void compare_picture(unsigned int n) {
         cmp.log = fopen(path, "w");
         if (cmp.log != NULL) {
             fprintf(cmp.log, "# frame w h same near off off_edge off_share frontend (oracle vs native, 1x PS1 look; "
-                             "frontend 1: a front-end program's picture, M2f's)\n");
+                             "frontend 1: a front-end program's picture)\n");
         }
     }
     if (cmp.log != NULL) {
         fprintf(cmp.log, "%u %d %d %ld %ld %ld %ld %.5f %d\n", n, nw, nh, s.same, s.one_step, s.off, s.off_edge, s.off_share,
             fe);
     }
-    if (!fe && s.off_share > render_settings.compare_limit) {
+    if (s.off_share > render_settings.compare_limit) {
         cmp.over++;
         if (cmp.written < 50) {
             cmp.written++;
@@ -622,7 +634,7 @@ static void compare_report(void) {
         cmp.log = NULL;
     }
     port_log("[render] compare: %u pictures, %u over the limit (%.3f), %u skipped; worst %.5f at frame %u; "
-             "front end (M2f): %u pictures, %u over\n",
+             "front end: %u pictures, %u over\n",
         cmp.pictures, cmp.over, render_settings.compare_limit, cmp.skipped, cmp.worst, cmp.worst_frame, cmp.fe_pictures,
         cmp.fe_over);
 }

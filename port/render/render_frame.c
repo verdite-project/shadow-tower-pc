@@ -17,7 +17,7 @@
 #include "render.h"
 #include "vram_store.h"
 
-#define RING 3
+#define RING 4 /* (M2f: a front-end picture of its own can close beside the one being built) */
 #define VRAM_WORDS ((size_t)VRAM_STORE_W * VRAM_STORE_H)
 
 static RFrame *ring[RING];
@@ -32,6 +32,8 @@ static int pend_base = -1;
 static r_u8 pend_rgb[3];
 static int pend_rect[4];
 static int pend_clip_empty;
+/* M2f: the pending R_BASE_VRAM is a ClearImage of the whole buffer (pend_rgb) and nothing put since */
+static int pend_cleared;
 static unsigned int draw_mode = 0xe1000000u; /* the E1h word of the last PutDrawEnv */
 /* the last two distinct drawing areas (the two frame buffers); before the first PutDrawEnv (a run
  * that starts from a save state), the game's own two */
@@ -62,6 +64,17 @@ static int draw_ofs_x, draw_ofs_y; /* the drawing offset (the buffer drawn into)
  * game flips before it draws the next tick: gfx_end_frame) */
 static r_u32 shown_index;
 static int shown_valid;
+/* M2f: the front-end programs (STR, TITLE, OPTXT, END: every program but ST.EXE). They draw with DrawPrim
+ * between a PutDrawEnv and the next, over what transfers put into the frame buffer (a picture, a movie
+ * frame, a strip of a logo), and show movies with PutDispEnv alone. Their records are bracketed by
+ * LIBGPU (docs/M2_FRONTEND.md): */
+extern int port_program_current; /* game/st_overlay.c: the running program (3 = ST.EXE) */
+static int fe_open;          /* `building` is a front-end record */
+static int fe_area[4];       /* its drawing area */
+static int fe_captured;      /* its frame buffer (and the textures) copied: at its first DrawPrim */
+static int fe_stale;         /* a transfer into its buffer came after the copy (fe_restart) */
+static int fe_since_disp;    /* a front-end record was opened or closed since the last PutDispEnv */
+static int fe_env[4] = { 0, 0, 320, 240 }; /* the last drawing area put */
 
 static RFrame *frame_new(void) {
     RFrame *f = calloc(1, sizeof *f);
@@ -104,6 +117,7 @@ static void frame_open(int i) {
     f->used = 0;
     f->pair_built = 0;
     f->vram_valid = 0;
+    f->base_24 = 0;
     range_count = 0;
     ranges_sorted = 1;
 }
@@ -134,11 +148,194 @@ static void frame_close(void) {
     f->tex_gen = tex_gen;
     pend_base = -1;
     pend_clip_empty = 0;
+    pend_cleared = 0;
     previous = latest;
     latest = building;
     building = -1;
     closed_count++;
     need_stamp = 1;
+}
+
+/* ---- M2f: the front end's records ------------------------------------------------------------- */
+
+static void fe_leave(void);
+
+/* a front-end program is running (not ST.EXE; -1: none yet, a test program). A record the last program
+ * left open is dropped when the next one starts (each program sets up its own display) */
+static int front_end(void) {
+    static int program = -1;
+
+    if (port_program_current != program) {
+        program = port_program_current;
+        fe_leave();
+        fe_since_disp = 0;
+    }
+    return port_program_current >= 0 && port_program_current != 3;
+}
+
+/* a slot that is not the latest, the previous nor the one being built */
+static int free_slot(void) {
+    int i;
+
+    for (i = 0; i < RING; i++) {
+        if (i != latest && i != previous && i != building) {
+            break;
+        }
+    }
+    return i;
+}
+
+/* ST.EXE starts: a front-end record left open is dropped (ST.EXE opens its own at gfx_begin_frame, or at
+ * PutDispEnv for the loading picture) */
+static void fe_leave(void) {
+    if (fe_open) {
+        fe_open = 0;
+        building = -1;
+        pend_base = -1;
+        pend_clip_empty = 0;
+    }
+}
+
+/* a front-end record's picture: VRAM as the transfers and clears left it (its frame buffer, before any of
+ * its DrawPrim primitives: the oracle draws them into it in the comparison; and the textures they use) */
+static void fe_copy_vram(RFrame *f) {
+    memcpy(f->vram, vram_store, VRAM_WORDS * sizeof *f->vram);
+    f->vram_valid = 1;
+    f->vram_serial = ++vram_serial;
+}
+
+/* a transfer into the open record's buffer after it was copied (only as a program changes what it shows:
+ * the clear of VRAM as it ends, a movie decoded into the buffer the last logo frame was drawn in): the
+ * buffer is shown as VRAM has it now, without what was drawn before (the transfer came over it) */
+static void fe_restart(void) {
+    if (fe_stale) {
+        RFrame *f = ring[building];
+
+        f->chunk_count = 0;
+        f->used = 0;
+        f->dropped = 0;
+        fe_captured = 0;
+        fe_stale = 0;
+    }
+}
+
+static void fe_capture(void) {
+    fe_restart();
+    if (!fe_captured) {
+        fe_copy_vram(ring[building]);
+        fe_captured = 1;
+    }
+}
+
+/* the record being built closed with the VRAM rectangle (x, y, w, h) as its base, 24-bit when rgb24 */
+static void fe_close_as(int x, int y, int w, int h, int rgb24) {
+    RFrame *f = ring[building];
+
+    pend_base = R_BASE_VRAM;
+    pend_rect[0] = x;
+    pend_rect[1] = y;
+    pend_rect[2] = w;
+    pend_rect[3] = h;
+    pend_clip_empty = 0;
+    frame_close();
+    f->base_24 = (r_u8)(rgb24 != 0);
+    f->screen_w = w;
+    f->screen_h = h;
+}
+
+static void fe_open_record(int x, int y, int w, int h) {
+    fe_leave();
+    frame_open(free_slot());
+    fe_open = 1;
+    fe_captured = 0;
+    fe_stale = 0;
+    fe_area[0] = x;
+    fe_area[1] = y;
+    fe_area[2] = w;
+    fe_area[3] = h;
+    fe_since_disp = 1;
+}
+
+static void fe_close_record(int x, int y, int w, int h, int rgb24) {
+    fe_capture();
+    fe_close_as(x, y, w, h, rgb24);
+    fe_open = 0;
+    fe_since_disp = 1;
+}
+
+/* what the display shows now (a movie frame the MDEC output put into VRAM, a buffer a transfer changed
+ * while it was shown): a record of its own, built and closed at once beside the open one, if any */
+static void fe_display_record(void) {
+    int keep = building, w = disp_w, h = disp_h;
+
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    frame_open(free_slot());
+    fe_copy_vram(ring[building]);
+    fe_close_as(disp_x, disp_y, w, h, disp_rgb24);
+    building = keep;
+    shown_index = ring[latest]->index; /* (it is on display) */
+    shown_valid = 1;
+}
+
+/* PutDrawEnv in a front-end program: the last picture is complete (closed), the next begins */
+static void fe_draw_env(int clip_x, int clip_y, int clip_w, int clip_h) {
+    if (clip_w <= 0 || clip_h <= 0) {
+        return;
+    }
+    if (fe_open) {
+        fe_close_record(fe_area[0], fe_area[1], fe_area[2], fe_area[3], 0);
+    }
+    fe_open_record(clip_x, clip_y, clip_w, clip_h);
+}
+
+/* PutDispEnv in a front-end program. The display shows: the open record's buffer (END's staff roll shows
+ * the buffer it drew, then puts the next drawing environment): closed now; or the record the last
+ * PutDrawEnv closed (the title, the logos, OPTXT: they put the next drawing environment first); or else
+ * (a movie frame the MDEC output put into VRAM, a buffer shown without drawing) a picture of its own */
+static void fe_display(void) {
+    const RFrame *l = latest >= 0 ? ring[latest] : NULL;
+
+    if (fe_open && fe_area[0] == disp_x && fe_area[1] == disp_y) {
+        fe_close_record(disp_x, disp_y, disp_w, disp_h, disp_rgb24);
+    } else if (!fe_since_disp || l == NULL || l->base != R_BASE_VRAM || l->base_rect[0] != disp_x ||
+               l->base_rect[1] != disp_y || l->base_24 != (disp_rgb24 != 0)) {
+        fe_display_record();
+    }
+    fe_since_disp = 0;
+}
+
+/* a transfer done (LIBGPU): one into the buffer on display changes the picture shown (a front-end program
+ * clearing VRAM as it ends, a movie's size change) */
+void render_note_vram_done(int x, int y, int w, int h) {
+    int dw = disp_rgb24 ? disp_w * 3 / 2 : disp_w;
+
+    if (ring[0] == NULL || !front_end() || latest < 0 || w <= 0 || h <= 0) {
+        return;
+    }
+    if (fe_open && fe_captured && x < fe_area[0] + fe_area[2] && fe_area[0] < x + w && y < fe_area[1] + fe_area[3] &&
+            fe_area[1] < y + h) {
+        fe_stale = 1; /* (fe_restart) */
+    }
+    if (x < disp_x + dw && disp_x < x + w && y < disp_y + disp_h && disp_y < y + h) {
+        fe_display_record();
+    }
+}
+
+void render_rec_draw_prim(const void *pv) {
+    const r_u32 *p = (const r_u32 *)pv;
+    int len = (int)(p[0] >> 24), nw = len < R2D_ITEM_WORDS ? len : R2D_ITEM_WORDS;
+
+    if (ring[0] == NULL || len == 0) {
+        return;
+    }
+    if (!fe_open) {
+        /* (a DrawPrim with no drawing environment put since the last picture: a record of its own) */
+        fe_open_record(fe_env[0], fe_env[1], fe_env[2], fe_env[3]);
+    }
+    fe_capture();
+    draw_mode = render_2d_rec_prim(p + 1, nw, draw_mode);
 }
 
 void port_hook_frame_begin(void) {
@@ -147,6 +344,7 @@ void port_hook_frame_begin(void) {
     if (ring[0] == NULL) {
         return; /* (a test program without records) */
     }
+    fe_leave();
     /* the slot that is neither the latest nor the previous */
     for (i = 0; i < RING; i++) {
         if (i != latest && i != previous) {
@@ -161,6 +359,11 @@ void port_hook_frame_draw(void) {
     if (building < 0) {
         return;
     }
+    if (pend_base == R_BASE_VRAM && pend_cleared) {
+        /* M2f: the tick's buffer was cleared (a whole-buffer ClearImage) and drawn: a clear, not the VRAM
+         * rectangle (which, in the comparison, holds what the oracle drew there two ticks ago) */
+        pend_base = R_BASE_CLEAR;
+    }
     frame_close();
     walk_pending = 1; /* DrawOTag adds the table's 2D next (render_rec_ot) */
 }
@@ -174,6 +377,7 @@ int render_walk_open(int *own) {
     if (ring[0] == NULL) {
         return 0;
     }
+    fe_leave();
     if (walk_pending && latest >= 0 && building < 0) {
         /* gfx_draw_ot: the record port_hook_frame_draw closed just before (nothing has drawn it yet:
          * the host draws only at a vblank) */
@@ -341,6 +545,21 @@ void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int of
     draw_ofs_x = ofs_x;
     draw_ofs_y = ofs_y;
     draw_mode = e1;
+    if (ring[0] != NULL && front_end()) {
+        if (clip_w > 0 && clip_h > 0) {
+            screen_w = clip_w;
+            screen_h = clip_h;
+        }
+        if (clip_w > 0 && clip_h > 0) {
+            fe_env[0] = clip_x;
+            fe_env[1] = clip_y;
+            fe_env[2] = clip_w;
+            fe_env[3] = clip_h;
+        }
+        fe_draw_env(clip_x, clip_y, clip_w, clip_h);
+        return;
+    }
+    fe_leave();
     if (clip_w > 0 && clip_h > 0) {
         int k = area_count > 0 && areas[0][0] == clip_x && areas[0][1] == clip_y && areas[0][2] == clip_w &&
                 areas[0][3] == clip_h;
@@ -359,6 +578,7 @@ void render_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h, int of
             areas[0][3] = clip_h;
         }
         if (isbg) {
+            pend_cleared = 0;
             pend_base = R_BASE_CLEAR;
             pend_rgb[0] = (r_u8)r;
             pend_rgb[1] = (r_u8)g;
@@ -423,18 +643,36 @@ void render_note_vram_write(int kind, int x, int y, int w, int h, const void *sr
         keep_vram(previous >= 0 ? ring[previous] : NULL);
         tex_gen++;
     }
+    if (front_end()) {
+        return; /* (the front end's records copy VRAM themselves: fe_capture) */
+    }
+    fe_leave();
+    pend_cleared = 0; /* (any transfer after a clear makes it a picture again) */
     fb = frame_buffer_at(x, y, w, h);
     if (fb < 0) {
         return;
     }
     if (kind == R_VRAM_LOAD && saved_ptr != NULL && src == saved_ptr) {
         pend_base = R_BASE_SNAPSHOT; /* the saved screen back into the buffer: the menus' backdrop */
+        pend_rect[0] = areas[fb][0]; /* (M2f: with no saved screen of ours, a state loaded in a menu, the */
+        pend_rect[1] = areas[fb][1]; /* buffer the game loaded it into is shown) */
+        pend_rect[2] = areas[fb][2];
+        pend_rect[3] = areas[fb][3];
         return;
     }
     if (kind == R_VRAM_MOVE && frame_buffer_at(sx, sy, w, h) >= 0 && pend_base != R_BASE_VRAM) {
         /* the shown picture copied into the buffer (the frame kept after a menu closes) */
         pend_base = R_BASE_KEEP;
         return;
+    }
+    if (kind == R_VRAM_CLEAR && x <= areas[fb][0] && y <= areas[fb][1] && x + w >= areas[fb][0] + areas[fb][2] &&
+            y + h >= areas[fb][1] + areas[fb][3]) {
+        /* M2f: the whole buffer cleared: a tick that closes with it (port_hook_frame_draw) is drawn over a
+         * clear (the game-over window's ClearImage between gfx_flip and gfx_draw_ot) */
+        pend_cleared = 1;
+        pend_rgb[0] = (r_u8)sx;
+        pend_rgb[1] = (r_u8)(sx >> 8);
+        pend_rgb[2] = (r_u8)(sx >> 16);
     }
     pend_base = R_BASE_VRAM; /* a picture in the frame buffer: the "Now Loading" picture */
     pend_rect[0] = areas[fb][0];
@@ -446,7 +684,7 @@ void render_note_vram_write(int kind, int x, int y, int w, int h, const void *sr
 void render_note_store_image(int x, int y, int w, int h, const void *dst) {
     const RFrame *f = latest >= 0 ? ring[latest] : NULL;
 
-    if (ring[0] == NULL || frame_buffer_at(x, y, w, h) < 0) {
+    if (ring[0] == NULL || front_end() || frame_buffer_at(x, y, w, h) < 0) {
         return;
     }
     /* gfx_store_screen: the newest picture (drawn into the buffer it stores) is the saved screen */
@@ -490,6 +728,15 @@ void render_note_display(int x, int y, int w, int h, int rgb24) {
     disp_w = w;
     disp_h = h;
     disp_rgb24 = rgb24;
+    if (ring[0] != NULL && front_end()) {
+        fe_display();
+        if (latest >= 0) {
+            shown_index = ring[latest]->index;
+            shown_valid = 1;
+        }
+        return;
+    }
+    fe_leave();
     if (ring[0] != NULL && building < 0 && pend_base == R_BASE_VRAM) {
         /* a picture placed in the frame buffer and shown with no tick drawn (the loading screen as
          * ST.EXE starts): a record of its own, so that the picture shown is it */
@@ -560,9 +807,11 @@ void render_records_reset(void) {
     latest = previous = -1;
     building = -1;
     walk_pending = walk_reopened = 0;
+    fe_open = fe_captured = fe_since_disp = 0;
     saved_lost = saved_id != 0; /* (a state loaded in a menu: its saved screen is not ours; black) */
     pend_base = -1;
     pend_clip_empty = 0;
+    pend_cleared = 0;
     range_count = 0;
     shown_valid = 0;
     need_stamp = 0;

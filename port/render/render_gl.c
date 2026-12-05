@@ -341,12 +341,34 @@ static const char *quad_fs =
 static const char *vram_fs =
     "in vec2 v_uv;\n"
     "uniform usampler2D u_vram;\n"
-    "uniform vec4 u_src;  /* the VRAM rectangle shown: x, y, w, h */\n"
+    "uniform vec4 u_src;  /* the VRAM rectangle shown: x (halfwords), y, w (pixels), h */\n"
+    "uniform int u_mode;  /* bit 0: 24-bit (the movies: 3 bytes a pixel from x's byte); bit 1: bilinear */\n"
     "out vec4 o_color;\n"
+    "uint hw(int x, int y) { return texelFetch(u_vram, ivec2(x & 1023, y & 511), 0).r; }\n"
+    "/* the colour of pixel p of the rectangle (clamped to it) */\n"
+    "vec3 pixel(ivec2 p) {\n"
+    "    p = clamp(p, ivec2(0), ivec2(u_src.zw) - 1);\n"
+    "    int x = int(u_src.x), y = int(u_src.y) + p.y;\n"
+    "    if ((u_mode & 1) != 0) {\n"
+    "        int b = x * 2 + p.x * 3;\n"
+    "        uint w = hw(b >> 1, y) | (hw((b >> 1) + 1, y) << 16);\n"
+    "        w >>= uint((b & 1) * 8);\n"
+    "        return vec3(float(w & 255u), float((w >> 8) & 255u), float((w >> 16) & 255u)) / 255.0;\n"
+    "    }\n"
+    "    uint c = hw(x + p.x, y);\n"
+    "    return vec3(float(c & 31u), float((c >> 5) & 31u), float((c >> 10) & 31u)) / 31.0;\n"
+    "}\n"
     "void main() {\n"
-    "    ivec2 t = ivec2(u_src.xy + min(floor(v_uv * u_src.zw), u_src.zw - 1.0));\n"
-    "    uint c = texelFetch(u_vram, ivec2(t.x & 1023, t.y & 511), 0).r;\n"
-    "    o_color = vec4(float(c & 31u) / 31.0, float((c >> 5) & 31u) / 31.0, float((c >> 10) & 31u) / 31.0, 1.0);\n"
+    "    vec2 at = v_uv * u_src.zw;\n"
+    "    if ((u_mode & 2) != 0) {\n"
+    "        vec2 q = at - 0.5, f = fract(q);\n"
+    "        ivec2 p = ivec2(floor(q));\n"
+    "        vec3 top = mix(pixel(p), pixel(p + ivec2(1, 0)), f.x);\n"
+    "        vec3 bottom = mix(pixel(p + ivec2(0, 1)), pixel(p + ivec2(1, 1)), f.x);\n"
+    "        o_color = vec4(mix(top, bottom, f.y), 1.0);\n"
+    "    } else {\n"
+    "        o_color = vec4(pixel(ivec2(min(floor(at), u_src.zw - 1.0))), 1.0);\n"
+    "    }\n"
     "}\n";
 
 /* ---- state ------------------------------------------------------------------------------------- */
@@ -366,7 +388,7 @@ static int bound = -1;
 static struct {
     GLint screen, proj, depth, ps1, vram, filter, pass, target_h, fog, fog_rgb;
 } us;
-static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram, uv_src;
+static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram, uv_src, uv_mode;
 
 static GLuint compile(GLenum type, const char *header, const char *src) {
     const char *parts[2] = { header, src };
@@ -454,6 +476,7 @@ static int gl_init(int es) {
     uv_rect = glGetUniformLocation(vram_prog, "u_rect");
     uv_vram = glGetUniformLocation(vram_prog, "u_vram");
     uv_src = glGetUniformLocation(vram_prog, "u_src");
+    uv_mode = glGetUniformLocation(vram_prog, "u_mode");
 
     /* the VRAM mirror (unit 1, so unit 0 stays free for the platform's own present) */
     glGenTextures(1, &vram_tex);
@@ -662,6 +685,7 @@ static void gl_vram_view(void) {
     glUseProgram(vram_prog);
     glUniform4f(uv_rect, -1.0f, 1.0f, 1.0f, -1.0f);
     glUniform4f(uv_src, 0.0f, 0.0f, 1024.0f, 512.0f);
+    glUniform1i(uv_mode, 0);
     glUniform1i(uv_vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);
@@ -727,7 +751,7 @@ static void gl_blit(int src) {
     quad(targets[src].color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
 }
 
-static void gl_vram_rect(int x, int y, int w, int h) {
+static void gl_vram_rect(int x, int y, int w, int h, int flags) {
     if (!ready || bound < 0 || w <= 0 || h <= 0) {
         return;
     }
@@ -736,6 +760,7 @@ static void gl_vram_rect(int x, int y, int w, int h) {
     glUseProgram(vram_prog);
     glUniform4f(uv_rect, -1.0f, 1.0f, 1.0f, -1.0f);
     glUniform4f(uv_src, (float)x, (float)y, (float)w, (float)h);
+    glUniform1i(uv_mode, flags & (R_VRAM_RECT_24 | R_VRAM_RECT_BILINEAR));
     glUniform1i(uv_vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);

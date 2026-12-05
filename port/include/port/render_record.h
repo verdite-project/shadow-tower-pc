@@ -201,13 +201,19 @@ void render_note_add_prims(const void *ot, const void *p0, const void *p1);
  * loading screen's and fade_screen_to_black's darken) into a record of its own, drawn over the last
  * picture. `stack_here`: an address in the caller's frame (tables can live on the stack). */
 void render_rec_ot(const void *start, const void *stack_here);
+/* M2f: DrawPrim(p), before the oracle draws it: the front-end programs' primitives (STR, TITLE, OPTXT,
+ * END; ST.EXE never calls it), each recorded as 2D into the front end's record (docs/M2_FRONTEND.md) */
+void render_rec_draw_prim(const void *p);
 /* VRAM transfers (before they happen): kind R_VRAM_LOAD (src: the data), R_VRAM_MOVE (from sx, sy),
- * R_VRAM_CLEAR; and StoreImage of a rectangle into `dst`. These make the frame operations (a
+ * R_VRAM_CLEAR (sx: the colour, 0xBBGGRR); and StoreImage of a rectangle into `dst`. These make the frame operations (a
  * picture placed in the frame buffer, the saved screen behind the menus) and keep each closed
  * record's textures as they were when it was drawn (docs/M2_2D.md). */
 enum { R_VRAM_LOAD = 0, R_VRAM_MOVE, R_VRAM_CLEAR };
 void render_note_vram_write(int kind, int x, int y, int w, int h, const void *src, int sx, int sy);
 void render_note_store_image(int x, int y, int w, int h, const void *dst);
+/* M2f: a transfer into (x, y, w, h) is done (in a front-end program, one into the buffer on display changes
+ * the picture shown) */
+void render_note_vram_done(int x, int y, int w, int h);
 
 /* the selected renderer, for LIBGPU: whether the oracle should walk ordering tables and draw
  * DrawPrim primitives (oracle and compare modes) */

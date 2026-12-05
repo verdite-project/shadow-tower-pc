@@ -27,6 +27,7 @@ int LoadImage(RECT *rect, u_long *p) {
     if (rect->w > 0 && rect->h > 0) {
         gpu_load_image(rect->x, rect->y, rect->w, rect->h, (const unsigned short *)p);
     }
+    render_note_vram_done(rect->x, rect->y, rect->w, rect->h);
     return 0;
 }
 
@@ -45,6 +46,7 @@ int MoveImage(RECT *rect, int dx, int dy) {
     if (rect->w > 0 && rect->h > 0) {
         gpu_move_image(rect->x, rect->y, rect->w, rect->h, dx, dy);
     }
+    render_note_vram_done(dx, dy, rect->w, rect->h);
     return 0;
 }
 
@@ -95,8 +97,9 @@ static void clear_image(const RECT *rect, u_long color) {
 
 int ClearImage(RECT *rect, u_char r, u_char g, u_char b) {
     CENSUS_VRAM(CENSUS_CLEAR, rect);
-    render_note_vram_write(R_VRAM_CLEAR, rect->x, rect->y, rect->w, rect->h, NULL, 0, 0);
+    render_note_vram_write(R_VRAM_CLEAR, rect->x, rect->y, rect->w, rect->h, NULL, r | g << 8 | b << 16, 0);
     clear_image(rect, (u_long)r | (u_long)g << 8 | (u_long)b << 16);
+    render_note_vram_done(rect->x, rect->y, rect->w, rect->h);
     return 0;
 }
 
@@ -112,8 +115,9 @@ int StoreImage2(RECT *rect, u_long *p) {
 
 int ClearImage2(RECT *rect, u_char r, u_char g, u_char b) {
     CENSUS_VRAM(CENSUS_CLEAR2, rect);
-    render_note_vram_write(R_VRAM_CLEAR, rect->x, rect->y, rect->w, rect->h, NULL, 0, 0);
+    render_note_vram_write(R_VRAM_CLEAR, rect->x, rect->y, rect->w, rect->h, NULL, r | g << 8 | b << 16, 0);
     clear_image(rect, 0x80000000u | (u_long)r | (u_long)g << 8 | (u_long)b << 16);
+    render_note_vram_done(rect->x, rect->y, rect->w, rect->h);
     return 0;
 }
 
@@ -162,10 +166,14 @@ void DrawOTag(u_long *p) {
     }
 }
 
-/* (--renderer native: the native renderer draws the front end's primitives from M2f) */
+/* The front end's primitives (STR, TITLE, OPTXT, END). The native renderer records each (whatever renderer
+ * is shown, as DrawOTag's walk) before the oracle draws it. */
 void DrawPrim(void *p) {
+    render_rec_draw_prim(p);
     if (render_oracle_draws()) {
         gpu_draw_prim(p);
+    } else {
+        gpu_census_prim(p); /* the draw census counts it all the same (--renderer native) */
     }
 }
 
@@ -207,9 +215,10 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
         }
         code[n++] = ((u_long)(u_short)h << 16) | (u_short)w;
     }
-    gpu_gp0((const unsigned int *)code, n);
+    /* (noted before the clear lands in VRAM: the front end's record of the last picture is closed first) */
     render_note_draw_env(env->clip.x, env->clip.y, env->clip.w, env->clip.h, env->ofs[0], env->ofs[1], (unsigned int)code[3],
         env->isbg, env->r0, env->g0, env->b0);
+    gpu_gp0((const unsigned int *)code, n);
     return env;
 }
 

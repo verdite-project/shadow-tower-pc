@@ -74,6 +74,9 @@ typedef struct {
     RFog fog;                 /* R_PRIM_FOG's depth cue (far_z already scaled by the draw distance) */
 } RUniforms;
 
+/* RenderBackend.vram_rect's flags (M2f) */
+enum { R_VRAM_RECT_24 = 1, R_VRAM_RECT_BILINEAR = 2 };
+
 typedef struct RenderBackend {
     const char *name;
     /* on the current context (es: OpenGL ES 3.0); 0: ready */
@@ -87,9 +90,10 @@ typedef struct RenderBackend {
     int (*begin)(int slot, int w, int h, const float clear_rgb[3]);
     /* M2e frame operations, into the bound target: target `src`'s picture over the whole target
      * (scaled when the sizes differ), and the VRAM rectangle (x, y, w, h) as 15-bit colour over it
-     * (a picture the game put into the frame buffer) */
+     * (a picture the game put into the frame buffer); M2f: `flags` R_VRAM_RECT_24 (a 24-bit display, the movies:
+     * x in halfwords, w in pixels of 3 bytes) and R_VRAM_RECT_BILINEAR (filtered when scaled; else nearest) */
     void (*blit)(int src);
-    void (*vram_rect)(int x, int y, int w, int h);
+    void (*vram_rect)(int x, int y, int w, int h, int flags);
     void (*clear_depth)(void);
     void (*draw)(const RGpuVertex *v, int nverts, const RBatch *batches, int nbatches, const RUniforms *u);
     /* the whole VRAM as 15-bit colour over the target (the --render-debug vram view) */
