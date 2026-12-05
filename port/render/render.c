@@ -38,11 +38,19 @@ extern int port_program_current; /* game/st_overlay.c: the running program (3 = 
 #define make_dir(path) mkdir(path, 0777)
 #endif
 
+/* texture sharpness (docs/M2_TEXTURES.md): the 3D's defaults */
+#define FILTER_3D_DEFAULT RF_BICUBIC
+#define FILTER_3D_DEFAULT_NAME "bicubic"
+#define TEXTURE_AA_DEFAULT 4
+#define TEXTURE_AA_DEFAULT_NAME "4"
+#define SHARPNESS_DEFAULT 100
+#define SHARPNESS_DEFAULT_NAME "100"
+
 RenderSettings render_settings = {
     RENDER_ORACLE, /* mode */
     0,             /* scale: the output's size */
     0,             /* ps1_look */
-    RF_BILINEAR,   /* filter_3d */
+    FILTER_3D_DEFAULT, /* filter_3d */
     RF_NEAREST,    /* filter_2d */
     RF_BILINEAR,   /* filter_picture */
     RENDER_DEBUG_NONE,
@@ -65,6 +73,8 @@ RenderSettings render_settings = {
     1,             /* menu_pause: the game holds still while the F1 menu is open */
     0,             /* show_fps */
     100,           /* ui_scale: percent */
+    TEXTURE_AA_DEFAULT, /* texture_aa */
+    SHARPNESS_DEFAULT, /* sharpness */
 };
 
 static const RenderBackend *backend;
@@ -146,10 +156,12 @@ static int set_option(const char *key, const char *value) {
     } else if (strcmp(key, "filter") == 0 || strcmp(key, "filter_2d") == 0 || strcmp(key, "filter_picture") == 0) {
         int f = strcmp(value, "bilinear") == 0 ? RF_BILINEAR : strcmp(value, "nearest") == 0 ? RF_NEAREST : -1;
 
-        /* M2g: the 3D's three-point filter; the pictures' sharp bilinear */
+        /* M2g: the 3D's three-point filter; sharp bilinear for the pictures and (texture sharpness) the 3D */
         if (strcmp(key, "filter") == 0 && (strcmp(value, "3point") == 0 || strcmp(value, "3-point") == 0)) {
             f = RF_3POINT;
-        } else if (strcmp(key, "filter_picture") == 0 && (strcmp(value, "sharp") == 0 || strcmp(value, "sharp-bilinear") == 0)) {
+        } else if (strcmp(key, "filter") == 0 && (strcmp(value, "bicubic") == 0 || strcmp(value, "cubic") == 0)) {
+            f = RF_BICUBIC;
+        } else if (strcmp(key, "filter_2d") != 0 && (strcmp(value, "sharp") == 0 || strcmp(value, "sharp-bilinear") == 0)) {
             f = RF_SHARP;
         }
         if (f < 0) {
@@ -248,6 +260,21 @@ static int set_option(const char *key, const char *value) {
             return -1;
         }
         render_settings.ui_scale = n;
+    } else if (strcmp(key, "texture_aa") == 0) {
+        int n = strcmp(value, "off") == 0 ? 1 : atoi(value);
+
+        if (n != 1 && n != 2 && n != 4 && n != 8 && n != 16) {
+            return -1; /* (1: off; 2, 4, 8, 16 samples at most) */
+        }
+        render_settings.texture_aa = n;
+    } else if (strcmp(key, "sharpness") == 0) {
+        char *end;
+        long n = strtol(value, &end, 10);
+
+        if (end == value || n < 0 || n > 100) {
+            return -1;
+        }
+        render_settings.sharpness = (int)n;
     } else {
         return -1;
     }
@@ -261,7 +288,7 @@ static int set_option(const char *key, const char *value) {
 static const char *const option_names[] = {
     "renderer", "ps1_look", "window", "fullscreen", "aspect", "scale", "msaa", "supersample", "filter", "filter_2d",
     "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
-    "display_hz", "volume", "menu_pause", "show_fps", "ui_scale",
+    "display_hz", "volume", "menu_pause", "show_fps", "ui_scale", "texture_aa", "sharpness",
 };
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
 static unsigned char option_changed[OPTION_COUNT];
@@ -288,7 +315,7 @@ int render_set_option(const char *key, const char *value) {
 }
 
 static const char *filter_name(int f) {
-    return f == RF_NEAREST ? "nearest" : f == RF_3POINT ? "3point" : f == RF_SHARP ? "sharp" : "bilinear";
+    return f == RF_NEAREST ? "nearest" : f == RF_3POINT ? "3point" : f == RF_SHARP ? "sharp" : f == RF_BICUBIC ? "bicubic" : "bilinear";
 }
 
 int render_get_option(const char *key, char *out, int size) {
@@ -351,6 +378,10 @@ int render_get_option(const char *key, char *out, int size) {
         snprintf(out, (size_t)size, "%d", s->show_fps);
     } else if (strcmp(key, "ui_scale") == 0) {
         snprintf(out, (size_t)size, "%d", s->ui_scale);
+    } else if (strcmp(key, "texture_aa") == 0) {
+        snprintf(out, (size_t)size, "%d", s->texture_aa);
+    } else if (strcmp(key, "sharpness") == 0) {
+        snprintf(out, (size_t)size, "%d", s->sharpness);
     } else {
         if (size > 0) {
             out[0] = 0;
@@ -465,6 +496,7 @@ static const struct {
     { "--supersample", "supersample" }, { "--aspect", "aspect" }, { "--window", "window" },
     { "--interpolate", "interpolate" }, { "--vsync", "vsync" }, { "--frame-cap", "frame_cap" },
     { "--extrapolate-camera", "extrapolate_camera" }, { "--display-hz", "display_hz" },
+    { "--texture-aa", "texture_aa" }, { "--sharpness", "sharpness" },
 };
 
 static void cmdline_set(const char *key, const char *value) {
@@ -542,7 +574,12 @@ const char *render_usage(void) {
            "  --renderer oracle|native  what is shown (default oracle: the M1 reference renderer)\n"
            "  --render-scale N  native internal resolution N x 240 (default 0: the window's size)\n"
            "  --ps1-look        native: the PS1's picture (1x, snapped, affine, OT order, 15-bit, dither)\n"
-           "  --render-filter nearest|bilinear|3point  native: 3D texture filtering (default bilinear)\n"
+           "  --render-filter nearest|bilinear|3point|sharp|bicubic  native: 3D texture filtering (default\n"
+           "                    " FILTER_3D_DEFAULT_NAME "; sharp: crisp texels with smooth edges; bicubic: Catmull-Rom)\n"
+           "  --sharpness N     native, filter sharp: 100 texels meet across one pixel (crispest) .. 0 (bilinear)\n"
+           "                    (default " SHARPNESS_DEFAULT_NAME ")\n"
+           "  --texture-aa N    native: 3D textures averaged over a pixel's footprint where it covers several\n"
+           "                    texels (distant, oblique faces): 1 (off), 2, 4, 8, 16 samples (default " TEXTURE_AA_DEFAULT_NAME ")\n"
            "  --render-filter-2d nearest|bilinear  native: 2D (HUD, text, menus) filtering (default nearest)\n"
            "  --render-filter-picture nearest|bilinear|sharp  native: movies and pictures shown from VRAM (the title,\n"
            "                    the logos, the loading picture) scaled to the window (default bilinear)\n"
@@ -594,13 +631,19 @@ static const char settings_template[] =
     "msaa = 4\n"
     "# draw at N times the window and filter down: 1 (off) .. 4\n"
     "supersample = 1\n"
-    "# texture filtering: 3D nearest|bilinear|3point; 2D (text, HUD, menus) nearest|bilinear;\n"
+    "# texture filtering: 3D nearest|bilinear|3point|sharp|bicubic (sharp: crisp texels, smooth edges);\n"
+    "# 2D (text, HUD, menus) nearest|bilinear;\n"
     "# pictures shown from VRAM (movies, the title, the loading picture) nearest|bilinear|sharp\n"
-    "filter = bilinear\n"
+    "filter = " FILTER_3D_DEFAULT_NAME "\n"
     "filter_2d = nearest\n"
     "filter_picture = bilinear\n"
     "# 1 (retail's fog and map range) .. 16: the fog and the map's range extend N times\n"
     "draw_distance = 1\n"
+    "# 3D textures averaged over a pixel's footprint on distant and oblique faces (no shimmer):\n"
+    "# 1 (off), 2, 4, 8, 16 samples at most\n"
+    "texture_aa = " TEXTURE_AA_DEFAULT_NAME "\n"
+    "# filter = sharp: 100 texels meet across one pixel (crispest) .. 0 (as bilinear)\n"
+    "sharpness = " SHARPNESS_DEFAULT_NAME "\n"
     "# none, or vram (the VRAM store over the picture)\n"
     "debug = none\n"
     "# high frame rate: pictures between the game's 20 Hz ticks, interpolated (1), or the ticks as they are (0)\n"
@@ -756,7 +799,7 @@ int render_init(int es) {
         return -1;
     }
     if (render_settings.mode == RENDER_NATIVE) {
-        static const char *filters[] = { "nearest", "bilinear", "3point", "sharp" };
+        static const char *filters[] = { "nearest", "bilinear", "3point", "sharp", "bicubic", "?", "?", "?" };
         char aspect[32];
 
         if (render_settings.aspect > 0.0f) {
@@ -765,11 +808,11 @@ int render_init(int es) {
             snprintf(aspect, sizeof aspect, "auto");
         }
         port_log("[render] native: %s; msaa %d, supersample %d, aspect %s, scale %d, filter %s / 2d %s / picture %s, "
-                 "draw distance %g; interpolate %d, vsync %d, frame cap %d, extrapolate camera %d%s\n",
+                 "sharpness %d, texture aa %d, draw distance %g; interpolate %d, vsync %d, frame cap %d, extrapolate camera %d%s\n",
             render_settings.ps1_look ? "PS1 look (the features below off)" : "modern", render_settings.msaa,
-            render_settings.supersample, aspect, render_settings.scale, filters[render_settings.filter_3d & 3],
+            render_settings.supersample, aspect, render_settings.scale, filters[render_settings.filter_3d & 7],
             filters[render_settings.filter_2d & 3], filters[render_settings.filter_picture & 3],
-            (double)render_settings.draw_distance, render_settings.interpolate && !render_settings.ps1_look,
+            render_settings.sharpness, render_settings.texture_aa, (double)render_settings.draw_distance, render_settings.interpolate && !render_settings.ps1_look,
             render_settings.vsync, render_settings.frame_cap, render_settings.extrapolate_camera,
             render_settings.settings_path != NULL ? "" : " (no settings file)");
     }
@@ -974,6 +1017,8 @@ static void draw_prims(const RenderSettings *s, const RFrame *cur, const RFrame 
     }
     u.ps1_look = s->ps1_look;
     u.filter = s->ps1_look ? RF_NEAREST : s->filter_3d;
+    u.aniso = s->ps1_look ? 1 : s->texture_aa;
+    u.soft = 1.0f - (float)s->sharpness / 100.0f;
     u.near_z = 16.0f;
     u.far_z = 1048576.0f;
     u.wide = wide;

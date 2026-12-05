@@ -788,7 +788,7 @@ st_disc_test(render_settings_file COMMAND shadowtower --disc ${ST_TEST_DISC} --h
     --frames 60 --max-vblanks 20000 --render-settings ${CMAKE_SOURCE_DIR}/tools/state_tests/render_settings.ini
     --msaa 2)
 set_tests_properties(render_settings_file PROPERTIES PASS_REGULAR_EXPRESSION
-    "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, draw distance 2")
+    "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, sharpness 60, texture aa 8, draw distance 2")
 # the F1 menu (docs/F1_MENU.md): its pictures headless over play in both renderers, at the window's resolution;
 # its settings written into the settings file as the menu writes them
 if(ST_SDL3)
@@ -808,6 +808,18 @@ if(ST_SDL3)
             -DDISC=${ST_TEST_DISC} -DSRC=${CMAKE_SOURCE_DIR}/tools/state_tests/menu_settings.ini
             -P ${CMAKE_SOURCE_DIR}/cmake/menu_settings.cmake)
 endif()
+# texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
+# line (bicubic, texture AA 4)
+st_disc_test(render_native_dump_texture COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start st --teleport 30:1 --frames 200 --max-vblanks 20000 --renderer native --window 1280x720
+    --render-filter sharp --sharpness 75 --texture-aa 16
+    --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_texture --dump-every 100)
+set_tests_properties(render_native_dump_texture PROPERTIES PASS_REGULAR_EXPRESSION
+    "filter sharp / 2d nearest / picture bilinear, sharpness 75, texture aa 16.*main-loop frames")
+st_disc_test(render_native_texture_defaults COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --skip-frontend --frames 30 --max-vblanks 20000 --renderer native)
+set_tests_properties(render_native_texture_defaults PROPERTIES PASS_REGULAR_EXPRESSION
+    "filter bicubic / 2d nearest / picture bilinear, sharpness 100, texture aa 4")
 # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
 # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
 st_disc_test(frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)

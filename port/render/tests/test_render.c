@@ -575,6 +575,9 @@ static void run_case(const Case *c) {
 /* ---- M2g: picture features (MSAA, widescreen anchors) ----------------------------------------------- */
 
 static unsigned char feat_px[1024 * 240 * 4];
+/* texture sharpness: draw_modern's 3D filter, texture AA and sharp bilinear's blend */
+static int feat_filter = RF_NEAREST, feat_aniso = 1;
+static float feat_soft;
 
 /* the primitives as one record, built in modern (not the PS1 look), drawn into target 1 at w x 240 with the
  * 3D `wide` times as wide as 4:3 and `samples` MSAA, read back into feat_px */
@@ -594,7 +597,7 @@ static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples
     port_hook_frame_draw();
     memset(&s, 0, sizeof s);
     s.draw_only = R_PATH_ALL;
-    s.filter_3d = RF_NEAREST;
+    s.filter_3d = feat_filter;
     s.filter_2d = RF_NEAREST;
     ctx.cur = render_latest();
     ctx.prev = NULL;
@@ -612,7 +615,9 @@ static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples
     u.proj.h = 300;
     u.proj.ofs_x = 160;
     u.proj.ofs_y = 120;
-    u.filter = RF_NEAREST;
+    u.filter = feat_filter;
+    u.aniso = feat_aniso;
+    u.soft = feat_soft;
     u.near_z = 16;
     u.far_z = 1048576;
     u.wide = wide;
@@ -712,6 +717,115 @@ static void test_widescreen(void) {
     CHECK(c[0] < 50, "widescreen: Hor+ keeps the 3D's scale (%d,%d,%d)", c[0], c[1], c[2]);
 }
 
+/* ---- texture sharpness: sharp bilinear, bicubic, texture AA (docs/M2_TEXTURES.md) ---------------------- */
+
+/* a camera-space quad facing the eye at z 300 (H 300: one unit a pixel), x0..x1 by y0..y1, with the 4-bit
+ * checks (8 x 8 texels each) over u 0..u1, v 0..v1 */
+static RPrim facing_quad(float x0, float y0, float x1, float y1, int u1, int v1) {
+    RPrim p = textured(quad_prim(0, 0, 1, 1, 128, 128, 128), TP4, CLUT4, 0, 0, u1, v1);
+    int i;
+
+    p.space = R_SPACE_VIEW;
+    p.layer = R_LAYER_SCENE;
+    for (i = 0; i < 4; i++) {
+        p.v[i].x = i & 1 ? x1 : x0;
+        p.v[i].y = i & 2 ? y1 : y0;
+        p.v[i].z = 300;
+    }
+    return p;
+}
+
+/* row y of the feature picture (320 wide) as brightness: the number of changes from pixel to pixel, the largest */
+static void row_stats(int y, int x0, int x1, int *changes, int *max_step) {
+    int x, last = -1;
+
+    *changes = 0;
+    *max_step = 0;
+    for (x = x0; x < x1; x++) {
+        const unsigned char *c = feat_at(320, x, y);
+        int l = c[0] + c[1] + c[2];
+
+        if (last >= 0 && l != last) {
+            int d = l > last ? l - last : last - l;
+
+            (*changes)++;
+            *max_step = d > *max_step ? d : *max_step;
+        }
+        last = l;
+    }
+}
+
+static void draw_filtered(const RPrim *p, int filter, int aniso, float soft) {
+    feat_filter = filter;
+    feat_aniso = aniso;
+    feat_soft = soft;
+    CHECK(draw_modern(p, 1, 320, 1.0f, 0) == 0, "texture filters: drawn and read back");
+    feat_filter = RF_NEAREST;
+    feat_aniso = 1;
+    feat_soft = 0.0f;
+}
+
+static void test_texture_filters(void) {
+    /* magnified 8x: u 0..30 over 240 pixels, the checks' edges every 64 pixels */
+    RPrim mag = facing_quad(-120, -80, 120, 80, 30, 20);
+    /* minified 8x: u, v 0..255 over 32 pixels, each pixel's footprint a whole check */
+    RPrim mini = facing_quad(-16, -16, 16, 16, 255, 255);
+    static unsigned char bilinear_row[320 * 4];
+    int nc, ns, bc, bs, sc, ss, cc, cs, sc0, ss0;
+    int pass, x, y;
+    double var[2];
+
+    {
+        VramRect r;
+
+        r.x = 0;
+        r.y = 0;
+        r.w = 1024;
+        r.h = 512;
+
+        render_backend_gl.upload_vram(vram_store, &r, 1);
+    }
+    draw_filtered(&mag, RF_NEAREST, 1, 0.0f);
+    row_stats(120, 50, 270, &nc, &ns);
+    draw_filtered(&mag, RF_BILINEAR, 1, 0.0f);
+    row_stats(120, 50, 270, &bc, &bs);
+    memcpy(bilinear_row, feat_at(320, 0, 120), sizeof bilinear_row);
+    draw_filtered(&mag, RF_SHARP, 1, 0.0f);
+    row_stats(120, 50, 270, &sc, &ss);
+    draw_filtered(&mag, RF_BICUBIC, 1, 0.0f);
+    row_stats(120, 50, 270, &cc, &cs);
+    draw_filtered(&mag, RF_SHARP, 1, 1.0f);
+    row_stats(120, 50, 270, &sc0, &ss0);
+    printf("texture filters (8x): changes / largest step: nearest %d/%d, bilinear %d/%d, sharp %d/%d, bicubic %d/%d, "
+           "sharp soft 1 %d/%d\n", nc, ns, bc, bs, sc, ss, cc, cs, sc0, ss0);
+    CHECK(nc > 0 && nc <= 8, "texture filters: nearest has hard edges (%d changes)", nc);
+    CHECK(bc >= nc * 4, "texture filters: bilinear ramps across the texels (%d changes)", bc);
+    CHECK(sc <= nc * 3 && sc < bc / 2, "texture filters: sharp blends only across a pixel at the edges (%d, bilinear %d)", sc, bc);
+    CHECK(cs > bs, "texture filters: bicubic is steeper than bilinear (step %d, bilinear %d)", cs, bs);
+    CHECK(memcmp(bilinear_row, feat_at(320, 0, 120), sizeof bilinear_row) == 0,
+        "texture filters: sharp with the softest blend is bilinear");
+    /* minified: the pixels pick single checks without texture AA (aliasing); with it they average theirs */
+    for (pass = 0; pass < 2; pass++) {
+        double sum = 0, sum2 = 0;
+        int n = 0;
+
+        draw_filtered(&mini, RF_BILINEAR, pass ? 16 : 1, 0.0f);
+        for (y = 112; y < 128; y++) {
+            for (x = 152; x < 168; x++) {
+                const unsigned char *c = feat_at(320, x, y);
+                double l = c[0] + c[1] + c[2];
+
+                sum += l;
+                sum2 += l * l;
+                n++;
+            }
+        }
+        var[pass] = sum2 / n - (sum / n) * (sum / n);
+    }
+    printf("texture filters (1/8x): brightness variance %.0f without texture AA, %.0f with 16\n", var[0], var[1]);
+    CHECK(var[1] < var[0] * 0.5, "texture filters: texture AA averages a minified texture (%.0f, off %.0f)", var[1], var[0]);
+}
+
 static int gl_tests(void) {
     static const struct {
         int es, major, minor;
@@ -773,6 +887,7 @@ static int gl_tests(void) {
     }
     test_msaa();
     test_widescreen();
+    test_texture_filters();
     render_backend_gl.shutdown();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(window);

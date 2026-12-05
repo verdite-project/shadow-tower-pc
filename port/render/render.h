@@ -61,6 +61,10 @@ typedef struct {
     int menu_pause;       /* the game holds still while the F1 menu is open (1, default) */
     int show_fps;         /* a pictures-a-second counter in the window's top right corner (0, default) */
     int ui_scale;         /* the F1 menu's size in percent, over the display's scaling (100, default) */
+    /* texture sharpness (docs/M2_TEXTURES.md); the PS1 look turns it off */
+    int texture_aa;       /* the 3D's textures: at most N filtered samples over a pixel's footprint where it
+                             covers more than a texel (distant and oblique faces; 1: off) */
+    int sharpness;        /* filter sharp: 100 texels blend across one pixel (crispest) .. 0 (bilinear) */
 } RenderSettings;
 
 extern RenderSettings render_settings;

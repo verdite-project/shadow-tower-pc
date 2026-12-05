@@ -149,8 +149,10 @@ const Choice scales[] = {{"The window's", "0"},  {"1x (240 lines)", "1"},  {"2x 
                          {"6x (1440)", "6"},     {"8x (1920)", "8"},       {"9x (2160)", "9"}};
 const Choice msaas[] = {{"Off", "0"}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}};
 const Choice supersamples[] = {{"Off", "1"}, {"2x", "2"}, {"3x", "3"}, {"4x", "4"}};
-const Choice filters_3d[] = {{"Nearest (sharp texels)", "nearest"}, {"Bilinear", "bilinear"},
-                             {"3-point (the N64's)", "3point"}};
+const Choice filters_3d[] = {{"Bicubic (crisp, smooth)", "bicubic"}, {"Sharp (crisp texels, soft edges)", "sharp"},
+                             {"Bilinear (soft)", "bilinear"}, {"3-point (the N64's)", "3point"},
+                             {"Nearest (blocky texels)", "nearest"}};
+const Choice texture_aas[] = {{"Off", "1"}, {"2", "2"}, {"4", "4"}, {"8", "8"}, {"16", "16"}};
 const Choice filters_2d[] = {{"Nearest", "nearest"}, {"Bilinear", "bilinear"}};
 const Choice filters_picture[] = {{"Nearest", "nearest"}, {"Bilinear", "bilinear"}, {"Sharp bilinear", "sharp"}};
 const Choice distances[] = {{"1x (the PS1's fog and range)", "1"}, {"1.5x", "1.5"}, {"2x", "2"}, {"3x", "3"},
@@ -189,8 +191,13 @@ const Row graphics_rows[] = {
      "Draws at N times the window and filters down: smooths everything, costs N x N the pixels.", RowKind::choice,
      supersamples, COUNT(supersamples), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
     {nullptr, "Filtering", "", RowKind::heading},
-    {"filter", "3D Textures", "Bilinear: smooth. 3-point: the N64's three-tap filter. Nearest: the PS1's texels.",
+    {"filter", "3D Textures", "Bicubic: crisper than bilinear, still smooth. Sharp: each texel a crisp square, blended only at its edges. Bilinear: the softest.",
      RowKind::choice, filters_3d, COUNT(filters_3d), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"sharpness", "Sharpness", "With Sharp: 100 is crispest, 0 is bilinear.", RowKind::slider, nullptr, 0, 0, 100,
+     1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"texture_aa", "Texture Anti-Aliasing",
+     "Smooths distant and angled floors and walls (no grain or shimmer). 4 is plenty; Off is the old look.",
+     RowKind::choice, texture_aas, COUNT(texture_aas), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
     {"filter_2d", "2D (Text, HUD, Menus)", "Nearest keeps the pixel art sharp.", RowKind::choice, filters_2d,
      COUNT(filters_2d), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
     {"filter_picture", "Pictures and Movies",
