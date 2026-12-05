@@ -313,7 +313,11 @@ static struct {
 static double stats_now_ms(void) {
     struct timespec ts;
 
+#ifdef _WIN32
     timespec_get(&ts, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts); /* POSIX: timespec_get is C11 and the port builds as C99 */
+#endif
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
 }
 
