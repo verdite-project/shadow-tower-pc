@@ -37,6 +37,7 @@ int port_timing_count;
 typedef struct {
     PortTimingEvent *events;
     int count;
+    int capacity;
 } Session;
 static Session *sessions;
 static int session_count;
@@ -80,7 +81,7 @@ int port_timing_load(const char *path) {
             sessions = realloc(sessions, sizeof *sessions * (size_t)(session_count + 1));
             cur = &sessions[session_count++];
             cur->events = NULL;
-            cur->count = 0;
+            cur->count = cur->capacity = 0;
             main_events = 0;
             continue;
         }
@@ -99,7 +100,15 @@ int port_timing_load(const char *path) {
         if (kind == 'V' || kind == 'C' || kind == 'E' || kind == 'K' || kind == 'P' || kind == 'Q') {
             main_events++;
         }
-        cur->events = realloc(cur->events, sizeof e * (size_t)(cur->count + 1));
+        /* grown by half each time: a long run has a million events (by one each, the copies were
+         * quadratic: minutes under AddressSanitizer, whose realloc always moves) */
+        if (cur->count == cur->capacity) {
+            cur->capacity = cur->capacity < 1024 ? 1024 : cur->capacity + cur->capacity / 2;
+            cur->events = realloc(cur->events, sizeof e * (size_t)cur->capacity);
+            if (cur->events == NULL) {
+                port_exit(1, "out of memory reading the timing trace");
+            }
+        }
         cur->events[cur->count++] = e;
         total++;
     }

@@ -1,0 +1,15 @@
+# Compile-time ASan ignore list of the *-asan presets (-fsanitize-ignorelist, CMakeLists.txt).
+# Each entry is a proven retail behaviour that ASan's instrumentation itself would break; the evidence is
+# in docs/SANITIZERS.md ("Suppressions"). Everything else ASan finds is a bug.
+[address]
+# A1. area_load_update fills the three visibility tables with one copy_words of FDAT member area*10+1:
+# 0x3e00 words = 0x1800 + 0x8000 + 0x6000 bytes, the three arrays back to back as retail's linker (and the
+# port's) lays them out. ASan's redzones between them would shift the masks: no redzones for these three.
+global:vis_records
+global:vis_source_masks
+global:vis_axis_masks
+# A2. Two tentative definitions each of game_exit_request and overlay_area_hooks, merged as retail's COMMON
+# symbols were (--allow-multiple-definition, the st_duplicates test): ASan would register both copies and
+# report an ODR violation (on Windows; on Linux its ODR indicators are merged with them). Not instrumented.
+global:game_exit_request
+global:overlay_area_hooks

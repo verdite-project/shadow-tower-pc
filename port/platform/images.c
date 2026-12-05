@@ -5,8 +5,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <port/asan.h>
 #include <port/host.h>
 #include <port/images.h>
+
+/* An image's .data and .bss hold ASan's redzones between its globals in an ASan build: the image is
+ * copied around them without checking or changing the shadow (port/include/port/asan.h). */
+#if PORT_ASAN
+#define image_copy port_asan_copy
+#define image_fill port_asan_fill
+#else
+#define image_copy memcpy
+#define image_fill memset
+#endif
 
 void port_images_init(void) {
     for (int i = 0; i < port_image_count; i++) {
@@ -21,7 +32,7 @@ void port_images_init(void) {
         if (image->pristine == NULL) {
             port_exit(1, "no memory for the images' pristine data");
         }
-        memcpy(image->pristine, image->data_begin, size);
+        image_copy(image->pristine, image->data_begin, size);
         if (port_options.verbose) {
             port_log("[port] image %-9s .data %6zu bytes, .bss %7zu bytes\n", image->name, size,
                 (size_t)(image->bss_end - image->bss_begin));
@@ -34,8 +45,11 @@ void port_image_reset(const char *name) {
         PortImage *image = &port_images[i];
 
         if (strcmp(image->name, name) == 0) {
-            memcpy(image->data_begin, image->pristine, (size_t)(image->data_end - image->data_begin));
-            memset(image->bss_begin, 0, (size_t)(image->bss_end - image->bss_begin));
+            image_copy(image->data_begin, image->pristine, (size_t)(image->data_end - image->data_begin));
+            image_fill(image->bss_begin, 0, (size_t)(image->bss_end - image->bss_begin));
+#if PORT_ASAN
+            port_block_heap_asan_image_reset(name);
+#endif
             return;
         }
     }

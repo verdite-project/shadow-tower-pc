@@ -182,11 +182,14 @@ typedef struct {
 
 /* the primitive header: length and code, and the 24-bit link */
 #define setlen(p, _len) (((P_TAG *)(p))->len = (u_char)(_len))
-#define setaddr(p, _addr) (((P_TAG *)(p))->addr = (u_long)(__typeof__(sizeof(0)))(_addr))
+/* The link is the tag word's low 24 bits, read and written as that word: an ordering-table entry is one
+ * u_long, smaller than a P_TAG, so it is not accessed as one (UBSan's object-size check, docs/SANITIZERS.md). */
+#define setaddr(p, _addr) \
+    (*(u_long *)(p) = (*(u_long *)(p) & 0xff000000u) | ((u_long)(__typeof__(sizeof(0)))(_addr) & 0xffffffu))
 #define setcode(p, _code) (((P_TAG *)(p))->code = (u_char)(_code))
 #define getlen(p) (u_char)(((P_TAG *)(p))->len)
 #define getcode(p) (u_char)(((P_TAG *)(p))->code)
-#define getaddr(p) (u_long)(((P_TAG *)(p))->addr)
+#define getaddr(p) (u_long)(*(u_long *)(p) & 0xffffffu)
 #ifdef PORT_DRAW_CENSUS
 /* the comparison build's draw census (port/include/port/draw_census.h): who linked each primitive */
 void port_census_link(const void *prim);

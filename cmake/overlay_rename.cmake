@@ -38,9 +38,22 @@ endforeach()
 list(REMOVE_DUPLICATES names)
 list(SORT names)
 
+# Sanitizer instrumentation (the ASan builds, docs/SANITIZERS.md) defines symbols of its own in each object:
+# - ___asan_globals_registered (ELF): one flag for the whole program that every module constructor shares,
+#   so that the asan_globals section (all of the program's globals) is registered once. Renamed, each
+#   image would get a flag of its own and register every global again (an odr-violation per global).
+#   It, the runtimes' other names (__asan_*, __ubsan_*, __sancov_*) and section bounds keep their names.
+# - __odr_asan_gen_<global>: a global's ODR indicator. It follows its global: __odr_asan_gen_<PREFIX><global>.
 set(map "")
 foreach(name IN LISTS names)
-    string(APPEND map "${name} ${PREFIX}${name}\n")
+    if(name MATCHES "^_?__(asan|ubsan|sancov|tsan|msan|hwasan)" OR name MATCHES "^__(start|stop)_"
+            OR name MATCHES "^asan\\.")
+        continue()
+    elseif(name MATCHES "^__odr_asan_gen_(.+)$")
+        string(APPEND map "${name} __odr_asan_gen_${PREFIX}${CMAKE_MATCH_1}\n")
+    else()
+        string(APPEND map "${name} ${PREFIX}${name}\n")
+    endif()
 endforeach()
 get_filename_component(dir ${MAP} DIRECTORY)
 file(MAKE_DIRECTORY ${dir})
