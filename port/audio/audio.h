@@ -59,6 +59,9 @@ void audio_no_device(void);
 void audio_vblank(void);
 /* the SPU event trace (--spu-trace): whether it is on, and one line of it (port/sdk/snd.c) */
 int audio_trace_enabled(void);
+/* the front-end programs' LIBSND calls stay out of the trace (game/st_programs.c): PCSX-Redux's
+ * spu_trace.lua traces ST.EXE's LIBSND by its addresses, which the other programs do not share */
+void audio_trace_pause(int paused);
 void audio_trace(const char *format, ...) __attribute__((format(printf, 1, 2)));
 /* flushes the WAV file and closes the device; port_exit runs it before the platform quits SDL
  * (also run at exit) */

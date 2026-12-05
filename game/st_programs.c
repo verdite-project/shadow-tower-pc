@@ -26,6 +26,7 @@
 #include <port/images.h>
 #include <port/programs.h>
 #include <port/replay.h>
+#include <audio.h>
 
 enum {
     PROGRAM_STR,
@@ -96,7 +97,9 @@ static void run_frontend(int program, int run) {
     port_log("[programs] running %s\n", program_names[program]);
     port_image_reset(frontend[program].image);
     port_frontend_start(program, run);
+    audio_trace_pause(1); /* --spu-trace: ST.EXE's LIBSND only, as tools/state-compare's */
     frontend[program].main();
+    audio_trace_pause(0);
     port_frontend_end();
 }
 

@@ -329,8 +329,14 @@ void audio_vblank(void) {
 #endif
 }
 
+static int trace_paused;
+
 int audio_trace_enabled(void) {
-    return au.trace != NULL;
+    return au.trace != NULL && !trace_paused;
+}
+
+void audio_trace_pause(int paused) {
+    trace_paused = paused;
 }
 
 void audio_trace(const char *format, ...) {
