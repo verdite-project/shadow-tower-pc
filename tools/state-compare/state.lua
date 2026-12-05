@@ -39,7 +39,7 @@ local max_frames = tonumber(os.getenv('ST_FRAMES') or '0')
 local full_from, full_to = (os.getenv('ST_FULL') or ''):match('^(%d+):(%d+)$')
 full_from, full_to = tonumber(full_from or '-1'), tonumber(full_to or '-2')
 local rand_addr = tonumber(os.getenv('ST_RAND_ADDR') or '0x8424')
-local vram_every = tonumber(os.getenv('ST_VRAM_EVERY') or '0')
+local vram_every = tonumber(os.getenv('ST_VRAM_EVERY') or '') or 0 -- run_case.sh passes it empty through WSL
 -- ST_VRAM_AT=vblank: write it at the next vblank instead (the GPU has drawn what it was given)
 local vram_at_vblank = os.getenv('ST_VRAM_AT') == 'vblank'
 local vram_pending = nil
