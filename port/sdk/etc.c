@@ -44,6 +44,7 @@ int VSync(int mode) {
     static unsigned int last; /* the vblank the last wait returned at */
     unsigned int target;
 
+    port_frontend_vsync(mode); /* the comparison's front-end frames (tools/state-compare) */
     if (mode < 0) {
         return (int)port_vblank_count;
     }

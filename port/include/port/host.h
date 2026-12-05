@@ -36,6 +36,17 @@ typedef struct {
     /* --card: the raw 128 KiB image (PCSX-Redux's .mcd) of the memory card in slot 1, created
      * formatted when missing and kept current as the game writes (port/sdk/card.c); NULL: no card */
     const char *card_path;
+    /* the front-end programs (game/st_programs.c): the first program to run ("str" by default; "st"
+     * as after OPTXT.EXE), the program whose start ends the run (exit 0), or skip them all to ST.EXE
+     * as M0 did */
+    const char *start_program;
+    const char *until_program;
+    int skip_frontend;
+    /* tools/state-compare: the script frame of each front-end run's first frame, comma-separated;
+     * the front-end frames' state output prefix; the movie slices' output prefix */
+    const char *input_fe_list;
+    const char *fe_state_out;
+    const char *movie_dump;
 } PortOptions;
 
 extern PortOptions port_options;

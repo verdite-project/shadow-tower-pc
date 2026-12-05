@@ -21,4 +21,20 @@ short SsVabTransBodyPartly(unsigned char *addr, unsigned long bufsize, short vab
 short SsVabTransCompleted(short immediate);
 void SsVabClose(short vabid);
 
+/* used by the front-end programs (TITLE, OPTXT; port/sdk/snd_frontend.c until LIBSND has them) */
+#define SS_SERIAL_A 0
+#define SS_SERIAL_B 1
+#define SS_MIX 0
+#define SS_REV 1
+#define SS_SOFF 0
+#define SS_SON 1
+#define SS_TICK60 1
+#define SS_REV_TYPE_STUDIO_C 4
+#define SS_IMEDIATE 0
+#define SS_WAIT_COMPLETED 1
+void SsStart(void);
+short SsVabOpenHead(unsigned char *addr, short vabid);
+short SsVabTransBody(unsigned char *addr, short vabid);
+short SsUtSetVVol(short voice, short voll, short volr);
+
 #endif

@@ -13,6 +13,7 @@
 #define CdlModeSize1 0x20
 #define CdlModeSF 0x08
 #define CdlModeRept 0x04
+#define CdlModeStream 0x100 /* CdRead2: stream into the ring (psyq/cdstream.h) */
 
 /* commands */
 #define CdlSetloc 0x02
@@ -65,5 +66,6 @@ CdlCB CdReadCallback(CdlCB func);
 CdlCB CdReadyCallback(CdlCB func);
 CdlCB CdSyncCallback(CdlCB func);
 CdlFILE *CdSearchFile(CdlFILE *fp, char *name);
+int CdRead2(long mode);
 
 #endif

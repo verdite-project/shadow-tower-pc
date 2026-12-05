@@ -1,8 +1,8 @@
-# Test (cmake -P): every global variable of an FDAT overlay lies between its image's markers, so that
+# Test (cmake -P): every global variable of an FDAT overlay or a front-end program lies between its image's markers, so that
 # reloading the overlay (port/platform/images.c) resets all of its data and nothing else's.
 #   NM      llvm-nm or nm
 #   EXE     the program
-#   IMAGES  st;fdat_002;... (only the fdat_ ones can be told apart by name)
+#   IMAGES  st;prg_title;fdat_002;... (only the prg_ and fdat_ ones can be told apart by name)
 
 cmake_minimum_required(VERSION 3.20)
 execute_process(COMMAND ${NM} --defined-only ${EXE} OUTPUT_VARIABLE out RESULT_VARIABLE rc ERROR_VARIABLE err)
@@ -24,7 +24,7 @@ foreach(image IN LISTS IMAGES)
             set(name ${CMAKE_MATCH_3})
             if(name MATCHES "^port_image_${image}_(data_begin|data_end|bss_begin|bss_end)$")
                 set(${CMAKE_MATCH_1} ${addr})
-            elseif(image MATCHES "^fdat_" AND name MATCHES "^${image}_" AND kind MATCHES "^[DB]$")
+            elseif(image MATCHES "^(fdat|prg)_" AND name MATCHES "^${image}_" AND kind MATCHES "^[DB]$")
                 list(APPEND vars "${addr}:${kind}:${name}")
             endif()
         endif()
