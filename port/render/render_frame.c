@@ -52,6 +52,11 @@ static const void *link_ot0, *link_ot2_lo, *link_ot2_hi;
 static int walk_pending;
 static int walk_reopened;
 static int building = -1;   /* the record open between frame_begin and frame_draw, or -1 */
+/* M2g: the HUD's records as the open record's tick drew them (render_rec_hud), for the walk's anchors */
+#define HUD_RECORD_BYTES 20
+#define HUD_RECORDS 64
+static unsigned char hud_records[HUD_RECORDS * HUD_RECORD_BYTES];
+static int hud_count;
 static int latest = -1, previous = -1;
 static r_u32 closed_count;
 static int need_stamp;       /* records closed since the last stamp */
@@ -118,6 +123,8 @@ static void frame_open(int i) {
     f->pair_built = 0;
     f->vram_valid = 0;
     f->base_24 = 0;
+    f->front_end = (r_u8)(port_program_current >= 0 && port_program_current != 3);
+    hud_count = 0;
     range_count = 0;
     ranges_sorted = 1;
 }
@@ -430,6 +437,19 @@ void render_rec_3d_end(const void *cursor) {
     if ((const unsigned char *)cursor > range_hi[range_count - 1]) {
         range_hi[range_count - 1] = (const unsigned char *)cursor;
     }
+}
+
+void render_rec_hud(const void *records, int count) {
+    if (building < 0 || records == NULL || count <= 0) {
+        return;
+    }
+    hud_count = count < HUD_RECORDS ? count : HUD_RECORDS;
+    memcpy(hud_records, records, (size_t)hud_count * HUD_RECORD_BYTES);
+}
+
+const unsigned char *render_walk_hud(int *count) {
+    *count = building >= 0 ? hud_count : 0;
+    return hud_records;
 }
 
 int render_3d_owner(const void *pv) {

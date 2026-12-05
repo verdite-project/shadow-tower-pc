@@ -39,7 +39,8 @@
 typedef struct {
     r_u8 nwords;           /* the packet's words after its tag */
     r_u8 layer;            /* R_LAYER_* */
-    r_u16 front_end;       /* M2f: a front-end program's DrawPrim (R_PATH_FRONTEND) */
+    r_u8 front_end;        /* M2f: a front-end program's DrawPrim (R_PATH_FRONTEND) */
+    r_u8 anchor;           /* M2g: R_ANCHOR_* in a widescreen picture (the HUD's records: an edge) */
     r_u32 mode;            /* the E1h draw mode in force before it */
     int ot_key;            /* its OT entry (0 for ot2 and tables of one entry) */
 } R2DItem;                 /* followed by nwords words */
@@ -102,6 +103,81 @@ static r_u32 mode_after(const r_u32 *w, int n, r_u32 mode) {
     return mode;
 }
 
+/* M2g: the HUD in widescreen (docs/M2_RENDERER_PLAN.md 2.7). The HUD's records (hud_sprites, 46 of them;
+ * src/game/core/main.c) are drawn by hud_draw_records as a sprite, a scaled sprite (FT4) or a rectangle
+ * (F4) whose position, texture and CLUT are the record's, copied verbatim. The world hook passes the
+ * records as the tick drew them (render_rec_hud); a primitive that matches one exactly takes the record's
+ * anchor from this table, by index: the gauges, the HP and MP numbers and labels, the status icons and the
+ * timer columns sit at the left or right edge of a 16:9 picture; the quick item row (26-30) stays centred
+ * under the 3D with its selection frame. */
+static const r_u8 hud_anchor[46] = {
+    /* 0-12: the weapon (left) and magic (right) gauges and their backs, the status icons (right) */
+    R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    /* 13-17: HP's label and digits; 18-22: MP's; 23, 24: the gauges' frames; 25: the run's end */
+    R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_AUTO,
+    /* 26-30: the quick item row (centred); 31: end */
+    R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO, R_ANCHOR_AUTO,
+    /* 32-35: the damage numbers' digits (left, a row per number: y 144 + 16 * slot); 36: end */
+    R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_AUTO,
+    /* 37-40: the timers' column on the left; 41-44 on the right; 45: end */
+    R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_LEFT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT, R_ANCHOR_RIGHT,
+    R_ANCHOR_RIGHT, R_ANCHOR_AUTO,
+};
+
+static int hud_s16(const unsigned char *r, int at) {
+    return (short)(r[at] | r[at + 1] << 8);
+}
+
+/* the anchor of the packet `w` (n words after its tag) when it is one of the HUD's records, else AUTO */
+static int hud_match(const r_u32 *w, int n, const unsigned char *recs, int count) {
+    unsigned code = n > 0 ? w[0] >> 24 : 0;
+    int i, kind; /* 1 sprite, 2 scaled sprite (FT4), 3 rectangle (F4) */
+    int x, y, x1 = 0, y2 = 0, u = 0, v = 0, clut = 0, sw = 0, sh = 0;
+
+    if (code >= 0x64 && code <= 0x67 && n >= 4) {
+        kind = 1;
+        x = (short)(w[1] & 0xffff), y = (short)(w[1] >> 16);
+        u = (int)(w[2] & 0xff), v = (int)((w[2] >> 8) & 0xff), clut = (int)(w[2] >> 16);
+        sw = (int)(w[3] & 0xffff), sh = (int)(w[3] >> 16);
+    } else if (code >= 0x2c && code <= 0x2f && n >= 9) {
+        kind = 2;
+        x = (short)(w[1] & 0xffff), y = (short)(w[1] >> 16);
+        u = (int)(w[2] & 0xff), v = (int)((w[2] >> 8) & 0xff), clut = (int)(w[2] >> 16);
+        x1 = (short)(w[3] & 0xffff), y2 = (short)(w[5] >> 16);
+    } else if (code >= 0x28 && code <= 0x2b && n >= 5) {
+        kind = 3;
+        x = (short)(w[1] & 0xffff), y = (short)(w[1] >> 16);
+        x1 = (short)(w[2] & 0xffff), y2 = (short)(w[3] >> 16);
+    } else {
+        return R_ANCHOR_AUTO;
+    }
+    for (i = 0; i < count && i < (int)sizeof hud_anchor; i++) {
+        const unsigned char *r = recs + i * 20;
+        int rx = hud_s16(r, 6), ry = hud_s16(r, 8), rw = hud_s16(r, 10), rh = hud_s16(r, 12);
+        int rclut = r[14] | r[15] << 8;
+        /* the damage numbers' records move down a row per number drawn: the copy has the last row */
+        int y_ok = y == ry || (i >= 32 && i <= 35 && y >= 144 && y <= 208 && (y - 144) % 16 == 0);
+
+        if (hud_anchor[i] == R_ANCHOR_AUTO || r[0] == 0xff || x != rx || !y_ok) {
+            continue;
+        }
+        if (kind == 1 && (r[0] & 1) && (rw & 0xffff) == 0xff && u == r[2] && v == r[3] && sw == r[4] && sh == r[5] &&
+                clut == rclut) {
+            return hud_anchor[i];
+        }
+        if (kind == 2 && (r[0] & 1) && (rw & 0xffff) != 0xff && u == r[2] && v == r[3] && clut == rclut &&
+                x1 == rx + rw && y2 - y == rh) {
+            return hud_anchor[i];
+        }
+        if (kind == 3 && (r[0] & 2) && x1 == rx + rw && y2 - y == rh) {
+            return hud_anchor[i];
+        }
+    }
+    return R_ANCHOR_AUTO;
+}
+
 void render_rec_ot(const void *start, const void *stack_here) {
     const uint32_t *p = (const uint32_t *)start;
     const unsigned char *ot0, *ot2_lo, *ot2_hi;
@@ -110,10 +186,13 @@ void render_rec_ot(const void *start, const void *stack_here) {
     int n = 0, pos = 0, last_scene = -1, last_hands = -1, key = 0, frame_ot, own, i;
     unsigned int guard = 0;
     unsigned char *base;
+    const unsigned char *hud;
+    int hud_count;
 
     if (!render_walk_open(&own)) {
         return;
     }
+    hud = render_walk_hud(&hud_count);
     render_ot_links((const void **)&ot0, (const void **)&ot2_lo, (const void **)&ot2_hi);
     /* gfx_draw_ot's table: entries ot0 .. start (ClearOTagR: the walk starts at the top) */
     frame_ot = ot0 != NULL && ot0 <= top && top - ot0 < (4 << 16);
@@ -149,11 +228,15 @@ void render_rec_ot(const void *start, const void *stack_here) {
                 walk[n].item.nwords = (r_u8)nw;
                 walk[n].item.layer = R_LAYER_2D;
                 walk[n].item.front_end = 0;
+                walk[n].item.anchor = R_ANCHOR_AUTO;
                 walk[n].item.mode = mode;
                 walk[n].item.ot_key = key;
                 walk[n].pos = pos;
                 for (k = 0; k < nw; k++) {
                     walk[n].w[k] = p[1 + k];
+                }
+                if (hud_count > 0) {
+                    walk[n].item.anchor = (r_u8)hud_match(walk[n].w, nw, hud, hud_count);
                 }
                 mode = mode_after(walk[n].w, nw, mode);
                 total += (r_u32)nw;
@@ -204,6 +287,7 @@ r_u32 render_2d_rec_prim(const r_u32 *w, int nw, r_u32 mode) {
         it->nwords = (r_u8)nw;
         it->layer = R_LAYER_2D;
         it->front_end = 1;
+        it->anchor = R_ANCHOR_AUTO;
         it->mode = mode;
         it->ot_key = 0;
         memcpy(it + 1, w, (size_t)nw * 4u);
@@ -253,6 +337,7 @@ static RPrim *add_prim(RDrawList *out, const R2DItem *it, r_u16 flags) {
             flags |= R_PRIM_IMMEDIATE;
         }
         p->flags = (r_u16)(flags | R_PRIM_2D);
+        p->anchor = it->anchor;
     }
     return p;
 }

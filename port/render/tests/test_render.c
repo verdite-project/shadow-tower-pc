@@ -509,6 +509,7 @@ static void run_case(const Case *c) {
     ctx.cur = render_latest();
     ctx.prev = NULL;
     ctx.t = 1.0f;
+    ctx.wide = 1.0f;
     ctx.settings = &s;
     list.path_mask = R_PATH_ALL;
     render_build(&ctx, &list, &out);
@@ -547,6 +548,146 @@ static void run_case(const Case *c) {
         snprintf(path, sizeof path, "%s/%s_heat.png", out_dir, c->name);
         render_write_png(path, heat_px, 320, 240);
     }
+}
+
+/* ---- M2g: picture features (MSAA, widescreen anchors) ----------------------------------------------- */
+
+static unsigned char feat_px[1024 * 240 * 4];
+
+/* the primitives as one record, built in modern (not the PS1 look), drawn into target 1 at w x 240 with the
+ * 3D `wide` times as wide as 4:3 and `samples` MSAA, read back into feat_px */
+static int draw_modern(const RPrim *prims, int n, int w, float wide, int samples) {
+    static RDrawList list;
+    static RDrawOut out;
+    static const float black[3] = { 0, 0, 0 };
+    RenderSettings s;
+    RDrawCtx ctx;
+    RUniforms u;
+    int i, rw, rh;
+
+    port_hook_frame_begin();
+    for (i = 0; i < n; i++) {
+        render_rec_prim(R_ID(R_KIND_TEST, i + 1, 0, 0), &prims[i]);
+    }
+    port_hook_frame_draw();
+    memset(&s, 0, sizeof s);
+    s.draw_only = R_PATH_ALL;
+    s.filter_3d = RF_NEAREST;
+    s.filter_2d = RF_NEAREST;
+    ctx.cur = render_latest();
+    ctx.prev = NULL;
+    ctx.t = 1.0f;
+    ctx.settings = &s;
+    ctx.wide = wide;
+    list.path_mask = R_PATH_ALL;
+    render_build(&ctx, &list, &out);
+    if (render_backend_gl.begin(1, w, 240, black) != 0) {
+        return -1;
+    }
+    memset(&u, 0, sizeof u);
+    u.screen_w = 320;
+    u.screen_h = 240;
+    u.proj.h = 300;
+    u.proj.ofs_x = 160;
+    u.proj.ofs_y = 120;
+    u.filter = RF_NEAREST;
+    u.near_z = 16;
+    u.far_z = 1048576;
+    u.wide = wide;
+    render_draw_out_ms(&render_backend_gl, &out, &u, samples, black);
+    if (render_backend_gl.read_rgba(1, feat_px, sizeof feat_px, &rw, &rh) != 0 || rw != w || rh != 240) {
+        return -1;
+    }
+    return 0;
+}
+
+static const unsigned char *feat_at(int w, int x, int y) {
+    return &feat_px[((size_t)y * (size_t)w + (size_t)x) * 4];
+}
+
+static void test_msaa(void) {
+    /* a white scene-layer triangle with long diagonal edges: with 4x MSAA its edge pixels are partly
+     * covered (grey), without none are; a 2D quad drawn after the resolve stays hard-edged */
+    RPrim p[2];
+    int pass, x, y, grey[2] = { 0, 0 }, grey2d[2] = { 0, 0 };
+
+    p[0] = tri(quad_prim(10, 10, 300, 230, 255, 255, 255));
+    p[0].v[2].x = 30;
+    p[0].v[1].y = 40;
+    p[0].layer = R_LAYER_SCENE;
+    p[1] = quad_prim(200, 150, 260, 200, 255, 255, 255);
+    p[1].v[1].x = 262.5f; /* (a slanted 2D edge) */
+    for (pass = 0; pass < 2; pass++) {
+        CHECK(draw_modern(p, 2, 320, 1.0f, pass ? 4 : 0) == 0, "msaa %d: drawn and read back", pass ? 4 : 0);
+        for (y = 0; y < 240; y++) {
+            for (x = 0; x < 320; x++) {
+                const unsigned char *c = feat_at(320, x, y);
+
+                if (c[0] > 8 && c[0] < 247) {
+                    if (x >= 200 && x < 264 && y >= 150 && y < 200) {
+                        grey2d[pass]++;
+                    } else {
+                        grey[pass]++;
+                    }
+                }
+            }
+        }
+    }
+    printf("msaa: edge pixels partly covered: off %d, 4x %d (2D after the resolve: %d, %d)\n", grey[0], grey[1], grey2d[0],
+        grey2d[1]);
+    CHECK(grey[0] == 0, "msaa off: no partly covered pixels (%d)", grey[0]);
+    CHECK(grey[1] > 200, "msaa 4x: the 3D's edges are smoothed (%d)", grey[1]);
+    CHECK(grey2d[1] == 0, "msaa 4x: the 2D is drawn after the resolve, not multisampled (%d)", grey2d[1]);
+}
+
+static void test_widescreen(void) {
+    /* 16:9 at 240 lines: 427 wide, the 3D 4/3 times as wide. A left-anchored, a right-anchored, a centred
+     * and a full-width (stretched) 2D item, and a camera-space quad on the view axis */
+    RPrim p[5];
+    const int w = 427;
+    const float wide = 427.0f / 320.0f;
+    const unsigned char *c;
+
+    p[0] = quad_prim(0, 10, 10, 20, 255, 0, 0);
+    p[0].anchor = R_ANCHOR_LEFT;
+    p[1] = quad_prim(310, 10, 320, 20, 0, 255, 0);
+    p[1].anchor = R_ANCHOR_RIGHT;
+    p[2] = quad_prim(150, 30, 170, 40, 0, 0, 255);
+    p[3] = quad_prim(0, 220, 320, 240, 255, 255, 0); /* automatic: covers the screen's width, stretched */
+    p[4] = quad_prim(0, 0, 1, 1, 255, 0, 255);
+    {
+        static const float pos[4][3] = { { -40, -40, 1000 }, { 40, -40, 1000 }, { -40, 40, 1000 }, { 40, 40, 1000 } };
+        int i;
+
+        p[4].space = R_SPACE_VIEW;
+        p[4].layer = R_LAYER_SCENE;
+        for (i = 0; i < 4; i++) {
+            p[4].v[i].x = pos[i][0];
+            p[4].v[i].y = pos[i][1];
+            p[4].v[i].z = pos[i][2];
+        }
+    }
+    CHECK(draw_modern(p, 5, w, wide, 0) == 0, "widescreen: drawn and read back");
+    c = feat_at(w, 2, 15);
+    CHECK(c[0] > 200 && c[1] < 50, "widescreen: a left-anchored item at the left edge (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w - 3, 15);
+    CHECK(c[1] > 200 && c[0] < 50, "widescreen: a right-anchored item at the right edge (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, 50, 15);
+    CHECK(c[0] < 50 && c[1] < 50, "widescreen: nothing stretched the anchored items (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w / 2, 35);
+    CHECK(c[2] > 200 && c[0] < 50, "widescreen: a centred item in the middle (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, 160 + 2, 35); /* (where it sat in 4:3: now left of it, outside its 20 * 1 columns) */
+    CHECK(c[2] < 50, "widescreen: the centred item moved with the 3D (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, 1, 230);
+    CHECK(c[0] > 200 && c[1] > 200, "widescreen: a full-width item reaches the left edge (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w - 2, 230);
+    CHECK(c[0] > 200 && c[1] > 200, "widescreen: and the right edge (%d,%d,%d)", c[0], c[1], c[2]);
+    /* the camera-space quad: 24 logical pixels wide at the centre (H 300, z 1000), the same width in pixels
+     * at 427 (Hor+: the height sets the scale) */
+    c = feat_at(w, w / 2, 120);
+    CHECK(c[0] > 200 && c[2] > 200, "widescreen: the view axis at the picture's centre (%d,%d,%d)", c[0], c[1], c[2]);
+    c = feat_at(w, w / 2 + 14, 120);
+    CHECK(c[0] < 50, "widescreen: Hor+ keeps the 3D's scale (%d,%d,%d)", c[0], c[1], c[2]);
 }
 
 static int gl_tests(void) {
@@ -603,6 +744,8 @@ static int gl_tests(void) {
         setup_textures(); /* (each case's oracle drawing stays inside the frame buffer, but be sure) */
         run_case(&cases[i]);
     }
+    test_msaa();
+    test_widescreen();
     render_backend_gl.shutdown();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(window);

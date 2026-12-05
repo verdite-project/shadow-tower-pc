@@ -176,7 +176,9 @@ int present_gl_init(int es) {
     return 0;
 }
 
-int present_gl_offscreen(void) {
+int present_gl_offscreen(int w, int h) {
+    fbo_w = w > 0 ? w : 640;
+    fbo_h = h > 0 ? h : 480;
     glGenTextures(1, &fbo_texture);
     glBindTexture(GL_TEXTURE_2D, fbo_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fbo_w, fbo_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);

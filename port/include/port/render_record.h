@@ -125,6 +125,18 @@ enum {
     R_PRIM_2D = 1 << 9,         /* sampled with the 2D filter (RenderSettings.filter_2d), not the 3D one */
 };
 
+/* M2g: where a screen-space primitive sits in a picture wider than 4:3 (Hor+: the 3D widens, the 4:3
+ * screen sits in its middle). AUTO: centred with the 3D, or stretched to the whole width when it covers
+ * the screen's (fades, tints, flashes); LEFT/RIGHT: kept at that edge of the wide picture (the HUD's
+ * records, docs/M2_RENDERER_PLAN.md 2.7); CENTRE: centred, never stretched; STRETCH: across the width */
+enum {
+    R_ANCHOR_AUTO = 0,
+    R_ANCHOR_LEFT,
+    R_ANCHOR_RIGHT,
+    R_ANCHOR_CENTRE,
+    R_ANCHOR_STRETCH,
+};
+
 typedef struct {
     float x, y, z;
     float u, v;            /* texel coordinates within the page, 0..255 */
@@ -140,7 +152,8 @@ typedef struct {
     r_u16 tpage;           /* the PS1 texpage halfword: bits 0-3 x/64, 4 y/256, 7-8 depth (0 4-bit,
                               1 8-bit, 2 15-bit); bits 5-6 (its ABR) are not used, abr is */
     r_u16 clut;            /* the PS1 CLUT halfword: x/16 in bits 0-5, y in bits 6-14 */
-    r_u16 pad;
+    r_u8 anchor;           /* M2g, R_SPACE_SCREEN in a widescreen picture: R_ANCHOR_* (0: automatic) */
+    r_u8 pad;
     int ot_key;            /* the game's OT index: higher is drawn first (farther) */
     RVertex v[4];
 } RPrim;
@@ -188,6 +201,10 @@ r_u32 render_rec_seq(void);
  * ot2). Reset when a record opens. */
 void render_rec_3d_begin(const void *cursor, int hands);
 void render_rec_3d_end(const void *cursor);
+/* M2g: the HUD's sprite records as the tick drew them (hud_sprites: `count` records of 20 bytes, the
+ * decomp's StHudSprite). The ordering-table walk matches the HUD's primitives against them and anchors
+ * them to the left or right edge of a widescreen picture. Called by the world hook every tick. */
+void render_rec_hud(const void *records, int count);
 
 /* LIBGPU's observations (port/sdk/gpu.c). The drawing environment (PutDrawEnv: its area, offset,
  * the E1h word it sets and the background clear) and the display area: */

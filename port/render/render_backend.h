@@ -37,6 +37,8 @@ enum {
     RGV_FOG = 1 << 7,        /* R_PRIM_FOG: the depth cue and tint per pixel (RUniforms.fog; modern) */
     RGV_NEAREST = 1 << 8,    /* R_PRIM_2D: nearest whatever RUniforms.filter says (the 2D filter) */
     RGV_BILINEAR = 1 << 9,   /* R_PRIM_2D: bilinear */
+    RGV_ANCHOR_SHIFT = 10,   /* bits 10-11, R_SPACE_SCREEN in a widescreen picture (M2g): 0 centred with the
+                                3D, 1 the left edge, 2 the right edge, 3 stretched across the width */
 };
 
 /* fixed-function state of a batch */
@@ -63,6 +65,9 @@ typedef struct {
 enum {
     RF_NEAREST = 0,
     RF_BILINEAR = 1,
+    RF_3POINT = 2,           /* M2g: the N64's three-tap filter (3D) */
+    RF_SHARP = 3,            /* M2g: sharp bilinear (pictures shown from VRAM: integer-scaled texels, blended
+                                only at their edges) */
 };
 
 typedef struct {
@@ -72,10 +77,11 @@ typedef struct {
     int filter;               /* RF_* for textured faces */
     float near_z, far_z;      /* the depth range of R_SPACE_VIEW (GTE units) */
     RFog fog;                 /* R_PRIM_FOG's depth cue (far_z already scaled by the draw distance) */
+    float wide;               /* M2g: the picture's width over a 4:3 one's (Hor+); 0 or 1: 4:3 */
 } RUniforms;
 
 /* RenderBackend.vram_rect's flags (M2f) */
-enum { R_VRAM_RECT_24 = 1, R_VRAM_RECT_BILINEAR = 2 };
+enum { R_VRAM_RECT_24 = 1, R_VRAM_RECT_BILINEAR = 2, R_VRAM_RECT_SHARP = 4 /* M2g: sharp bilinear */ };
 
 typedef struct RenderBackend {
     const char *name;
@@ -95,16 +101,28 @@ typedef struct RenderBackend {
     void (*blit)(int src);
     void (*vram_rect)(int x, int y, int w, int h, int flags);
     void (*clear_depth)(void);
+    /* M2g: drawing into the bound target from now on goes to its columns x .. x + w - 1 (the 4:3 box of a
+     * pillarboxed picture), cleared to rgb first unless NULL; w <= 0: the whole target again */
+    void (*view)(int x, int w, const float clear_rgb[3]);
+    /* M2g: the 3D into a multisampled target with `samples` samples (shared, at least the bound target's
+     * size): its colour starts as clear_rgb, or (NULL) as the bound target's picture; depth cleared.
+     * ms_resolve resolves it into the bound target, which is bound again. 0: begun (-1: not available, the
+     * caller draws into the target itself) */
+    int (*ms_begin)(int samples, const float clear_rgb[3]);
+    void (*ms_resolve)(void);
     void (*draw)(const RGpuVertex *v, int nverts, const RBatch *batches, int nbatches, const RUniforms *u);
     /* the whole VRAM as 15-bit colour over the target (the --render-debug vram view) */
     void (*vram_view)(void);
     /* target `slot` as RGBA8 rows, top row first, into out (at most max_bytes); 0: done */
     int (*read_rgba)(int slot, unsigned char *out, int max_bytes, int *w, int *h);
     /* draws target slot 0 into framebuffer `fbo` (0: the window) at (x, y, w, h) of a target
-     * full_w x full_h (cleared black first), filtered (nearest when `nearest`), then the overlay
-     * (RGBA8, top row first, its alpha blended) over the same rectangle when not NULL */
+     * full_w x full_h (cleared black first), filtered (nearest when `nearest`; M2g: a box filter when the
+     * target is an integer multiple of w x h, supersampling), then the overlay (RGBA8, top row first, its
+     * alpha blended) over the rectangle's middle ow_x .. ow_x + ow_w - 1 (its 4:3 part) when not NULL */
     void (*present)(unsigned int fbo, int full_w, int full_h, int x, int y, int w, int h, int nearest,
-        const unsigned char *overlay, int overlay_w, int overlay_h);
+        const unsigned char *overlay, int overlay_w, int overlay_h, int ov_x, int ov_w);
+    /* M2g: waits until the GPU has done everything asked (ST_RENDER_STATS' picture times) */
+    void (*finish)(void);
 } RenderBackend;
 
 extern const RenderBackend render_backend_gl;

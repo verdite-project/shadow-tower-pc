@@ -4,8 +4,8 @@
 
 /* loads the functions and builds the program (es: a GLES 3.0 context); 0: ready */
 int present_gl_init(int es);
-/* draws into an offscreen framebuffer from now on (headless); 0: ready */
-int present_gl_offscreen(void);
+/* draws into an offscreen framebuffer of w x h from now on (headless); 0: ready */
+int present_gl_offscreen(int w, int h);
 /* draws the display area, 4:3, into the target (the window's size in pixels, or the
  * offscreen framebuffer) */
 void present_gl_draw(int target_w, int target_h);

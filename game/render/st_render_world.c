@@ -20,6 +20,7 @@
 #include <game/model/mesh.h>
 #include <game/world/vis.h>
 #include <game/world/world.h>
+#include <game/ui/hud.h>
 #include <port/render_record.h>
 #include <port/render_world.h>
 #include <port/render_hooks.h>
@@ -32,6 +33,7 @@ typedef char world_gt3_size[sizeof(RWorldGT3) == sizeof(MeshFaceGT3) ? 1 : -1];
 typedef char world_gt4_size[sizeof(RWorldGT4) == sizeof(MeshFaceGT4) ? 1 : -1];
 typedef char world_vec_size[sizeof(RWorldVec) == sizeof(SVECTOR) ? 1 : -1];
 typedef char world_vecs_size[sizeof(VECTOR) == 16 ? 1 : -1];
+typedef char hud_record_size[sizeof(StHudSprite) == 20 ? 1 : -1]; /* (render_rec_hud's records) */
 
 /* The visible list's real capacity. vis.h declares visible[128], but vis_build_visible writes one id
  * per set PVS bit with no bound, and the 256 bytes after it (unk46CE) take the overflow: looking down
@@ -109,6 +111,9 @@ void port_hook_world_draw(const void *trans_arg) {
     unsigned int reg;
 
     render_rec_3d_end(sp->prim);
+    /* M2g: the HUD's records as this tick drew them (world_render_frame drew the HUD just before; the
+     * walk anchors their primitives to the edges of a widescreen picture) */
+    render_rec_hud(hud_sprites, 46);
     if (model == NULL || light == NULL) {
         return;
     }

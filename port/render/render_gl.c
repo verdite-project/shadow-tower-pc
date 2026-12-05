@@ -13,7 +13,11 @@
  *   logical pixel grid and interpolates affinely (uv * w trick, as GLES 3.0 has no noperspective).
  * - Targets: two offscreen render targets (the picture and the comparison's 1x picture), RGBA8
  *   colour plus a 24-bit depth renderbuffer; presentation scales target 0 into the window (or the
- *   headless framebuffer), 4:3 letterboxed, with the OSD overlay.
+ *   headless framebuffer), letterboxed to the picture's shape, with the OSD overlay.
+ * - M2g (docs/M2_FEATURES.md): widescreen (u_wide: Hor+ 3D, anchored 2D; `view` draws a pillarboxed
+ *   record into its 4:3 box), one shared multisampled target for the 3D (ms_begin / ms_resolve, resolved
+ *   before the 2D), the 3-point filter, sharp bilinear pictures, the supersampled picture box-filtered at
+ *   present.
  */
 #include <stddef.h>
 #include <stdio.h>
@@ -86,6 +90,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_FRAMEBUFFER_BINDING 0x8CA6
 #define GL_RENDERBUFFER 0x8D41
 #define GL_DEPTH_COMPONENT24 0x81A6
+#define GL_MAX_SAMPLES 0x8D57
 
 #define GL_FUNCTIONS(X)                                                                            \
     X(void, Viewport, (GLint x, GLint y, GLsizei w, GLsizei h))                                    \
@@ -126,6 +131,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, Uniform1i, (GLint location, GLint value))                                              \
     X(void, Uniform1f, (GLint location, GLfloat a))                                                \
     X(void, Uniform2f, (GLint location, GLfloat a, GLfloat b))                                     \
+    X(void, Uniform2i, (GLint location, GLint a, GLint b))                                         \
     X(void, Uniform3f, (GLint location, GLfloat a, GLfloat b, GLfloat c))                              X(void, Uniform4f, (GLint location, GLfloat a, GLfloat b, GLfloat c, GLfloat d))               \
     X(void, GenVertexArrays, (GLsizei n, GLuint * arrays))                                         \
     X(void, BindVertexArray, (GLuint array))                                                       \
@@ -145,7 +151,12 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, GenRenderbuffers, (GLsizei n, GLuint * renderbuffers))                                 \
     X(void, BindRenderbuffer, (GLenum target, GLuint renderbuffer))                                \
     X(void, RenderbufferStorage, (GLenum target, GLenum internal, GLsizei w, GLsizei h))           \
-    X(void, FramebufferRenderbuffer, (GLenum target, GLenum attachment, GLenum rbtarget, GLuint rb))
+    X(void, FramebufferRenderbuffer, (GLenum target, GLenum attachment, GLenum rbtarget, GLuint rb))   \
+    X(void, Finish, (void))                                                                            X(void, Scissor, (GLint x, GLint y, GLsizei w, GLsizei h))                                     \
+    X(void, RenderbufferStorageMultisample, (GLenum target, GLsizei samples, GLenum internal, GLsizei w, \
+                                                GLsizei h))                                        \
+    X(void, BlitFramebuffer, (GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, \
+                                 GLint dy1, GLbitfield mask, GLenum filter))
 
 #define DECLARE(ret, name, args) static ret(GLCALL *gl##name) args;
 GL_FUNCTIONS(DECLARE)
@@ -163,6 +174,7 @@ static const char *scene_vs =
     "uniform vec3 u_proj;     /* H, ofs_x, ofs_y */\n"
     "uniform vec2 u_depth;    /* near, far (camera-space z) */\n"
     "uniform int u_ps1;\n"
+    "uniform float u_wide;    /* M2g: the picture's width over a 4:3 one's (Hor+: the 3D widens; 1: 4:3) */\n"
     "/* a PS1 pixel is sampled at its corner, GL's at its centre: geometry moves by half a pixel. A\n"
     " * little less, so that edges never pass exactly through a centre: the PS1 keeps top and left\n"
     " * edges' pixels, and the picture is drawn upside down in GL's window space, where top and\n"
@@ -194,10 +206,16 @@ static const char *scene_vs =
     "            clip = vec4(s.x / u_screen.x * 2.0 - z, z - s.y / u_screen.y * 2.0,\n"
     "                ((f + n) * z - 2.0 * f * n) / (f - n), z);\n"
     "        }\n"
+    "        clip.x /= u_wide; /* Hor+: the same H, a wider view */\n"
     "    } else {\n"
     "        /* logical pixels; +0.5: a PS1 pixel is sampled at its corner, GL's at its centre */\n"
     "        vec2 s = a_pos.xy + PIX;\n"
     "        clip = vec4(s.x / u_screen.x * 2.0 - 1.0, 1.0 - s.y / u_screen.y * 2.0, 0.0, 1.0);\n"
+    "        /* widescreen: the 4:3 screen sits in the middle (with the 3D), or at an edge, or across */\n"
+    "        uint anchor = (flags >> 10) & 3u;\n"
+    "        if (anchor == 0u) clip.x /= u_wide;\n"
+    "        else if (anchor == 1u) clip.x = (clip.x + 1.0) / u_wide - 1.0;\n"
+    "        else if (anchor == 2u) clip.x = (clip.x - 1.0) / u_wide + 1.0;\n"
     "    }\n"
     "    gl_Position = clip;\n"
     "    /* affine in the PS1 look: interpolate (uv * w, w), divide per fragment */\n"
@@ -263,7 +281,32 @@ static const char *scene_fs =
     "        uint c;\n"
     "        /* 2D primitives carry their own filter (RGV_NEAREST / RGV_BILINEAR) */\n"
     "        int filt = (flags & 256u) != 0u ? 0 : (flags & 512u) != 0u ? 1 : u_filter;\n"
-    "        if (filt == 1 && u_ps1 == 0) {\n"
+    "        if (filt == 2 && u_ps1 == 0) {\n"
+    "            /* M2g: the N64's three-point filter: the triangle of the texel square the sample falls in\n"
+    "             * (three CLUT lookups), transparent texels weighed out as with bilinear */\n"
+    "            vec2 p = uv - 0.5;\n"
+    "            ivec2 i = ivec2(floor(p));\n"
+    "            vec2 f = p - floor(p);\n"
+    "            ivec2 lo = ivec2(v_uvrect.xy), hi = max(ivec2(v_uvrect.zw), lo);\n"
+    "            ivec2 i0 = clamp(i, lo, hi), i1 = clamp(i + 1, lo, hi);\n"
+    "            uint ta, tb, tc;\n"
+    "            vec3 w;\n"
+    "            tb = texel(ivec2(i1.x, i0.y));\n"
+    "            tc = texel(ivec2(i0.x, i1.y));\n"
+    "            if (f.x + f.y < 1.0) {\n"
+    "                ta = texel(i0);\n"
+    "                w = vec3(1.0 - f.x - f.y, f.x, f.y);\n"
+    "            } else {\n"
+    "                ta = texel(i1);\n"
+    "                w = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);\n"
+    "            }\n"
+    "            vec3 a = vec3(ta != 0u, tb != 0u, tc != 0u) * w;\n"
+    "            float sum = a.x + a.y + a.z;\n"
+    "            if (sum < 0.5) discard;\n"
+    "            rgb = (rgb15(ta) * a.x + rgb15(tb) * a.y + rgb15(tc) * a.z) / sum;\n"
+    "            c = texel(clamp(ivec2(floor(uv)), lo, hi));\n"
+    "            if (c == 0u) c = (ta | tb | tc) & 0x8000u;\n"
+    "        } else if (filt == 1 && u_ps1 == 0) {\n"
     "            /* bilinear on the indexed data: four CLUT lookups, transparent texels weighed out */\n"
     "            vec2 p = uv - 0.5;\n"
     "            ivec2 i = ivec2(floor(p));\n"
@@ -335,14 +378,29 @@ static const char *quad_fs =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_image;\n"
     "uniform int u_flip;  /* the image's rows are bottom-up (a render target) */\n"
+    "uniform int u_box;   /* M2g: > 1, each pixel averages u_box x u_box texels (supersampling) */\n"
+    "uniform ivec2 u_origin; /* the viewport's origin in the framebuffer (u_box) */\n"
     "out vec4 o_color;\n"
-    "void main() { o_color = texture(u_image, u_flip != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv); }\n";
+    "void main() {\n"
+    "    if (u_box > 1) {\n"
+    "        /* both bottom-up: the target's rows and gl_FragCoord */\n"
+    "        ivec2 at = (ivec2(gl_FragCoord.xy) - u_origin) * u_box;\n"
+    "        vec4 sum = vec4(0.0);\n"
+    "        for (int j = 0; j < u_box; j++)\n"
+    "            for (int i = 0; i < u_box; i++) sum += texelFetch(u_image, at + ivec2(i, j), 0);\n"
+    "        o_color = sum / float(u_box * u_box);\n"
+    "    } else {\n"
+    "        o_color = texture(u_image, u_flip != 0 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv);\n"
+    "    }\n"
+    "}\n";
 
 static const char *vram_fs =
     "in vec2 v_uv;\n"
     "uniform usampler2D u_vram;\n"
     "uniform vec4 u_src;  /* the VRAM rectangle shown: x (halfwords), y, w (pixels), h */\n"
-    "uniform int u_mode;  /* bit 0: 24-bit (the movies: 3 bytes a pixel from x's byte); bit 1: bilinear */\n"
+    "uniform int u_mode;  /* bit 0: 24-bit (the movies: 3 bytes a pixel from x's byte); bit 1: bilinear;\n"
+    "                        bit 2 (M2g): sharp bilinear */\n"
+    "uniform vec2 u_scale; /* output pixels per rectangle pixel (sharp bilinear) */\n"
     "out vec4 o_color;\n"
     "uint hw(int x, int y) { return texelFetch(u_vram, ivec2(x & 1023, y & 511), 0).r; }\n"
     "/* the colour of pixel p of the rectangle (clamped to it) */\n"
@@ -360,7 +418,15 @@ static const char *vram_fs =
     "}\n"
     "void main() {\n"
     "    vec2 at = v_uv * u_src.zw;\n"
-    "    if ((u_mode & 2) != 0) {\n"
+    "    if ((u_mode & 4) != 0) {\n"
+    "        /* sharp bilinear: each texel an integer-scaled block, blended only across its edge's output\n"
+    "         * pixels (no shimmer at non-integer scales, no blur) */\n"
+    "        vec2 k = max(floor(u_scale), vec2(1.0));\n"
+    "        vec2 t = floor(at), d = at - t - 0.5;\n"
+    "        vec2 r = 0.5 - 0.5 / k;\n"
+    "        at = t + (d - clamp(d, -r, r)) * k + 0.5;\n"
+    "    }\n"
+    "    if ((u_mode & 6) != 0) {\n"
     "        vec2 q = at - 0.5, f = fract(q);\n"
     "        ivec2 p = ivec2(floor(q));\n"
     "        vec3 top = mix(pixel(p), pixel(p + ivec2(1, 0)), f.x);\n"
@@ -385,10 +451,21 @@ static GLuint vram_tex, overlay_tex;
 static int overlay_w, overlay_h;
 static Target targets[RENDER_TARGETS];
 static int bound = -1;
+/* M2g: the columns of the bound target drawn into (a pillarboxed picture's 4:3 box; w 0: all) */
+static int view_x, view_w;
+/* M2g: the multisampled target the 3D is drawn into (one, shared by every target: it is used between
+ * ms_begin and ms_resolve only), at least as big as the targets it served */
 static struct {
-    GLint screen, proj, depth, ps1, vram, filter, pass, target_h, fog, fog_rgb;
+    GLuint fbo, color, depth;
+    int w, h, samples;
+    int on;               /* between ms_begin and ms_resolve */
+    int broken;           /* allocation failed once: not tried again */
+} ms;
+static GLint max_samples;
+static struct {
+    GLint screen, proj, depth, ps1, vram, filter, pass, target_h, fog, fog_rgb, wide;
 } us;
-static GLint uq_rect, uq_image, uq_flip, uv_rect, uv_vram, uv_src, uv_mode;
+static GLint uq_rect, uq_image, uq_flip, uq_box, uq_origin, uv_rect, uv_vram, uv_src, uv_mode, uv_scale;
 
 static GLuint compile(GLenum type, const char *header, const char *src) {
     const char *parts[2] = { header, src };
@@ -470,13 +547,19 @@ static int gl_init(int es) {
     us.target_h = glGetUniformLocation(scene_prog, "u_target_h");
     us.fog = glGetUniformLocation(scene_prog, "u_fog");
     us.fog_rgb = glGetUniformLocation(scene_prog, "u_fog_rgb");
+    us.wide = glGetUniformLocation(scene_prog, "u_wide");
     uq_rect = glGetUniformLocation(quad_prog, "u_rect");
     uq_image = glGetUniformLocation(quad_prog, "u_image");
     uq_flip = glGetUniformLocation(quad_prog, "u_flip");
+    uq_box = glGetUniformLocation(quad_prog, "u_box");
+    uq_origin = glGetUniformLocation(quad_prog, "u_origin");
     uv_rect = glGetUniformLocation(vram_prog, "u_rect");
     uv_vram = glGetUniformLocation(vram_prog, "u_vram");
     uv_src = glGetUniformLocation(vram_prog, "u_src");
     uv_mode = glGetUniformLocation(vram_prog, "u_mode");
+    uv_scale = glGetUniformLocation(vram_prog, "u_scale");
+    max_samples = 0;
+    glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
 
     /* the VRAM mirror (unit 1, so unit 0 stays free for the platform's own present) */
     glGenTextures(1, &vram_tex);
@@ -577,6 +660,9 @@ static int gl_begin(int slot, int w, int h, const float clear_rgb[3]) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     bound = slot;
+    ms.on = 0;
+    view_x = 0;
+    view_w = 0;
     glViewport(0, 0, w, h);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
@@ -595,6 +681,111 @@ static int gl_begin(int slot, int w, int h, const float clear_rgb[3]) {
 static void gl_clear_depth(void) {
     glDepthMask(1);
     glClear(GL_DEPTH_BUFFER_BIT);
+}
+
+/* the viewport and scissor of the view (the bound target's height, columns view_x .. + view_w) */
+static void apply_view(void) {
+    const Target *t = &targets[bound];
+
+    if (view_w > 0) {
+        glViewport(view_x, 0, view_w, t->h);
+        glScissor(view_x, 0, view_w, t->h);
+        glEnable(GL_SCISSOR_TEST);
+    } else {
+        glViewport(0, 0, t->w, t->h);
+        glDisable(GL_SCISSOR_TEST);
+    }
+}
+
+static void gl_view(int x, int w, const float clear_rgb[3]) {
+    if (!ready || bound < 0) {
+        return;
+    }
+    if (w > 0 && (x < 0 || x + w > targets[bound].w)) {
+        x = 0;
+        w = targets[bound].w;
+    }
+    view_x = w > 0 ? x : 0;
+    view_w = w > 0 ? w : 0;
+    apply_view();
+    if (clear_rgb != NULL) {
+        glClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+}
+
+static void quad(GLuint tex, int flip, float x0, float y0, float x1, float y1);
+
+static int gl_ms_begin(int samples, const float clear_rgb[3]) {
+    const Target *t;
+
+    if (!ready || bound < 0 || ms.broken || samples < 2 || max_samples < 2) {
+        return -1;
+    }
+    t = &targets[bound];
+    samples = samples > max_samples ? max_samples : samples;
+    if (ms.fbo == 0 || ms.w < t->w || ms.h < t->h || ms.samples != samples) {
+        int w = ms.w > t->w ? ms.w : t->w, h = ms.h > t->h ? ms.h : t->h;
+
+        if (ms.fbo == 0) {
+            glGenFramebuffers(1, &ms.fbo);
+            glGenRenderbuffers(1, &ms.color);
+            glGenRenderbuffers(1, &ms.depth);
+        }
+        glBindRenderbuffer(GL_RENDERBUFFER, ms.color);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, w, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, ms.depth);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, ms.fbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, ms.color);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ms.depth);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            fprintf(stderr, "[render] GL: %dx MSAA target %dx%d incomplete: MSAA off\n", samples, w, h);
+            ms.broken = 1;
+            glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+            apply_view();
+            return -1;
+        }
+        ms.w = w;
+        ms.h = h;
+        ms.samples = samples;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, ms.fbo);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, t->w, t->h);
+    glDepthMask(1);
+    glClearDepthf(1.0f);
+    if (clear_rgb != NULL) {
+        glClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else {
+        /* the picture so far (its base: the last picture, a VRAM rectangle, the saved screen) */
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glBindTexture(GL_TEXTURE_2D, t->color);
+        tex_params(GL_NEAREST);
+        quad(t->color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
+    }
+    ms.on = 1;
+    apply_view();
+    return 0;
+}
+
+static void gl_ms_resolve(void) {
+    const Target *t;
+
+    if (!ready || bound < 0 || !ms.on) {
+        return;
+    }
+    t = &targets[bound];
+    ms.on = 0;
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, ms.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
+    glBlitFramebuffer(0, 0, t->w, t->h, 0, 0, t->w, t->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    apply_view();
 }
 
 static void set_blend(int blend) {
@@ -635,6 +826,7 @@ static void gl_draw(const RGpuVertex *v, int nverts, const RBatch *batches, int 
     glUniform1f(us.target_h, (float)targets[bound].h);
     glUniform4f(us.fog, u->fog.near_z, u->fog.far_z, u->fog.on ? 1.0f : 0.0f, (float)u->fog.tint);
     glUniform3f(us.fog_rgb, u->fog.rgb[0], u->fog.rgb[1], u->fog.rgb[2]);
+    glUniform1f(us.wide, u->wide > 1.0f ? u->wide : 1.0f);
     glUniform1i(us.vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);
@@ -703,8 +895,12 @@ static int gl_read_rgba(int slot, unsigned char *out, int max_bytes, int *w, int
         return -1;
     }
     t = &targets[slot];
+    /* (the targets always hold the resolved picture: MSAA is resolved before the 2D, ms_resolve) */
     glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     bound = slot;
+    ms.on = 0;
+    view_w = 0;
+    glDisable(GL_SCISSOR_TEST);
     if (t->w * t->h * 4 > max_bytes) {
         return -1;
     }
@@ -733,6 +929,7 @@ static void quad(GLuint tex, int flip, float x0, float y0, float x1, float y1) {
     glUniform4f(uq_rect, x0, y0, x1, y1);
     glUniform1i(uq_image, 0);
     glUniform1i(uq_flip, flip);
+    glUniform1i(uq_box, 1);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glBindVertexArray(empty_vao);
@@ -760,7 +957,8 @@ static void gl_vram_rect(int x, int y, int w, int h, int flags) {
     glUseProgram(vram_prog);
     glUniform4f(uv_rect, -1.0f, 1.0f, 1.0f, -1.0f);
     glUniform4f(uv_src, (float)x, (float)y, (float)w, (float)h);
-    glUniform1i(uv_mode, flags & (R_VRAM_RECT_24 | R_VRAM_RECT_BILINEAR));
+    glUniform1i(uv_mode, flags & (R_VRAM_RECT_24 | R_VRAM_RECT_BILINEAR | R_VRAM_RECT_SHARP));
+    glUniform2f(uv_scale, (float)(view_w > 0 ? view_w : targets[bound].w) / (float)w, (float)targets[bound].h / (float)h);
     glUniform1i(uv_vram, 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, vram_tex);
@@ -771,22 +969,48 @@ static void gl_vram_rect(int x, int y, int w, int h, int flags) {
 }
 
 static void gl_present(unsigned int fbo, int full_w, int full_h, int x, int y, int w, int h, int nearest,
-    const unsigned char *overlay, int ow, int oh) {
-    if (!ready || targets[0].fbo == 0) {
+    const unsigned char *overlay, int ow, int oh, int ov_x, int ov_w) {
+    const Target *t = &targets[0];
+    int box = 1;
+
+    if (!ready || t->fbo == 0) {
         return;
+    }
+    /* supersampling: a target an integer multiple of the rectangle is box-filtered down */
+    if (w > 0 && h > 0 && t->w % w == 0 && t->h % h == 0 && t->w / w == t->h / h && t->w / w > 1 && t->w / w <= 4) {
+        box = t->w / w;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     bound = -1;
+    ms.on = 0;
+    glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, full_w, full_h);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(x, full_h - y - h, w, h);
-    glBindTexture(GL_TEXTURE_2D, targets[0].color);
+    glBindTexture(GL_TEXTURE_2D, t->color);
     tex_params(nearest ? GL_NEAREST : GL_LINEAR);
-    quad(targets[0].color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
+    if (box > 1) {
+        glUseProgram(quad_prog);
+        glUniform1i(uq_box, box);
+        glUniform2i(uq_origin, x, full_h - y - h);
+        glUniform4f(uq_rect, -1.0f, 1.0f, 1.0f, -1.0f);
+        glUniform1i(uq_image, 0);
+        glUniform1i(uq_flip, 1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindVertexArray(empty_vao);
+        glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
+        glBindVertexArray(0);
+        glUniform1i(uq_box, 1);
+    } else {
+        quad(t->color, 1, -1.0f, 1.0f, 1.0f, -1.0f);
+    }
     if (overlay != NULL && ow > 0 && oh > 0) {
+        if (ov_w > 0 && ov_x >= 0 && ov_x + ov_w <= w) {
+            glViewport(x + ov_x, full_h - y - h, ov_w, h); /* (the OSD's 4:3 line in the middle) */
+        }
         glBindTexture(GL_TEXTURE_2D, overlay_tex);
         if (ow != overlay_w || oh != overlay_h) {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
@@ -804,6 +1028,12 @@ static void gl_present(unsigned int fbo, int full_w, int full_h, int x, int y, i
     glViewport(0, 0, full_w, full_h);
 }
 
+static void gl_finish(void) {
+    if (ready) {
+        glFinish();
+    }
+}
+
 const RenderBackend render_backend_gl = {
     "gl",
     gl_init,
@@ -813,8 +1043,12 @@ const RenderBackend render_backend_gl = {
     gl_blit,
     gl_vram_rect,
     gl_clear_depth,
+    gl_view,
+    gl_ms_begin,
+    gl_ms_resolve,
     gl_draw,
     gl_vram_view,
     gl_read_rgba,
     gl_present,
+    gl_finish,
 };

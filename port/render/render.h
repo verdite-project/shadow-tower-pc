@@ -36,8 +36,16 @@ typedef struct {
     const char *compare_dir; /* --render-compare: oracle vs native at 1x PS1 look, per picture */
     int compare_every;
     double compare_limit; /* the share of pixels allowed over one 5-bit step (default 0.03) */
-    const char *settings_path; /* --render-settings FILE (a stub: key = value lines) */
+    const char *settings_path; /* --render-settings FILE: the settings file (default: the data folder's
+                                  settings.ini in a session with a window; "none": no file) */
     float draw_distance;  /* scales the depth cue's far term (1: retail; the M2e option plugs in here) */
+    /* M2g, picture features (docs/M2_FEATURES.md); the PS1 look turns every one of them off */
+    int msaa;             /* samples of the 3D's multisampled target (0 or 1: off; 2, 4, 8), resolved before the 2D */
+    int supersample;      /* the picture is drawn at N times the output and box-filtered down (1: off) */
+    float aspect;         /* the picture's shape: 0 the window's when wider than 4:3 (Hor+), else this ratio
+                             (4/3: no widescreen) */
+    int window_w, window_h; /* the window's first size (headless: the offscreen picture's size) */
+    int fullscreen;       /* start in (desktop) fullscreen */
 } RenderSettings;
 
 extern RenderSettings render_settings;
@@ -92,6 +100,7 @@ typedef struct {
     r_u8 clip_empty;
     int base_rect[4];     /* R_BASE_VRAM: x, y, w, h (x in halfwords, w in pixels) */
     r_u8 base_24;         /* M2f: R_BASE_VRAM is a 24-bit display (the movies) */
+    r_u8 front_end;       /* M2g: a front-end program's record (its pictures are 4:3: pillarboxed) */
     r_u32 saved_id;       /* R_BASE_SNAPSHOT: the saved screen's number (render_saved) */
     /* M2e: VRAM as it was when the record closed, when a texture transfer came after it (the next
      * area's textures loading under the last picture): its pictures are drawn with this copy */
@@ -137,6 +146,8 @@ void render_walk_close(int own);
 /* which 3D drawer wrote the packet at `p` (render_rec_3d_begin/_end): 0 none (2D), 1 the scene, 2 the
  * hands; and the OT AddPrims linked ot2 into (render_note_add_prims) */
 int render_3d_owner(const void *p);
+/* M2g: the HUD records the open record's tick drew (render_rec_hud: *count of 20 bytes; 0: none) */
+const unsigned char *render_walk_hud(int *count);
 void render_ot_links(const void **ot0, const void **ot2_lo, const void **ot2_hi);
 /* the E1h word PutDrawEnv last set (the draw mode the walk starts from) */
 unsigned int render_draw_mode(void);
@@ -163,6 +174,8 @@ typedef struct {
     const RFrame *cur, *prev; /* prev may be NULL */
     float t;                  /* render_tick_factor (M2h interpolates with it; 1 until then) */
     const RenderSettings *settings;
+    float wide;               /* M2g: the picture's width over a 4:3 one's (Hor+: the world draws the blocks the
+                                 wider view sees); 1: 4:3 */
 } RDrawCtx;
 
 /* the primitives of one picture, before ordering */
@@ -217,6 +230,10 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out);
  * and returns how many; opaque_end gets, per layer, where the depth-written part ends */
 int render_order(const RDrawList *list, int ps1_look, int *order, int *layer_first, int *opaque_end);
 void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniforms *u);
+/* M2g: the same with the 3D layers (scene, under the hands, hands) drawn multisampled (`samples` > 1) and
+ * resolved before the 2D; the multisampled colour starts as clear_rgb, or (NULL) as the target's picture */
+void render_draw_out_ms(const RenderBackend *b, const RDrawOut *out, const RUniforms *u, int samples,
+    const float clear_rgb[3]);
 
 /* ---- presentation (render.c) ----------------------------------------------------------------- */
 

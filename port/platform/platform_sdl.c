@@ -111,8 +111,10 @@ static int create_gl(int hidden) {
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         window = SDL_CreateWindow(render_settings.mode == RENDER_NATIVE ? "Shadow Tower (native renderer)"
                                                                        : "Shadow Tower (M1 reference renderer)",
-            960, 720,
-            SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE));
+            render_settings.window_w > 0 ? render_settings.window_w : 1280,
+            render_settings.window_h > 0 ? render_settings.window_h : 720,
+            SDL_WINDOW_OPENGL | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE) |
+                (!hidden && render_settings.fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
         if (window == NULL) {
             continue;
         }
@@ -148,7 +150,10 @@ int platform_init(int flags) {
             }
         }
         sdl_up = 1;
-        if (create_gl(1) == 0 && present_gl_offscreen() == 0) {
+        /* (the offscreen picture: --window's size, else 640x480) */
+        if (create_gl(1) == 0 &&
+                present_gl_offscreen(render_settings.window_w > 0 ? render_settings.window_w : 640,
+                    render_settings.window_h > 0 ? render_settings.window_h : 480) == 0) {
             gl_ready = 1;
         } else {
             port_log("[platform] headless without a GL context (%s): frames are dumped from VRAM only\n",

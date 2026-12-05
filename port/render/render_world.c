@@ -408,9 +408,61 @@ static int m_ot_key(const MVertex *const *v, int n, int depth_bias) {
 static int *sel;
 static int sel_cap;
 
-static int select_blocks(const World *o, float draw_distance) {
+/* M2g: whether a block lies at least partly inside the native view: the PS1's 4:3 screen widened to
+ * `wide` (Hor+, around the screen's centre) and the near plane. A sphere around the block's mesh, in camera
+ * space, against the frustum's planes (conservative: only blocks wholly outside one plane are dropped). */
+static int block_in_view(const World *o, const RWorldBlock *b, float wide) {
     const RWorldView *w = o->w;
-    int n = w->n_blocks, total = w->n_blocks + (draw_distance > 1.0f ? w->n_extra : 0), i;
+    const RWorldMesh *m = &o->meshes[b->mesh];
+    const short (*q)[3] = (const short(*)[3])w->quarter[b->turn & 3];
+    double lo[3] = { 1e9, 1e9, 1e9 }, hi[3] = { -1e9, -1e9, -1e9 }, c[3], d[3], t[3], r = 0.0;
+    double h = w->h > 0 ? (double)w->h : 300.0, ox = (double)w->ofx / 65536.0, oy = (double)w->ofy / 65536.0;
+    double sx[2], sy[2];
+    int k, a;
+
+    if (m->n_vertices == 0) {
+        return 0;
+    }
+    for (k = 0; k < m->n_vertices; k++) {
+        const RWorldVec *v = mesh_vertex(o, m, (unsigned)k * 8u);
+        double p[3] = { v->x, v->y, v->z };
+
+        for (a = 0; a < 3; a++) {
+            lo[a] = p[a] < lo[a] ? p[a] : lo[a];
+            hi[a] = p[a] > hi[a] ? p[a] : hi[a];
+        }
+    }
+    for (a = 0; a < 3; a++) {
+        c[a] = (lo[a] + hi[a]) * 0.5;
+        r += (hi[a] - lo[a]) * (hi[a] - lo[a]) * 0.25;
+        d[a] = (double)b->cell[a] - (double)w->eye[a];
+    }
+    r = sqrt(r) + 64.0;
+    for (a = 0; a < 3; a++) {
+        t[a] = (double)w->view_t[a] +
+               ((double)w->view_m[a][0] * d[0] + (double)w->view_m[a][1] * d[1] + (double)w->view_m[a][2] * d[2] +
+                   (double)q[a][0] * c[0] + (double)q[a][1] * c[1] + (double)q[a][2] * c[2]) / 4096.0;
+    }
+    if (t[2] + r < 16.0) {
+        return 0; /* behind the near plane */
+    }
+    /* the screen's edges as slopes x/z, y/z: x in 160 -+ 160 * wide (the picture's centre stays at 160) */
+    sx[0] = (160.0 - 160.0 * wide - ox) / h;
+    sx[1] = (160.0 + 160.0 * wide - ox) / h;
+    sy[0] = (0.0 - oy) / h;
+    sy[1] = (240.0 - oy) / h;
+    /* a plane x = s z, its inside x >= s z (left) or x <= s z (right): the signed distance against r */
+    if ((t[0] - sx[0] * t[2]) / sqrt(1.0 + sx[0] * sx[0]) < -r || (sx[1] * t[2] - t[0]) / sqrt(1.0 + sx[1] * sx[1]) < -r ||
+            (t[1] - sy[0] * t[2]) / sqrt(1.0 + sy[0] * sy[0]) < -r || (sy[1] * t[2] - t[1]) / sqrt(1.0 + sy[1] * sy[1]) < -r) {
+        return 0;
+    }
+    return 1;
+}
+
+static int select_blocks(const World *o, float draw_distance, float wide) {
+    const RWorldView *w = o->w;
+    int more = draw_distance > 1.0f || wide > 1.0001f;
+    int n = w->n_blocks, total = w->n_blocks + (more ? w->n_extra : 0), i;
     long r, range;
 
     if (total > sel_cap) {
@@ -434,16 +486,17 @@ static int select_blocks(const World *o, float draw_distance) {
         const RWorldBlock *b = &o->blocks[i];
         long dx = (b->cell[0] - w->eye[0]) / 2048, dy = (b->cell[1] - w->eye[1]) / 2048, dz = (b->cell[2] - w->eye[2]) / 2048;
 
-        if (dx * dx + dy * dy + dz * dz <= range) {
+        /* M2g: within the range, and inside the native view (the widescreen picture sees past retail's wedge) */
+        if (dx * dx + dy * dy + dz * dz <= range && block_in_view(o, b, wide > 1.0f ? wide : 1.0f)) {
             sel[n++] = i;
         }
     }
     return n;
 }
 
-static void modern_world(const World *o, RDrawList *out, float draw_distance) {
+static void modern_world(const World *o, RDrawList *out, float draw_distance, float wide) {
     const RWorldView *w = o->w;
-    int n = select_blocks(o, draw_distance), i, total = 0, pass;
+    int n = select_blocks(o, draw_distance, wide), i, total = 0, pass;
     static int *firsts;
     static int firsts_cap;
     double view[3][3];
@@ -612,6 +665,6 @@ void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
     if (ctx->settings->ps1_look) {
         ps_world(&o, ctx->cur, out);
     } else {
-        modern_world(&o, out, ctx->settings->draw_distance);
+        modern_world(&o, out, ctx->settings->draw_distance, ctx->wide);
     }
 }

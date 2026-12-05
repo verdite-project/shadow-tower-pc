@@ -252,6 +252,23 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
         if (p->flags & R_PRIM_2D) {
             flags |= ctx->settings->filter_2d == RF_BILINEAR ? RGV_BILINEAR : RGV_NEAREST;
         }
+        /* M2g: where a screen-space primitive sits in a widescreen picture (R_ANCHOR_*): automatic is
+         * centred with the 3D, or across the whole width when it covers the screen's (fades, tints) */
+        if (p->space == R_SPACE_SCREEN) {
+            int anchor = p->anchor;
+
+            if (anchor == R_ANCHOR_AUTO) {
+                float lo = p->v[0].x, hi = p->v[0].x, sw = ctx->cur != NULL ? (float)ctx->cur->screen_w : 320.0f;
+
+                for (j = 1; j < (quad ? 4 : 3); j++) {
+                    lo = p->v[j].x < lo ? p->v[j].x : lo;
+                    hi = p->v[j].x > hi ? p->v[j].x : hi;
+                }
+                anchor = lo <= 0.0f && hi >= sw ? R_ANCHOR_STRETCH : R_ANCHOR_CENTRE;
+            }
+            flags |= (r_u16)((anchor == R_ANCHOR_LEFT ? 1 : anchor == R_ANCHOR_RIGHT ? 2 : anchor == R_ANCHOR_STRETCH ? 3 : 0)
+                             << RGV_ANCHOR_SHIFT);
+        }
         /* the texel rectangle the corners span (bilinear and the modern nearest stay inside it, so a face
          * never picks up its texture page neighbour) */
         for (j = 0; j < (quad ? 4 : 3); j++) {
@@ -297,19 +314,43 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
     }
 }
 
-void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniforms *u) {
+/* batches [from, to) of the out, with depth cleared before the hands' when they are in the range */
+static void draw_range(const RenderBackend *b, const RDrawOut *out, const RUniforms *u, int from, int to) {
     int hands = out->layer_first[R_LAYER_HANDS];
+
+    hands = hands < from ? from : hands > to ? to : hands;
+    if (hands > from) {
+        b->draw(out->verts, out->nverts, out->batches + from, hands - from, u);
+    }
+    if (out->layer_first[R_LAYER_HANDS] >= from && out->layer_first[R_LAYER_HANDS] < to &&
+            out->layer_first[R_LAYER_HANDS + 1] > out->layer_first[R_LAYER_HANDS]) {
+        b->clear_depth();
+    }
+    if (to > hands) {
+        b->draw(out->verts, out->nverts, out->batches + hands, to - hands, u);
+    }
+}
+
+void render_draw_out_ms(const RenderBackend *b, const RDrawOut *out, const RUniforms *u, int samples,
+    const float clear_rgb[3]) {
+    int first2d = out->layer_first[R_LAYER_2D];
 
     if (out->nbatches == 0) {
         return;
     }
-    if (hands > 0) {
-        b->draw(out->verts, out->nverts, out->batches, hands, u);
+    first2d = first2d > out->nbatches ? out->nbatches : first2d;
+    /* M2g: the 3D (the scene, the 2D under the hands, the hands) multisampled, resolved before the 2D */
+    if (samples > 1 && first2d > 0 && b->ms_begin != NULL && b->ms_begin(samples, clear_rgb) == 0) {
+        draw_range(b, out, u, 0, first2d);
+        b->ms_resolve();
+    } else {
+        draw_range(b, out, u, 0, first2d);
     }
-    if (out->layer_first[R_LAYER_HANDS + 1] > hands) {
-        b->clear_depth();
+    if (out->nbatches > first2d) {
+        draw_range(b, out, u, first2d, out->nbatches);
     }
-    if (out->nbatches > hands) {
-        b->draw(out->verts, out->nverts, out->batches + hands, out->nbatches - hands, u);
-    }
+}
+
+void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniforms *u) {
+    render_draw_out_ms(b, out, u, 0, NULL);
 }

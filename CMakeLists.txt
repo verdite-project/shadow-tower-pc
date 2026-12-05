@@ -664,12 +664,42 @@ if(ST_TEST_DISC)
         set_tests_properties(render_compare_fe_boot render_compare_fe_title render_compare_fe_optxt render_compare_fe_end
             PROPERTIES PASS_REGULAR_EXPRESSION
             "compare: [1-9][0-9]* pictures, 0 over the limit.*front end: [1-9][0-9]* pictures, 0 over")
+        # M2g: the comparison is the PS1 look at 1x whatever the picture features say: with widescreen, MSAA
+        # and supersampling asked for, the pause menu's run still matches (every feature off in the PS1 look)
+        add_test(NAME render_compare_features_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
+            --frames 900 --max-vblanks 8000 --window 1280x720 --msaa 8 --supersample 2 --render-filter 3point
+            --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_features_menu)
+        set_tests_properties(render_compare_features_menu PROPERTIES PASS_REGULAR_EXPRESSION
+            "compare: [1-9][0-9]* pictures, 0 over the limit")
+        # M2g: the pause menu and its pages shown natively at 16:9 (pillarboxed over the saved screen)
+        add_test(NAME render_native_dump_wide_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
+            --frames 900 --max-vblanks 8000 --renderer native --window 1280x720
+            --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide_menu --dump-every 100)
     endif()
     # M2f: the front end shown natively (movies 24-bit, the logo, the title), in modern at 3x
     add_test(NAME render_native_dump_fe COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
         --max-vblanks 900 --renderer native --render-scale 3 --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_fe
         --dump-every 100)
     set_tests_properties(render_native_dump_fe PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
+    # M2g, the picture features (docs/M2_FEATURES.md): play at 16:9 with 4x MSAA (the HUD at the edges);
+    # the front end at 21:9 (pillarboxed) with 2x supersampling, the 3-point filter and sharp pictures; a
+    # settings file read headless, with the command line over it (and a key it does not know, ignored)
+    add_test(NAME render_native_dump_wide COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 300 --max-vblanks 20000 --renderer native --window 1280x720 --msaa 4
+        --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide --dump-every 100)
+    set_tests_properties(render_native_dump_wide PROPERTIES PASS_REGULAR_EXPRESSION
+        "native: modern; msaa 4, supersample 1, aspect auto")
+    add_test(NAME render_native_dump_features COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --max-vblanks 900 --renderer native --window 640x360 --aspect 21:9 --supersample 2 --render-filter 3point
+        --render-filter-picture sharp --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_features --dump-every 100)
+    set_tests_properties(render_native_dump_features PROPERTIES PASS_REGULAR_EXPRESSION "vblank limit reached")
+    add_test(NAME render_settings_file COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --frames 60 --max-vblanks 20000 --render-settings ${CMAKE_SOURCE_DIR}/tools/state_tests/render_settings.ini
+        --msaa 2)
+    set_tests_properties(render_settings_file PROPERTIES PASS_REGULAR_EXPRESSION
+        "ignoring not_a_key = 1.*native: modern; msaa 2, supersample 1, aspect 1.778, scale 0, filter 3point / 2d bilinear / picture sharp, draw distance 2")
     # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
     # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
     add_test(NAME frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
@@ -743,6 +773,9 @@ if(ST_TEST_DISC)
     st_state_test(movies_native 400 900 "--start;str;--renderer;native")
     st_state_test(title_native 300 800 "--start;title;--renderer;native")
     st_state_test(optxt_native 300 900 "--start;optxt;--renderer;native")
+    # M2g: the same with the picture features on (16:9, 4x MSAA, 2x supersampling: presentation only)
+    st_state_test(area0_wide 1000 2000 "--skip-frontend;--renderer;native;--window;1280x720;--supersample;2")
+    st_state_test(title_wide 300 800 "--start;title;--renderer;native;--window;1280x720;--msaa;8")
     # an in-game state loaded anywhere in the front end (the program and overlay switch with it): in
     # the boot movie's first frames, in the opening movie with its XA, in the title
     st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")
