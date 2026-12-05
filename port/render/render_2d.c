@@ -237,7 +237,36 @@ static RPrim *add_prim(RDrawList *out, const R2DItem *it, r_u16 flags) {
     return p;
 }
 
-static void emit_item(const R2DItem *it, const r_u32 *w, RDrawList *out) {
+/* the PS1 samples a textured polygon at whole pixels: along an axis where the texture coordinate
+ * falls (a mirrored tile: the windows' frames), the row at the top takes texel v0 and the last
+ * texel taken is v1 + 1, never v1. Sampled at pixel centres at any scale (modern), the same span
+ * would give v0 - 1 .. v1: one texel off, and the bottom row from the neighbouring image in the
+ * page. So in modern a falling coordinate is moved up by one texel (the PS1 look samples as the
+ * PS1 does and needs no shift). */
+static void mirror_fix(RPrim *p, int nv) {
+    float x1 = p->v[1].x - p->v[0].x, y1 = p->v[1].y - p->v[0].y;
+    float x2 = p->v[2].x - p->v[0].x, y2 = p->v[2].y - p->v[0].y;
+    float u1 = p->v[1].u - p->v[0].u, v1 = p->v[1].v - p->v[0].v;
+    float u2 = p->v[2].u - p->v[0].u, v2 = p->v[2].v - p->v[0].v;
+    float det = x1 * y2 - x2 * y1, dudx, dvdy;
+    int k;
+
+    if (det == 0.0f) {
+        return;
+    }
+    dudx = (u1 * y2 - u2 * y1) / det;
+    dvdy = (v2 * x1 - v1 * x2) / det;
+    for (k = 0; k < nv; k++) {
+        if (dudx < 0.0f) {
+            p->v[k].u += 1.0f;
+        }
+        if (dvdy < 0.0f) {
+            p->v[k].v += 1.0f;
+        }
+    }
+}
+
+static void emit_item(const R2DItem *it, const r_u32 *w, RDrawList *out, int ps1_look) {
     r_u32 mode = it->mode;
     int i = 0, n = it->nwords;
 
@@ -286,6 +315,9 @@ static void emit_item(const R2DItem *it, const r_u32 *w, RDrawList *out) {
                         p->v[k].b = p->v[0].b;
                     }
                 }
+                if (tex && !ps1_look) {
+                    mirror_fix(p, nv);
+                }
             }
             if (tex) {
                 mode = (mode & ~0x9ffu) | (tpage & 0x9ffu);
@@ -333,7 +365,6 @@ void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev
     static r_u32 cap;
     r_u32 i, n = 0;
 
-    (void)ctx;
     (void)prev; /* 2D does not move between ticks (M2h: nothing to interpolate) */
     if (chunk->size < sizeof *h) {
         return;
@@ -362,14 +393,14 @@ void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev
         const R2DItem *it = (const R2DItem *)(const void *)items[i];
 
         if (it->layer != R_LAYER_SCENE) {
-            emit_item(it, (const r_u32 *)(const void *)(it + 1), out);
+            emit_item(it, (const r_u32 *)(const void *)(it + 1), out, ctx->settings->ps1_look);
         }
     }
     for (i = n; i-- > 0;) {
         const R2DItem *it = (const R2DItem *)(const void *)items[i];
 
         if (it->layer == R_LAYER_SCENE) {
-            emit_item(it, (const r_u32 *)(const void *)(it + 1), out);
+            emit_item(it, (const r_u32 *)(const void *)(it + 1), out, ctx->settings->ps1_look);
         }
     }
 }

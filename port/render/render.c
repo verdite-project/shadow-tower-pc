@@ -651,6 +651,14 @@ void render_frame_shown(unsigned int n) {
     }
     if (render_settings.compare_dir != NULL && n % (unsigned int)render_settings.compare_every == 0) {
         compare_picture(n);
+    } else if (render_settings.compare_dir != NULL) {
+        /* the pictures between the compared ones are drawn too (not read back): a picture drawn over
+         * the last one (R_BASE_KEEP: the loading screen, the menus) needs the one before it */
+        int ow, oh;
+
+        if (render_latest() && gpu_display_rgba(pixels2, &ow, &oh)) {
+            draw_picture(1, ow, oh, 1, render_settings.draw_only, 0, render_displayed());
+        }
     }
     if (render_settings.mode == RENDER_NATIVE && port_options.dump_frames != NULL) {
         int every = port_options.dump_every > 0 ? port_options.dump_every : 1;
