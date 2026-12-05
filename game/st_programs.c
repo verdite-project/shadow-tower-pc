@@ -17,6 +17,7 @@
 #include <port/host.h>
 #include <port/images.h>
 #include <port/programs.h>
+#include <port/replay.h>
 
 enum {
     PROGRAM_STR,
@@ -63,7 +64,9 @@ _Noreturn void port_programs_run(void) {
         port_log("[programs] running ST.EXE\n");
         port_image_reset("st");
         port_st_bounds_init();
+        port_timing_st_start();
         st_main();
+        port_timing_st_end();
         program = *NEXT_PROGRAM_BYTE;
         port_log("[programs] ST.EXE returned; next program %d\n", program);
     }

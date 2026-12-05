@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <psyq/libc.h>
 #include <port/host.h>
+#include <port/replay.h>
 
 int printf(const char *format, ...) {
     va_list args;
@@ -49,7 +50,19 @@ char *index(char *s, char c) {
     }
 }
 
+/* ST's rand is the BIOS's (A(2Fh)), so the seed lives in the BIOS and is not
+ * reset when ST.EXE starts again. Its start value is the BIOS's: --rand-seed
+ * sets it (OpenBIOS, which tools/state-compare runs under PCSX-Redux, starts
+ * at 0). */
 static unsigned int rand_next = 1;
+
+unsigned int port_rand_state(void) {
+    return rand_next;
+}
+
+void port_rand_seed(unsigned int seed) {
+    rand_next = seed;
+}
 
 int rand(void) {
     rand_next = rand_next * 1103515245 + 12345;

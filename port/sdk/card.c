@@ -5,6 +5,7 @@
  */
 #include <kf/lib/null.h>
 #include <psyq/kernel.h>
+#include <port/replay.h>
 #include <port/stubs.h>
 
 void port_event_deliver(unsigned long desc, long spec);
@@ -25,6 +26,7 @@ long StartCARD(void) {
 }
 
 void _bu_init(void) {
+    port_timing_main('K', "_bu_init", 0);
     PORT_STUB();
 }
 

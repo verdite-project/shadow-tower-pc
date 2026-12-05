@@ -161,6 +161,8 @@ endforeach()
 list(APPEND ST_GAME_SOURCES game/units/st/rdata_bss_bounds.c)
 add_library(st_game OBJECT ${ST_GAME_SOURCES})
 st_game_target(st_game)
+# the timing replay counts the main loop's stages as the main thread enters them (port/sdk/timing.c)
+target_compile_options(st_game PRIVATE -finstrument-functions)
 # ST's main is called by the program state machine (port/platform/programs.c)
 set_source_files_properties(${ST_TU_DIR}/st_main.c PROPERTIES COMPILE_DEFINITIONS "main=st_main")
 
@@ -297,9 +299,12 @@ add_library(st_sdk STATIC
     port/sdk/pad.c
     port/sdk/press.c
     port/sdk/snd.c
+    port/sdk/timing.c
     game/st_creature_types.c
     game/st_overlay.c
     game/st_programs.c
+    game/st_state_watch.c
+    game/st_timing_stages.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
 st_game_target(st_sdk)
 
@@ -307,7 +312,10 @@ add_library(st_platform STATIC
     port/platform/disc.c
     port/platform/host.c
     port/platform/images.c
+    port/platform/input.c
     port/platform/memory.c
+    port/platform/state_out.c
+    port/platform/timing_load.c
     port/platform/stubs.c
     ${CMAKE_BINARY_DIR}/gen/image_table.c)
 target_include_directories(st_platform PUBLIC port/include)

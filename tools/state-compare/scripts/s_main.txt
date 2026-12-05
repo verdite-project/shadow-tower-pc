@@ -1,0 +1,10 @@
+1600 press START 30
+2300 press START 10
+2400 press START 10
+7040 press UP 90
+7190 press RIGHT 60
+7290 press UP 60
+7390 press LEFT 30
+7440 press R1 60
+7540 press L1 60
+8100 quit

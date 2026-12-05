@@ -22,6 +22,7 @@
 #include <port/disc.h>
 #include <port/host.h>
 #include <port/overlays.h>
+#include <port/replay.h>
 #include <port/stubs.h>
 #include "sdk.h"
 
@@ -66,11 +67,18 @@ static void lba_to_loc(unsigned int lba, CdlLOC *loc) {
     loc->track = 0;
 }
 
+/* a main-thread LIBCD call returns: with a timing trace, at its recorded vblank */
+static int returned(const char *name, int result) {
+    port_timing_main('E', name, 0);
+    return result;
+}
+
 int CdInit(void) {
+    port_timing_main('C', "CdInit", 0);
     sync_callback = ready_callback = read_callback = NULL;
     reading = sync_pending = read_pending = 0;
     drive_mode = 0;
-    return 1;
+    return returned("CdInit", 1);
 }
 
 int CdSetDebug(int level) {
@@ -104,6 +112,9 @@ static int command(u_char com, u_char *param, u_char *result) {
         }
         read_lba = setloc_lba;
         reading = 1;
+        /* the drive's acknowledge completes the command: LIBCD calls the sync callback
+         * (the PS1 trace has an S after every CdControlF(CdlReadN)) */
+        sync_pending = 1;
         break;
     case CdlPause:
     case CdlStop:
@@ -131,19 +142,24 @@ static int command(u_char com, u_char *param, u_char *result) {
 }
 
 int CdControl(u_char com, u_char *param, u_char *result) {
-    return command(com, param, result);
+    port_timing_main('C', "CdControl", com);
+    return returned("CdControl", command(com, param, result));
 }
 
 int CdControlF(u_char com, u_char *param) {
-    return command(com, param, NULL);
+    port_timing_main('C', "CdControlF", com);
+    return returned("CdControlF", command(com, param, NULL));
 }
 
 int CdControlB(u_char com, u_char *param, u_char *result) {
-    int ok = command(com, param, result);
+    int ok;
+
+    port_timing_main('C', "CdControlB", com);
+    ok = command(com, param, result);
 
     /* blocking: the command has completed by the time it returns */
     sync_pending = 0;
-    return ok;
+    return returned("CdControlB", ok);
 }
 
 CdlCB CdSyncCallback(CdlCB func) {
@@ -167,24 +183,39 @@ CdlCB CdReadCallback(CdlCB func) {
     return old;
 }
 
+/* With a timing trace (port/sdk/timing.c) a callback waits for its recorded vblank. */
 static void deliver_sync(void) {
     if (sync_pending) {
-        sync_pending = 0;
         if (sync_callback != NULL) {
             u_char result[8] = { 0x02 };
 
+            if (!port_timing_callback_due('S')) {
+                return;
+            }
+            sync_pending = 0;
+            port_timing_callback_enter();
             sync_callback(CdlComplete, result);
+            port_timing_callback_leave();
+        } else {
+            sync_pending = 0;
         }
     }
 }
 
 static void deliver_read(void) {
     if (read_pending) {
-        read_pending = 0;
         if (read_callback != NULL) {
             u_char result[8] = { 0x02 };
 
+            if (!port_timing_callback_due('D')) {
+                return;
+            }
+            read_pending = 0;
+            port_timing_callback_enter();
             read_callback(CdlComplete, result);
+            port_timing_callback_leave();
+        } else {
+            read_pending = 0;
         }
     }
 }
@@ -196,7 +227,9 @@ static void deliver_sector(void) {
     if (port_disc_read_raw(read_lba, sector) != 0) {
         reading = 0;
         if (ready_callback != NULL) {
+            port_timing_callback_enter();
             ready_callback(CdlDiskError, result);
+            port_timing_callback_leave();
         }
         return;
     }
@@ -206,13 +239,46 @@ static void deliver_sector(void) {
         return;
     }
     if (ready_callback != NULL) {
+        port_timing_callback_enter();
         ready_callback(CdlDataReady, result);
+        port_timing_callback_leave();
+    }
+}
+
+/* the next sector's data-ready callback is due (with a timing trace: its recorded vblank) */
+static int sector_due(void) {
+    unsigned char sub[RAW_BYTES];
+
+    if (!reading) {
+        return 0;
+    }
+    if (ready_callback == NULL) {
+        return 1;
+    }
+    /* an audio sector of a real-time read raises no callback */
+    if ((drive_mode & CdlModeRT) && port_disc_read_raw(read_lba, sub) == 0 && (sub[6] & 0x04)) {
+        return 1;
+    }
+    return port_timing_callback_due('R');
+}
+
+/* every callback that is due now (timing replay; port/sdk/timing.c) */
+void port_cd_deliver_due(void) {
+    deliver_sync();
+    deliver_read();
+    while (sector_due()) {
+        deliver_sector();
+        deliver_sync();
     }
 }
 
 void port_cd_vblank(void) {
     int i;
 
+    if (port_timing_active()) {
+        port_cd_deliver_due();
+        return;
+    }
     deliver_sync();
     deliver_read();
     for (i = 0; i < SECTORS_PER_VBLANK && reading; i++) {
@@ -223,6 +289,14 @@ void port_cd_vblank(void) {
 }
 
 int CdSync(int mode, u_char *result) {
+    const PortTimingEvent *e = port_timing_main('Q', NULL, 0);
+
+    if (e != NULL) {
+        if (result != NULL) {
+            result[0] = 0x02;
+        }
+        return e->a;
+    }
     if (mode == 0) {
         deliver_sync();
     }
@@ -253,7 +327,7 @@ int CdGetSector(void *madr, int size) {
     return 1;
 }
 
-int CdRead(int sectors, u_long *buf, int mode) {
+static int read_now(int sectors, u_long *buf, int mode) {
     unsigned int size = (mode & CdlModeSize1) ? 2340 : 2048;
     unsigned int skip = (mode & CdlModeSize1) ? 0 : 12;
     u_char *dst = (u_char *)buf;
@@ -274,7 +348,20 @@ int CdRead(int sectors, u_long *buf, int mode) {
     return 1;
 }
 
+int CdRead(int sectors, u_long *buf, int mode) {
+    port_timing_main('C', "CdRead", sectors);
+    return returned("CdRead", read_now(sectors, buf, mode));
+}
+
 int CdReadSync(int mode, u_char *result) {
+    const PortTimingEvent *e = port_timing_main('P', NULL, 0);
+
+    if (e != NULL) {
+        if (result != NULL) {
+            result[0] = 0x02;
+        }
+        return e->a;
+    }
     (void)mode;
     if (result != NULL) {
         result[0] = 0x02;
@@ -284,7 +371,7 @@ int CdReadSync(int mode, u_char *result) {
 }
 
 /* the file's position and size from the disc's ISO 9660 directory */
-CdlFILE *CdSearchFile(CdlFILE *fp, char *name) {
+static CdlFILE *search_file(CdlFILE *fp, char *name) {
     unsigned int lba;
     unsigned int size;
     const char *base = name;
@@ -307,4 +394,13 @@ CdlFILE *CdSearchFile(CdlFILE *fp, char *name) {
     }
     fp->name[i] = '\0';
     return fp;
+}
+
+CdlFILE *CdSearchFile(CdlFILE *fp, char *name) {
+    CdlFILE *found;
+
+    port_timing_main('C', "CdSearchFile", 0);
+    found = search_file(fp, name);
+    returned("CdSearchFile", 0);
+    return found;
 }

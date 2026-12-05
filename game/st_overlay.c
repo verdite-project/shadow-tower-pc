@@ -22,6 +22,7 @@
 #include <port/host.h>
 #include <port/images.h>
 #include <port/overlays.h>
+#include <port/replay.h>
 
 unsigned int port_frame_hook_calls;
 static AreaHook frame_hook;
@@ -30,6 +31,7 @@ static AreaHooks overlay_hooks;
 /* the current overlay's frame handler, counted: one call per main-loop frame */
 static void counted_frame_hook(void) {
     port_frame_hook_calls++;
+    port_state_capture();
     frame_hook();
 }
 

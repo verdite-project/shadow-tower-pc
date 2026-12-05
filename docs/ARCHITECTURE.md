@@ -105,14 +105,22 @@ Time is simulated: each `VSync` is one vertical blank (`port_vblank`), at
 which the work of the PS1's interrupt handlers runs: root counter events,
 the controllers and the CD drive. Nothing waits for real time.
 
+With `--timing` (the M0 comparison, `tools/state-compare/README.md`) the port
+replays a trace of the retail game's timing instead (`port/sdk/timing.c`):
+VSync returns, LIBCD calls and polls, CD callbacks and the game's vblank
+handler land on the PS1's vblanks. ST.EXE's units are compiled with
+`-finstrument-functions` so that an interrupt the PS1 took in the middle of
+a frame is delivered at the same main-loop stage (`game/st_timing_stages.c`);
+without a trace the hook returns at once.
+
 | Library | M0 |
 | --- | --- |
-| LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. `CdGetSector` starts at the start of the sector on each call, as the drive's buffer does when LIBCD asks it for the data again |
+| LIBCD | reads the disc image (`.cue`/`.bin`/`.iso`). The drive is stepped each vblank, 8 sectors per vblank (faster than the PS1's 2.5); XA audio sectors are skipped in real-time reads. As LIBCD does, the sync callback follows `CdlSeekL`, `CdlPause`/`CdlStop` and the acknowledge of a non-blocking `CdlReadN`/`CdlReadS`. `CdGetSector` starts at the start of the sector on each call, as the drive's buffer does when LIBCD asks it for the data again |
 | LIBETC | `VSync`, `ResetCallback`, `StopCallback` |
 | LIBAPI | events and root counter callbacks; card file calls fail (no card) |
 | LIBPAD | a digital pad with nothing pressed |
 | LIBGPU | VRAM transfers (`LoadImage`, `StoreImage`, `MoveImage`, `ClearImage`) on a 1024x512 buffer; drawing (`DrawOTag`, `DrawPrim`, `PutDrawEnv`, `PutDispEnv`) counted and dropped |
-| LIBSND, LIBSPU | silent stubs |
+| LIBSND, LIBSPU | silent: no voice sounds (`SsUtKeyOn` returns -1). The banks keep LIBSND's bookkeeping, which the game observes: `SsVabOpenHeadSticky` takes the first free slot, `SsVabTransBodyPartly` sends the body in `bufsize` parts and returns -2 until it is all sent |
 | LIBPRESS (MDEC) | stubs |
 | LIBGTE, DMPSX | the C GTE (`port/gte`): every COP2 command bit-exact, LIBGTE as literal translations of the retail routines. The game's DMPSX macros store into `POLY_*` members by name (`STGTE_HAVE_LIBGPU`), and `RCpoly*` link primitives into the OT with the same 24-bit link as `setaddr` (`stgte_prim_addr`, set by `ResetGraph`) |
 

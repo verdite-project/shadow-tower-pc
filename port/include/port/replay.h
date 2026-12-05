@@ -1,0 +1,65 @@
+/*
+ * Input replay and state capture for the M0 comparison with PCSX-Redux
+ * (tools/state-compare/README.md). Shared by game-side and host code: no host
+ * headers, no `long`.
+ */
+#ifndef PORT_REPLAY_H
+#define PORT_REPLAY_H
+
+/* --- input (port/platform/input.c) --- */
+
+/* Pad 1's buttons held at vblank `vblank` (active high, LIBPAD bit order:
+ * bit 0 SELECT .. bit 15 SQUARE), from the --input script; 0 without one or
+ * before the sync point. */
+unsigned int port_input_buttons(unsigned int vblank);
+/* the first main-loop frame: --input-sync's script frame is this vblank */
+void port_input_sync(unsigned int vblank);
+
+/* --- state capture (game/st_state_watch.c, port/platform/state_out.c) --- */
+
+/* called once per main-loop frame, before the area's frame handler */
+void port_state_capture(void);
+/* host side: opens the outputs (game side passes the group names and entity counts) */
+int port_state_enabled(void);
+void port_state_header(int groups, const char *const *names, const int *counts, unsigned int values);
+/* host side: one frame's hashes (one per group entity) and, inside --state-full's
+ * range, its values */
+void port_state_write(unsigned int frame, unsigned int vblank_rel, const unsigned int *hashes, int nh,
+    const unsigned int *values, int nv);
+
+/* --- timing replay (port/platform/timing_load.c, port/sdk/timing.c) --- */
+
+typedef struct {
+    char kind; /* V C c E K P Q R S D X H (timing_load.c) */
+    char name[15]; /* C/c/E/K: the SDK function */
+    int clock; /* vblanks since ST.EXE's main was entered */
+    int a; /* V: mode; C: command; P/Q: result; R/S/D/X: status; H: handler runs */
+    int b; /* R/S/D/X: the main-loop stage the interrupt came at (-1: in a wait) */
+    int main_before; /* main-thread events (V C E K P Q) before it */
+} PortTimingEvent;
+
+extern PortTimingEvent *port_timing_events;
+extern int port_timing_count;
+
+/* the replay is running (it stops when the game leaves the trace or the trace ends) */
+int port_timing_active(void);
+/* ST.EXE's main is entered: the ST clock starts */
+void port_timing_st_start(void);
+/* ST.EXE returned: the trace (one session) is over */
+void port_timing_st_end(void);
+/* a main-thread meeting with the PS1's timing: advances the clock to the
+ * recorded one and returns the event, or NULL when not replaying */
+const PortTimingEvent *port_timing_main(char kind, const char *name, int a);
+/* how many times the game's vblank handler runs in the vblank now starting (1 without a trace) */
+int port_timing_handler_runs(void);
+/* whether a callback of this kind may be delivered now (always without a trace) */
+int port_timing_callback_due(char kind);
+/* callbacks run inside these (main-thread events are not consumed there) */
+void port_timing_callback_enter(void);
+void port_timing_callback_leave(void);
+
+/* --- the BIOS rand() seed (port/sdk/libc.c) --- */
+unsigned int port_rand_state(void);
+void port_rand_seed(unsigned int seed);
+
+#endif

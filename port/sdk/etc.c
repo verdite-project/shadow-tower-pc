@@ -8,6 +8,7 @@
 #include <LIBETC.H>
 #include <port/host.h>
 #include <port/overlays.h>
+#include <port/replay.h>
 #include "sdk.h"
 
 void port_vblank(void) {
@@ -29,7 +30,8 @@ void port_vblank(void) {
  * the last VSync; VSync(-1) gives the vertical blanks so far, VSync(1) the
  * horizontal ones since the last (none here). */
 int VSync(int mode) {
-    int i;
+    static unsigned int last; /* the vblank the last wait returned at */
+    unsigned int target;
 
     if (mode < 0) {
         return (int)port_vblank_count;
@@ -37,9 +39,18 @@ int VSync(int mode) {
     if (mode == 1) {
         return 0;
     }
-    for (i = 0; i < (mode == 0 ? 1 : mode); i++) {
-        port_vblank();
+    /* With a timing trace, the vblank the PS1's wait returned at; otherwise the PS1's rule: the
+     * mode-th vblank after the last wait's, and at least the next one. */
+    if (port_timing_main('V', NULL, mode) == NULL) {
+        target = last + (unsigned int)mode;
+        if ((int)(target - port_vblank_count) < 1) {
+            target = port_vblank_count + 1;
+        }
+        while (port_vblank_count != target) {
+            port_vblank();
+        }
     }
+    last = port_vblank_count;
     return 0;
 }
 

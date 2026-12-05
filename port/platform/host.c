@@ -12,6 +12,8 @@
 #include <port/host.h>
 #include <port/stubs.h>
 
+void port_state_close(void);
+
 PortOptions port_options;
 unsigned int port_vblank_count;
 
@@ -85,6 +87,7 @@ _Noreturn void port_exit(int code, const char *why) {
         port_backtrace();
     }
     port_stubs_report();
+    port_state_close();
     fflush(stdout);
     fflush(stderr);
     exit(code);

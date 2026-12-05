@@ -21,6 +21,16 @@ typedef struct {
     int frames; /* stop after this many main-loop frames (0: never) */
     int max_vblanks; /* stop with an error after this many vblanks (0: never) */
     int verbose;
+    /* tools/state-compare: input replay and state capture (port/include/port/replay.h) */
+    const char *input; /* a PCSX-Redux drive script whose presses pad 1 replays */
+    int input_sync; /* the script frame of the first main-loop frame */
+    int input_delay; /* vblanks added to the mapping */
+    const char *state_out; /* per-frame state hashes */
+    int state_full_from, state_full_to; /* frames whose every value is written too (<state_out>.full) */
+    const char *timing; /* a timing trace to replay (port/sdk/timing.c) */
+    int timing_log; /* log every replayed event */
+    int has_rand_seed;
+    unsigned int rand_seed; /* the BIOS rand() seed at start */
 } PortOptions;
 
 extern PortOptions port_options;
