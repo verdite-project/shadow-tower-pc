@@ -149,7 +149,9 @@ port follows Sony's.
   port overrides the headers): `kf/lib/abi.h` (effect_spawn's variadic
   argument words, a pointer used as an integer address, pointers returned
   as `int`, a value returned in v0 without `return`, `ui_draw_image`'s CLUT
-  read through NULL as `KF_NULL_READ`, the card screen's busy waits as
+  and the FDAT overlays' `creature_choose_action` wake range (a creature
+  spawned dormant has no script on its first pass: areas 5, 9 and 14) read
+  through NULL as `KF_NULL_READ`, the card screen's busy waits as
   `KF_BUSY_WAIT`, one vblank per pass in the port) and
   `game/creature/creature_types_load.h` (the area file's creature type
   records hold 32-bit script offsets; the port converts them to its own

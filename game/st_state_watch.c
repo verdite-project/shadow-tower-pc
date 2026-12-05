@@ -157,3 +157,34 @@ void port_state_capture(void) {
     port_state_write(frame, port_vblank_count - vblank0, hashes, h, values, v);
     frame++;
 }
+
+/* --poke (port/platform/input.c): a byte of a watched group's entity, by the port's offset; only
+ * inside a watched leaf, so a schedule writes nothing the comparison does not see */
+static int same_name(const char *a, const char *b) {
+    while (*a != 0 && *a == *b) {
+        a++, b++;
+    }
+    return *a == *b;
+}
+
+int port_watch_poke(const char *group, int entity, unsigned int offset, unsigned int value) {
+    int g;
+    int l;
+
+    for (g = 0; g < WATCH_GROUP_COUNT; g++) {
+        const WatchGroup *grp = &watch_groups[g];
+
+        if (!same_name(grp->name, group) || grp->base == NULL || entity < 0 || entity >= grp->count) {
+            continue;
+        }
+        for (l = 0; l < grp->n; l++) {
+            const WatchLeaf *leaf = &watch_leaves[grp->first + l];
+
+            if (offset >= leaf->off && offset < leaf->off + (u32)leaf->size * leaf->run) {
+                ((u8 *)grp->base)[(u32)entity * grp->stride + offset] = (u8)value;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}

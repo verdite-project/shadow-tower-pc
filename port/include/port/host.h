@@ -27,6 +27,7 @@ typedef struct {
     const char *input_sync_list; /* one per ST.EXE session, comma-separated (port/platform/input.c) */
     const char *input_st_list; /* the script frames of each session's ST.EXE start, or NULL */
     int input_delay; /* vblanks added to the mapping */
+    const char *poke_list; /* --poke: byte writes at script frames (port/platform/input.c), or NULL */
     const char *state_out; /* per-frame state hashes */
     int state_full_from, state_full_to; /* frames whose every value is written too (<state_out>.full) */
     const char *timing; /* a timing trace to replay (port/sdk/timing.c) */
