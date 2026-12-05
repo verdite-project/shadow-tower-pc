@@ -9,7 +9,8 @@
  * whole native path (records -> emitter -> ordering -> GL) at 1x in the PS1 look, against the same
  * primitives drawn by the M1 oracle into VRAM, per case ("path"), with the comparison's tolerance:
  * at most 1% of pixels more than one 5-bit step off, coverage differences along edges aside.
- * Pictures of a failing case go to argv[1] (oracle, native, heat map).
+ * Pictures of a failing case go to argv[1] (oracle, native, heat map). Modern-only checks: MSAA, widescreen,
+ * texture filters, and decals over the wall they lie on (decal-zfight).
  */
 #include <math.h>
 #include <stdarg.h>
@@ -944,6 +945,191 @@ static void test_texture_filters(void) {
     CHECK(var[1] < var[0] * 0.5, "texture filters: texture AA averages a minified texture (%.0f, off %.0f)", var[1], var[0]);
 }
 
+/* decal-zfight (docs/M2_MODELS.md section 4): a wall (a world block) and an area object in front of the camera,
+ * drawn through the world and model emitters in modern. The object is a flat quad ("decal", like area 4's
+ * painted writing) or a box, `behind` units behind the wall's plane: the GTE pose's wobble puts a decal a unit or
+ * so behind the wall it lies on. A flat part is pulled toward the eye and drawn; a solid part is not, and a decal
+ * well behind the wall stays hidden. Returns the pixels the object changed in the picture (0: hidden). */
+static unsigned char decal_base[320 * 240 * 4];
+
+static void decal_quad_ft4(RWorldFT4 *f, int tpage, int clut, int code) {
+    memset(f, 0, sizeof *f);
+    f->uv0_clut = (r_u32)clut << 16 | 0;            /* u0, v0 = 0, 0 */
+    f->uv1_tpage = (r_u32)tpage << 16 | 63;         /* u1, v1 = 63, 0 */
+    f->uv2 = (r_u16)(63 << 8);                      /* u2, v2 = 0, 63 */
+    f->uv3 = (r_u16)(63 << 8 | 63);
+    f->code = (r_u8)code;
+    f->i0 = 0;
+    f->i1 = 8;
+    f->i2 = 16;
+    f->i3 = 24;
+}
+
+static int decal_scene(int object, int flat, int behind) {
+    static RDrawList list;
+    static RDrawOut out;
+    static const float black[3] = { 0, 0, 0 };
+    RenderSettings s;
+    RDrawCtx ctx;
+    RUniforms u;
+    RWorldView *w;
+    RWorldBlock *b;
+    RWorldMesh *me;
+    RWorldVec *v;
+    RModelPart *m;
+    size_t wsize;
+    int i, k, rw, rh, changed = 0;
+
+    port_hook_frame_begin();
+    /* the world: the eye at the origin looking down +z, one block whose mesh is a wall at z 3000 facing the eye */
+    wsize = sizeof *w + sizeof *b + sizeof *me + 4 * sizeof(RWorldVec) + sizeof(RWorldVec) + sizeof(RWorldFT4);
+    w = render_rec_alloc(R_EMIT_WORLD, R_ID(R_KIND_WORLD, 0, 0, 0), (r_u32)wsize);
+    memset(w, 0, wsize);
+    for (i = 0; i < 3; i++) {
+        w->view_m[i][i] = 4096;
+        w->bk[i] = 4096; /* (light: 128 * 1.0, neutral) */
+        w->rgb[i] = 128;
+        for (k = 0; k < 4; k++) {
+            w->quarter[k][i][i] = 4096; /* (the block has turn 0: only quarter[0] is used) */
+        }
+    }
+    w->h = 300;
+    w->ofx = 160 << 16;
+    w->ofy = 120 << 16;
+    w->depth_cue_near = 1;
+    w->depth_cue_far = 1 << 20;
+    w->n_blocks = 1;
+    w->n_meshes = 1;
+    w->blocks = sizeof *w;
+    w->pvs = w->meshes = (r_u32)(sizeof *w + sizeof *b);
+    w->size = (r_u32)wsize;
+    b = (RWorldBlock *)(void *)((unsigned char *)w + w->blocks);
+    b->id = 1;
+    me = (RWorldMesh *)(void *)((unsigned char *)w + w->meshes);
+    me->n_vertices = 4;
+    me->n_normals = 1;
+    me->n_ft4 = 1;
+    me->vertices = (r_u32)(w->meshes + sizeof *me);
+    me->normals = me->vertices + 4 * sizeof(RWorldVec);
+    me->faces = me->normals + sizeof(RWorldVec);
+    v = (RWorldVec *)(void *)((unsigned char *)w + me->vertices);
+    for (k = 0; k < 4; k++) {
+        /* (corners 0 1 / 2 3, the PS1's quad order, x growing with corner 0 to 1: this winding faces the eye) */
+        v[k].x = (short)(k & 1 ? 800 : -800);
+        v[k].y = (short)(k & 2 ? 600 : -600);
+        v[k].z = 3000;
+    }
+    v[4].z = -4096; /* the normal */
+    decal_quad_ft4((RWorldFT4 *)(void *)((unsigned char *)w + me->faces), TP15, 0, 0);
+    if (object) {
+        /* the object: a quad 800 x 400 (flat) or the same quad with its back corners 200 deeper (a box's side,
+         * not flat), its front `behind` units behind the wall, a semi-transparent 4-bit texture like the writing */
+        size_t msize = sizeof *m + 8 * sizeof(RWorldVec) + 8 * sizeof(RModelVertex) + sizeof(RWorldVec) + sizeof(RWorldFT4);
+
+        m = render_rec_alloc(R_EMIT_MODEL, R_ID(R_KIND_OBJECT, 5, 477, 0), (r_u32)msize);
+        memset(m, 0, msize);
+        m->drawer = R_MODEL_NCCS;
+        m->layer = R_LAYER_SCENE;
+        m->path = R_PATH_MODEL;
+        m->model = 477;
+        m->rgb[0] = m->rgb[1] = m->rgb[2] = 128;
+        m->h = 300;
+        m->ofx = 160 << 16;
+        m->ofy = 120 << 16;
+        m->far_z = 0x7fff;
+        for (i = 0; i < 3; i++) {
+            m->rt[i][i] = 4096;
+            m->bk[i] = 4096;
+        }
+        m->tr[2] = 3000 + behind;
+        m->n_vertices = flat ? 4 : 8;
+        m->n_normals = 1;
+        m->n_ft4 = 1;
+        m->vertices = sizeof *m;
+        m->screen = m->vertices + 8 * sizeof(RWorldVec);
+        m->normals = m->screen + 8 * sizeof(RModelVertex);
+        m->faces = m->normals + sizeof(RWorldVec);
+        m->size = (r_u32)msize;
+        v = (RWorldVec *)(void *)((unsigned char *)m + m->vertices);
+        for (k = 0; k < 8; k++) {
+            v[k].x = (short)(k & 1 ? 400 : -400);
+            v[k].y = (short)(k & 2 ? 200 : -200);
+            v[k].z = (short)(k < 4 ? 0 : 200);
+        }
+        v = (RWorldVec *)(void *)((unsigned char *)m + m->normals);
+        v->z = -4096;
+        decal_quad_ft4((RWorldFT4 *)(void *)((unsigned char *)m + m->faces), TP4, CLUT4, 2);
+    }
+    port_hook_frame_draw();
+    memset(&s, 0, sizeof s);
+    s.mode = RENDER_NATIVE;
+    s.draw_only = R_PATH_ALL;
+    s.filter_3d = RF_NEAREST;
+    s.filter_2d = RF_NEAREST;
+    s.draw_distance = 1.0f;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cur = render_latest();
+    ctx.t = 1.0f;
+    ctx.settings = &s;
+    ctx.wide = 1.0f;
+    list.path_mask = R_PATH_ALL;
+    render_build(&ctx, &list, &out);
+    if (render_backend_gl.begin(1, 320, 240, black) != 0) {
+        return -1;
+    }
+    memset(&u, 0, sizeof u);
+    u.screen_w = 320;
+    u.screen_h = 240;
+    u.proj.h = 300;
+    u.proj.ofs_x = 160;
+    u.proj.ofs_y = 120;
+    u.filter = RF_NEAREST;
+    u.aniso = 1;
+    u.near_z = 16;
+    u.far_z = 1048576;
+    u.wide = 1.0f;
+    render_draw_out_ms(&render_backend_gl, &out, &u, 4, black);
+    if (render_backend_gl.read_rgba(1, feat_px, sizeof feat_px, &rw, &rh) != 0 || rw != 320 || rh != 240) {
+        return -1;
+    }
+    if (!object) {
+        memcpy(decal_base, feat_px, sizeof decal_base);
+        return 0;
+    }
+    for (i = 0; i < 320 * 240; i++) {
+        changed += memcmp(&feat_px[i * 4], &decal_base[i * 4], 3) != 0;
+    }
+    return changed;
+}
+
+static void test_decal_depth(void) {
+    int wall, lit, flat_behind, flat_front, box_behind, flat_far, i;
+    VramRect r;
+
+    r.x = 0;
+    r.y = 0;
+    r.w = 1024;
+    r.h = 512;
+    render_backend_gl.upload_vram(vram_store, &r, 1);
+    CHECK(decal_scene(0, 0, 0) == 0, "decal: the wall alone drawn and read back");
+    for (wall = 0, i = 0; i < 320 * 240; i++) {
+        wall += decal_base[i * 4] + decal_base[i * 4 + 1] + decal_base[i * 4 + 2] > 0;
+    }
+    flat_front = decal_scene(1, 1, -2); /* (in front of the wall: drawn with or without the pull) */
+    flat_behind = decal_scene(1, 1, 1); /* a decal a unit behind its wall, as the GTE's pose puts area 4's writing */
+    box_behind = decal_scene(1, 0, 1);  /* a solid object a unit behind: hidden, as a solid in a wall is */
+    flat_far = decal_scene(1, 1, 60);   /* a flat object 60 units behind the wall: still hidden (no show-through) */
+    lit = flat_front;
+    printf("decal: wall %d pixels; the object changes %d in front, %d a unit behind (flat), %d a unit behind (solid), "
+           "%d 60 behind (flat)\n", wall, flat_front, flat_behind, box_behind, flat_far);
+    CHECK(wall > 100 * 100, "decal: the wall is drawn (%d pixels)", wall);
+    CHECK(lit > 1000, "decal: an object in front of the wall is drawn (%d pixels)", lit);
+    CHECK(flat_behind >= lit * 9 / 10, "decal: a flat part a unit behind its wall is drawn over it (%d of %d pixels)",
+        flat_behind, lit);
+    CHECK(box_behind == 0, "decal: a solid part behind the wall stays hidden (%d pixels)", box_behind);
+    CHECK(flat_far == 0, "decal: a flat part well behind the wall stays hidden (%d pixels)", flat_far);
+}
+
 static int gl_tests(void) {
     static const struct {
         int es, major, minor;
@@ -1007,6 +1193,7 @@ static int gl_tests(void) {
     test_widescreen();
     test_fills();
     test_texture_filters();
+    test_decal_depth();
     render_backend_gl.shutdown();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(window);

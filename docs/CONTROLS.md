@@ -11,7 +11,9 @@ menu's Controls tab) list, rebind and save all of it.
 | `game/st_controls.c` | Game side: the `player_update_look` hook (mouse look), the game's button assignment, `pad_state.held`, menu open (`lighting.paused == 1`), `--kbm-log` |
 | `game/render/st_render_world.c` | `port_controls_camera_captured()` as the tick's camera is recorded (the lead's bookkeeping) |
 | `port/render/render.c`, `render_interp.c` | The mouse lead on the interpolated camera (`render_camera_turn`) |
-| decomp `src/game/player/player_motion.c` | `KF_PORT_HOOK(player_update_look)`, retail-empty (decomp branch `acranon/port-hooks-kbm`) |
+| decomp `src/game/player/player_motion.c` | `KF_PORT_HOOK(player_update_look)`, retail-empty (decomp PR #32) |
+| decomp `src/game/menu/options.c`, `creature_book_draw.c` | `KF_PORT_HOOK(menu_page_flip)`, retail-empty: the two-page screens (decomp branch `acranon/port-hooks-menu-pages`) |
+| `port/ui/menu_controls.cpp` | The F1 menu's Controls tab: rebinding, keys bound to two actions highlighted |
 
 ## 1. Default controls
 
@@ -46,6 +48,20 @@ front end, dialogue and door scenes.
 - **Magic.** Retail casts a hand's spell with CIRCLE and then the hand's button within the combination window
   (`pad_read`, `PAD_COMBO_CAST_*`). `cast_right` and `cast_left` press CIRCLE first. They add the hand once the game
   has read CIRCLE (`pad_state.held`), and hold both while the key is down.
+- **Menus are found from the game's state.** Every screen that is not play gets the menu mapping, with no list of
+  screens: a nested menu loop (the main menu and its pages, the pause screen, the memory card screens, game over,
+  the end-game and save prompts) stops calling `player_update_look`, and so do the shops (`VIEWER_STATE_SHOP`),
+  scripted scenes and warps (`VIEWER_STATE_SCRIPTED`), the pick-up view and the front end (another program). The
+  main menu and the pause screen also set `lighting.paused` to 1, so they count as menus from their first frame.
+  W/S/A/D and the arrows are the d-pad there.
+- **Two-page screens.** The area list (Space, TRIANGLE, in the main menu: location, Cunes, items, creatures, time,
+  then the list of areas) and a creature's entry in the creature book have two pages, flipped by L1 and R1, and
+  read no LEFT or RIGHT; the arrow they draw points at the other page. There the left and right keys (A, D, Q, E,
+  the arrows: whatever gives LEFT or RIGHT) press L1 and R1 instead, so A/D flip the pages and W/S scroll the area
+  list. The screens are marked in the decomp by `KF_PORT_HOOK(menu_page_flip)` where their loop reads L1 and R1
+  (retail-empty); the keyboard uses the page mapping while that hook ran in the last 6 vblanks. The equip info
+  screen also flips pages with L1/R1 but moves its cursor with LEFT/RIGHT, so it keeps Z/C for its pages. A gamepad
+  is unchanged everywhere.
 - **Changing modes.** A key or button held while play starts or stops is ignored until it is let go, but only if
   its buttons differ between the two modes (A, Escape, the mouse buttons, the magic keys). The key that closed a
   menu does not act in play. A click in play does not confirm in the menu it opened. W held across a load or a
@@ -54,6 +70,13 @@ front end, dialogue and door scenes.
   their buttons are ORed with the keyboard's. These keys also stay as they were: F2/F4/F5/F6/F7/F9/F10 (save
   states, quick saves, teleport), F11 and Alt+Enter (full screen), and Tab (fast forward). Alt+Enter never presses
   START.
+- **Tab, fast forward.** Held, the game runs as fast as it can, showing a picture every 8th vblank, and pacing
+  starts again from the moment it is let go. It was barely faster than normal before (pace() set the vblank count
+  the every-8th test read back to 0 at each fast vblank, so every picture was shown and the swap held the game to
+  the display's rate), which is why a tap only made the picture stutter; it now counts its own vblanks. The
+  Controls tab's help text mentions it. It is not rebindable.
+- **The Controls tab** highlights a key or button bound to more than one action (each press does both, e.g.
+  interact = E with turn_right = E), with a tooltip naming the other actions.
 
 ## 2. Settings (`settings.ini`, `[controls]`)
 
@@ -195,11 +218,16 @@ The controls' host state (what is held, the movement waiting) is not in a save s
   - at a simulated 240 Hz the lead's picture at the mouse's vblank is already at 105.0 degrees (90 without).
 - `state_kbm` and `state_kbm_highfps`: save-state round trips across the same events (the loaded run replays them
   from the state's vblank).
+- `kbm_menus` (events in `tools/kbm/menu_events.txt`; `--kbm-log` also prints the keyboard's pad bits and the
+  mode each time they change, `[kbm] vblank V pad XXXX play|menu`): Escape opens the main menu, Space its area
+  list; there D is R1 (the list shown), S is DOWN, A is L1; Backspace goes back, where D is RIGHT again and S
+  moves the cursor; Escape closes the menu and W walks. `state_kbm_menus`: a save-state round trip saved with the
+  area list open.
 - `kbm_input_look` (comparison build): an `--input` script's `look` lines turn the view.
 
 ## 6. Notes for later
 
 - Recording a session to an `--input` script (presses and looks) would make playtest bugs replayable. Everything
   needed is in place: the pad bits per vblank and the hook's take per tick.
-- The decomp hook (`acranon/port-hooks-kbm`, on decomp main 4c456c5a, decomp PR #32) is byte-identical to retail: the
-  43 hashes match decomp main's. The port's submodule points at that branch.
+- The decomp hooks (`player_update_look`, decomp PR #32; `menu_page_flip`, branch `acranon/port-hooks-menu-pages`)
+  are byte-identical to retail: the 43 hashes match decomp main's.

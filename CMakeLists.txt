@@ -820,6 +820,18 @@ st_disc_test(render_native_texture_defaults COMMAND shadowtower --disc ${ST_TEST
     --skip-frontend --frames 30 --max-vblanks 20000 --renderer native)
 set_tests_properties(render_native_texture_defaults PROPERTIES PASS_REGULAR_EXPRESSION
     "filter bicubic / 2d nearest / picture bilinear, sharpness 100, texture aa 4")
+# lighting (docs/M2_LIGHTING.md): every lighting feature on in the area 4-like dark cave of area 12 (sharp texels for
+# the deband, 4x MSAA under the look pass and the occlusion), and the defaults' line
+st_disc_test(render_native_dump_lighting COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --start st --teleport 12:1 --frames 200 --max-vblanks 20000 --renderer native --window 1280x720 --msaa 4
+    --render-filter sharp --ssao 60 --darkness 40 --fog-shape radial --vignette 30 --film-grain 20
+    --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_lighting --dump-every 100)
+set_tests_properties(render_native_dump_lighting PROPERTIES PASS_REGULAR_EXPRESSION
+    "lighting: smooth shading 1, texture deband 1, dither 1, fog radial, darkness 40, ssao 60, vignette 30, film grain 20.*main-loop frames")
+st_disc_test(render_native_lighting_defaults COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+    --skip-frontend --frames 30 --max-vblanks 20000 --renderer native)
+set_tests_properties(render_native_lighting_defaults PROPERTIES PASS_REGULAR_EXPRESSION
+    "lighting: smooth shading 1, texture deband 1, dither 1, fog planar, darkness 0, ssao 0, vignette 0, film grain 0")
 # the front-end programs, each on its way to the next: STR's boot movies to TITLE, TITLE's timeout
 # back to STR, the opening text to ST, the ending's two movies to TITLE (docs/FRONTEND_AND_MOVIES.md)
 st_disc_test(frontend_str COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --until-program title --max-vblanks 12000)
@@ -900,6 +912,8 @@ st_state_test(optxt_native 300 900 "--start;optxt;--renderer;native")
 # M2g: the same with the picture features on (16:9, 4x MSAA, 2x supersampling: presentation only)
 st_state_test(area0_wide 1000 2000 "--skip-frontend;--renderer;native;--window;1280x720;--supersample;2")
 st_state_test(title_wide 300 800 "--start;title;--renderer;native;--window;1280x720;--msaa;8")
+# lighting: the save-state round trip with every lighting feature on (the renderer never changes the game)
+st_state_test(area0_lighting 1000 2000 "--skip-frontend;--renderer;native;--window;1280x720;--ssao;80;--darkness;50;--fog-shape;radial;--vignette;40;--film-grain;30")
 # M2h: the same with in-between pictures at a simulated 240 Hz display (interpolated, and extrapolated)
 st_state_test(area0_highfps 1000 2000 "--skip-frontend;--renderer;native;--display-hz;240")
 st_state_test(combat_highfps 400 1000 "--skip-frontend;--teleport;20;--renderer;native;--display-hz;240;--extrapolate-camera;1"
@@ -950,6 +964,14 @@ st_disc_test(kbm_headless
 st_state_test(kbm 280 700 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt")
 st_state_test(kbm_highfps 280 700
     "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt;--renderer;native;--display-hz;240")
+# the keys in the menus (tools/kbm/menu_events.txt): the main menu's d-pad, and on its area list page (a two-page
+# screen, menu_page_flip) D and A flip the pages (R1, L1) and S scrolls; D is RIGHT again back in the main menu,
+# and W walks once it is closed. Then a save state round trip with the area list open.
+st_disc_test(kbm_menus COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/menu_events.txt --kbm-log --max-vblanks 960)
+set_tests_properties(kbm_menus PROPERTIES PASS_REGULAR_EXPRESSION
+    "vblank 401 pad 1000 menu.*vblank 501 pad 0800 menu.*vblank 541 pad 0040 menu.*vblank 621 pad 0400 menu.*vblank 661 pad 2000 menu.*vblank 701 pad 0020 menu.*vblank 741 pad 0040 menu.*vblank 787 pad 0000 play.*look yaw 3072 pitch 0 pos 262192 267712 258048 held 0010")
+st_state_test(kbm_menus 450 900 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/menu_events.txt")
 # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
 st_disc_test(state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
     --skip-frontend --max-vblanks 1002 --press 1000:F5)

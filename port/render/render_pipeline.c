@@ -409,8 +409,18 @@ void render_draw_out_ms(const RenderBackend *b, const RDrawOut *out, const RUnif
         return;
     }
     first2d = first2d > out->nbatches ? out->nbatches : first2d;
-    /* M2g: the 3D (the scene, the 2D under the hands, the hands) multisampled, resolved before the 2D */
-    if (samples > 1 && first2d > 0 && b->ms_begin != NULL && b->ms_begin(samples, clear_rgb) == 0) {
+    if (u->look.on && first2d > 0 && b->look_begin != NULL && b->look_begin(samples, clear_rgb) == 0) {
+        /* lighting (docs/M2_LIGHTING.md): the 3D at 10 bits, the scene's ambient occlusion before the 2D under the
+         * hands and the hands, then the look pass into the picture before the 2D */
+        int scene_end = out->layer_first[R_LAYER_UNDER_HANDS];
+
+        scene_end = scene_end < 0 ? 0 : scene_end > first2d ? first2d : scene_end;
+        draw_range(b, out, u, 0, scene_end);
+        b->look_scene(u);
+        draw_range(b, out, u, scene_end, first2d);
+        b->look_resolve(u);
+    } else if (samples > 1 && first2d > 0 && b->ms_begin != NULL && b->ms_begin(samples, clear_rgb) == 0) {
+        /* M2g: the 3D (the scene, the 2D under the hands, the hands) multisampled, resolved before the 2D */
         draw_range(b, out, u, 0, first2d);
         b->ms_resolve();
     } else {

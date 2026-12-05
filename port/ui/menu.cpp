@@ -153,6 +153,7 @@ const Choice filters_3d[] = {{"Bicubic (crisp, smooth)", "bicubic"}, {"Sharp (cr
                              {"Bilinear (soft)", "bilinear"}, {"3-point (the N64's)", "3point"},
                              {"Nearest (blocky texels)", "nearest"}};
 const Choice texture_aas[] = {{"Off", "1"}, {"2", "2"}, {"4", "4"}, {"8", "8"}, {"16", "16"}};
+const Choice fog_shapes[] = {{"Planar (the PS1's)", "planar"}, {"Radial (a sphere around you)", "radial"}};
 const Choice filters_2d[] = {{"Nearest", "nearest"}, {"Bilinear", "bilinear"}};
 const Choice filters_picture[] = {{"Nearest", "nearest"}, {"Bilinear", "bilinear"}, {"Sharp bilinear", "sharp"}};
 const Choice distances[] = {{"1x (the PS1's fog and range)", "1"}, {"1.5x", "1.5"}, {"2x", "2"}, {"3x", "3"},
@@ -208,6 +209,30 @@ const Row graphics_rows[] = {
      "How far the world is drawn; the fog moves out with it. 1x is the PS1's (the fog is part of the "
      "atmosphere). Creatures and objects keep the game's own range.",
      RowKind::choice, distances, COUNT(distances), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    // lighting (docs/M2_LIGHTING.md)
+    {nullptr, "Lighting and Shadows", "", RowKind::heading},
+    {"smooth_shading", "Smooth Shading",
+     "Round pillars and cave walls lit smoothly instead of in flat facets. Sharp corners stay sharp.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"texture_deband", "Smooth Painted Shadows",
+     "With Sharp or Nearest textures: the shadows painted into the textures ramp smoothly instead of in "
+     "steps; every texel stays crisp.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"dither", "Dither", "The 3D at 10 bits, dithered to the screen: no bands in dark gradients and fog.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"ssao", "Ambient Occlusion",
+     "Soft shadows in corners and at the foot of walls, pillars and creatures. 0 is off (the PS1's look).",
+     RowKind::slider, nullptr, 0, 0, 100, 5, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"darkness", "Deeper Shadows", "Darkens the shadows; black stays black, bright parts barely change. 0 is the PS1's.",
+     RowKind::slider, nullptr, 0, 0, 100, 5, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"fog_shape", "Darkness Shape",
+     "Planar: the PS1's darkness by depth. Radial: by distance from you, a sphere of light (darker at the "
+     "screen's edges).",
+     RowKind::choice, fog_shapes, COUNT(fog_shapes), 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
+    {"vignette", "Vignette", "Darker corners of the picture. 0 is off.", RowKind::slider, nullptr, 0, 0, 100, 5, "%d",
+     NEEDS_NATIVE | NEEDS_MODERN},
+    {"film_grain", "Film Grain", "Moving grain over the 3D. 0 is off.", RowKind::slider, nullptr, 0, 0, 100, 5, "%d",
+     NEEDS_NATIVE | NEEDS_MODERN},
 };
 
 const Row frame_rows[] = {

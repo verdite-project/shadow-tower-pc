@@ -21,6 +21,9 @@ typedef enum {
 enum {
     RENDER_DEBUG_NONE = 0,
     RENDER_DEBUG_VRAM, /* the VRAM store, 15-bit, over the picture */
+    RENDER_DEBUG_LIGHTING, /* lighting: the 3D's light and depth cue alone, on a mid-grey texture (modern) */
+    RENDER_DEBUG_ALBEDO,   /* lighting: the 3D's textures alone, unlit, no depth cue (modern) */
+    RENDER_DEBUG_OCCLUSION, /* lighting: the ambient occlusion alone (modern, ssao on) */
 };
 
 typedef struct {
@@ -65,6 +68,17 @@ typedef struct {
     int texture_aa;       /* the 3D's textures: at most N filtered samples over a pixel's footprint where it
                              covers more than a texel (distant and oblique faces; 1: off) */
     int sharpness;        /* filter sharp: 100 texels blend across one pixel (crispest) .. 0 (bilinear) */
+    /* lighting (docs/M2_LIGHTING.md); the PS1 look turns every one of them off */
+    int smooth_shading;   /* the world's flat-lit faces lit per corner from their neighbours' normals where the
+                             surface is curved (faceted pillars, caves); creases over 50 degrees stay sharp */
+    int texture_deband;   /* filters sharp and nearest: dark, low-contrast texel steps (the shadows painted into
+                             the 15-bit textures) blended smoothly; detail and edges stay crisp */
+    int dither;           /* the 3D drawn at 10 bits a channel and dithered to the 8-bit picture (no banding) */
+    int fog_radial;       /* the depth cue by the distance from the eye (a sphere of light) instead of camera z */
+    int darkness;         /* 0..100: deeper shadows (a toe curve: black stays black, mids and highlights kept) */
+    int ssao;             /* 0..100: ambient occlusion on the world (corners, pillar bases); 0: off */
+    int vignette;         /* 0..100: darker picture corners */
+    int film_grain;       /* 0..100: animated grain */
 } RenderSettings;
 
 extern RenderSettings render_settings;
