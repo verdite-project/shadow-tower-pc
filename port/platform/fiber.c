@@ -25,15 +25,23 @@
 #include <sys/mman.h>
 #endif
 
+#include <port/asan.h>
 #include <port/host.h>
 #include <port/savestate.h>
+#if PORT_ASAN
+#include <sanitizer/common_interface_defs.h>
+#endif
 
 #include "fiber.h"
 
 /* the game's stack: 4 MiB at a fixed address, with an uncommitted gap below it */
 #define GAME_STACK_SIZE 0x400000u
 #define GAME_STACK_GAP 0x10000u
+#if PORT_ASAN
+#define GAME_STACK_REGION ((uintptr_t)0x500100000000ull) /* clear of ASan's shadow (port/platform/memory.c) */
+#else
 #define GAME_STACK_REGION ((uintptr_t)0x100100000000ull)
+#endif
 
 static void *host_sp;  /* the host's stack pointer while the game runs */
 static void *game_sp;  /* the game's while the host runs */
@@ -184,7 +192,30 @@ __asm__(".pushsection .text\n"
         ".popsection\n");
 #endif
 
+static unsigned char *stack_bottom(void);
+
+#if PORT_ASAN
+/* ASan follows the switches (sanitizer/common_interface_defs.h): each side announces the stack it
+ * switches to and, once back, finishes the switch; the game's side learns the host's stack there. */
+static const void *host_stack_bottom;
+static size_t host_stack_size;
+#define ASAN_TO_GAME(fake) __sanitizer_start_switch_fiber(&(fake), stack_bottom(), GAME_STACK_SIZE)
+#define ASAN_TO_HOST(fake) __sanitizer_start_switch_fiber(&(fake), host_stack_bottom, host_stack_size)
+#define ASAN_BACK_ON_HOST(fake) __sanitizer_finish_switch_fiber((fake), NULL, NULL)
+#define ASAN_BACK_ON_GAME(fake) __sanitizer_finish_switch_fiber((fake), &host_stack_bottom, &host_stack_size)
+#else
+#define ASAN_TO_GAME(fake) ((void)0)
+#define ASAN_TO_HOST(fake) ((void)0)
+#define ASAN_BACK_ON_HOST(fake) ((void)0)
+#define ASAN_BACK_ON_GAME(fake) ((void)0)
+#endif
+
 void port_fiber_start(void) {
+#if PORT_ASAN
+    void *fake = NULL;
+
+    ASAN_BACK_ON_GAME(fake);
+#endif
     game_entry();
     port_exit(1, "the game's entry returned");
 }
@@ -263,11 +294,21 @@ void port_fiber_create(void (*entry)(void)) {
 }
 
 void port_fiber_to_game(void) {
+#if PORT_ASAN
+    void *fake = NULL;
+#endif
+    ASAN_TO_GAME(fake);
     port_fiber_swap(&host_sp, game_sp);
+    ASAN_BACK_ON_HOST(fake);
 }
 
 void port_fiber_to_host(void) {
+#if PORT_ASAN
+    void *fake = NULL;
+#endif
+    ASAN_TO_HOST(fake);
     port_fiber_swap(&game_sp, host_sp);
+    ASAN_BACK_ON_GAME(fake);
 }
 
 /* Host work the game asks for between vblanks (the quick saves' files and messages, the teleport's
@@ -308,4 +349,10 @@ int port_fiber_on_game(const void *here) {
 void port_fiber_state(PortStateIo *io) {
     PORT_STATE(io, game_sp);
     port_state_bytes(io, stack_bottom(), GAME_STACK_SIZE);
+#if PORT_ASAN
+    /* the loaded frames are not the ones whose redzones the shadow holds */
+    if (io->loading) {
+        port_asan_unpoison(stack_bottom(), GAME_STACK_SIZE);
+    }
+#endif
 }

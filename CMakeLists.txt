@@ -81,10 +81,28 @@ if(ST_STATE_COMPARE)
     add_compile_definitions(PORT_DRAW_CENSUS=1)
 endif()
 
+# The sanitizer builds (the *-asan presets, docs/SANITIZERS.md). With address, the port also tells ASan
+# about the PS1's memory: the arena, the Psy-Q heaps, the game's block heap, the scratchpad
+# (port/include/port/asan.h). Not for play: about three times slower.
 set(ST_SANITIZE "" CACHE STRING "Build with these sanitizers (-fsanitize=...), e.g. address,undefined")
+set(ST_ASAN OFF)
 if(ST_SANITIZE)
     add_compile_options(-fsanitize=${ST_SANITIZE} -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=${ST_SANITIZE})
+    if(ST_SANITIZE MATCHES "address")
+        set(ST_ASAN ON)
+        # a fake stack lives in ASan's heap, not on the game's fixed stack, which save states carry; the
+        # tour collects every finding of a run (halt_on_error=0), so ASan's checks may go on after one
+        add_compile_options(-fsanitize-address-use-after-return=never -fsanitize-recover=address
+            -fsanitize-ignorelist=${CMAKE_SOURCE_DIR}/tools/sanitizers/asan_ignorelist.txt)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/sanitizers/asan_ignorelist.txt)
+        if(WIN32)
+            # On COFF, ASan's dead-global stripping puts each global in a section of its own (.bss$name),
+            # which the linker sorts by name: the images' markers would no longer bound their objects'
+            # variables (the image_layout test). One metadata array instead keeps the link order.
+            add_compile_options("SHELL:-mllvm -asan-globals-live-support=0")
+        endif()
+    endif()
 endif()
 
 # ---- The decomp: pinned, unedited, compiled from the submodule -------------------------------------
@@ -368,6 +386,9 @@ add_library(st_sdk STATIC
     game/render/st_render_world.c
     game/render/st_render_model.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
+if(ST_ASAN)
+    target_sources(st_sdk PRIVATE game/st_asan_heap.c)
+endif()
 if(ST_STATE_COMPARE)
     target_sources(st_sdk PRIVATE port/sdk/timing.c game/st_state_watch.c game/st_timing_stages.c
         game/st_draw_census_cursor.c)
@@ -466,6 +487,7 @@ add_library(st_platform STATIC
     port/platform/savestate.c
     port/platform/state_file.c
     port/platform/stubs.c
+    $<$<BOOL:${ST_ASAN}>:${CMAKE_SOURCE_DIR}/port/platform/asan.c>
     $<TARGET_OBJECTS:st_gpu>
     $<TARGET_OBJECTS:st_render_core>
     port/render/render.c
@@ -485,6 +507,11 @@ if(ST_STATE_COMPARE)
     target_sources(st_platform PRIVATE game/st_frontend_watch.c)
 endif()
 target_include_directories(st_platform PUBLIC port/include)
+if(ST_ASAN)
+    # the UBSan suppressions the program's default options name (port/platform/asan.c)
+    set_property(SOURCE port/platform/asan.c APPEND PROPERTY COMPILE_DEFINITIONS
+        "ST_UBSAN_SUPPRESSIONS=\"${CMAKE_SOURCE_DIR}/tools/sanitizers/ubsan.supp\"")
+endif()
 target_include_directories(st_platform PRIVATE port/audio)
 # the save states' writer thread (port/platform/savestate.c)
 find_package(Threads REQUIRED)
@@ -497,6 +524,13 @@ target_link_libraries(shadowtower PRIVATE st_sdk st_gte st_mdec st_movie st_plat
 # the first definition takes every reference. The st_duplicates test allows only those.
 set(ST_ALLOWED_DUPLICATES game_exit_request overlay_area_hooks)
 target_link_options(shadowtower PRIVATE -Wl,--allow-multiple-definition)
+# The ASan build wraps the game's block heap (game/st_asan_heap.c): each call keeps the shadow in step
+if(ST_ASAN)
+    foreach(fn heap_init heap_alloc heap_free heap_compact heap_find_free heap_block_release heap_merge_free
+            heap_wait_loading heap_set_state heap_get_state heap_set_tag heap_get_tag heap_set_slot heap_get_slot)
+        target_link_options(shadowtower PRIVATE -Wl,--wrap=${fn})
+    endforeach()
+endif()
 # Linked at a fixed address (no ASLR): a save state holds pointers to the program's globals and
 # functions and return addresses into its code, so the same build must load at the same place each
 # run (port/platform/savestate.c, docs/SAVE_STATES.md).
@@ -887,4 +921,14 @@ if(ST_STATE_COMPARE)
         "--start;st;--input;${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt;--input-sync;1528")
     st_state_test(from_card 2000 2500 "--start;st" 1700 "--start;st;${card_input}")
     st_state_test(card 1700 2200 "--start;st;${card_input}")
+endif()
+
+# The sanitizer presets: a report does not end a test's run (the decomp's findings pending its pin,
+# tools/sanitizers/known.txt, would end the runs that reach them); the reports are in the logs, and
+# the sanitizer tour (docs/SANITIZERS.md) is what fails on a new one.
+if(ST_SANITIZE)
+    get_property(st_tests DIRECTORY PROPERTY TESTS)
+    # (UBSan's suppressions named here too: on Windows its runtime DLL does not see the program's defaults)
+    set_tests_properties(${st_tests} PROPERTIES ENVIRONMENT
+        "ASAN_OPTIONS=halt_on_error=0;UBSAN_OPTIONS=halt_on_error=0:print_stacktrace=1:suppressions=\"${CMAKE_SOURCE_DIR}/tools/sanitizers/ubsan.supp\"")
 endif()

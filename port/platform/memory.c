@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #endif
 
+#include <port/asan.h>
 #include <port/host.h>
 #include <port/memory.h>
 #include <port/savestate.h>
@@ -16,19 +17,63 @@
 /* Where the arena's 16 MiB block goes when it can: a fixed address, so that the pointers into main
  * RAM the game keeps in its globals mean the same in the next run of the same program, which save
  * states need (port/platform/savestate.c). Far from where the system puts anything by itself. */
+#if PORT_ASAN
+/* ASan's shadow memory on x86-64 Linux covers 0x00008fff7000..0x10007fff7fff: the ASan build puts the
+ * arena (and the game's stack, port/platform/fiber.c) at 0x5000'xxxx'xxxx instead, clear of the shadow
+ * and of ASan's allocator (0x6000'0000'0000), with the same pointer bits 32..47 rule (not 1, 2 or 3). */
+#define ARENA_FIXED ((uintptr_t)0x500000000000ull)
+#else
 #define ARENA_FIXED ((uintptr_t)0x100000000000ull)
+#endif
 static int arena_fixed;
+#if PORT_ASAN
+static unsigned char *port_asan_arena_window; /* the whole 16 MiB block */
+#endif
 
 unsigned char *port_main_ram;
 _Alignas(64) unsigned char port_scratchpad[PORT_SCRATCHPAD_BYTES];
 unsigned char port_mailbox[16];
 /* read where retail reads through a NULL pointer (kf/lib/abi.h, KF_NULL_READ) */
 const unsigned char port_null_page[64];
+/* where retail forms a record's address past its table's end and never reads through it (kf/lib/abi.h,
+ * KF_PAST_END_ADDRESS): nothing may read it; an ASan build poisons it (port_asan_init) */
+_Alignas(64) unsigned char port_unread_record[64];
 
 #ifndef _WIN32
-extern char __executable_start[];
+extern char __data_start[];
 extern char _end[];
 #endif
+
+void port_image_data_range(size_t *lo, size_t *hi) {
+#ifdef _WIN32
+    HMODULE self = GetModuleHandleA(NULL);
+    const IMAGE_NT_HEADERS *nt =
+        (const IMAGE_NT_HEADERS *)((const char *)self + ((const IMAGE_DOS_HEADER *)self)->e_lfanew);
+    const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+    size_t a = (size_t)-1, b = 0;
+    int i;
+
+    /* the writable sections that are mapped (.data with .bss, .tls, ...), not the discardable DWARF */
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, s++) {
+        if ((s->Characteristics & IMAGE_SCN_MEM_WRITE) && !(s->Characteristics & IMAGE_SCN_MEM_DISCARDABLE)) {
+            size_t start = (size_t)self + s->VirtualAddress;
+            size_t end = start + (s->Misc.VirtualSize > s->SizeOfRawData ? s->Misc.VirtualSize : s->SizeOfRawData);
+
+            a = start < a ? start : a;
+            b = end > b ? end : b;
+        }
+    }
+    if (b == 0) {
+        a = (size_t)self;
+        b = a + nt->OptionalHeader.SizeOfImage;
+    }
+    *lo = a;
+    *hi = b;
+#else
+    *lo = (size_t)__data_start;
+    *hi = (size_t)_end;
+#endif
+}
 
 #define WINDOW 0x1000000u /* an OT link holds 24 bits of an address */
 
@@ -49,25 +94,18 @@ void port_memory_init(void) {
      * placed where its low 24 bits are not those of the program's image, so that an ordering-table
      * link (24 bits of an address, port/gpu/gpu_link.c) names one place only: four slots of a
      * 16 MiB block, the first that does not meet the image. */
-    uintptr_t image_lo, image_hi;
+    size_t image_lo, image_hi;
     unsigned char *block;
     int slot;
 
+    port_image_data_range(&image_lo, &image_hi);
 #ifdef _WIN32
-    HMODULE self = GetModuleHandleA(NULL);
-    const IMAGE_NT_HEADERS *nt =
-        (const IMAGE_NT_HEADERS *)((const char *)self + ((const IMAGE_DOS_HEADER *)self)->e_lfanew);
-
-    image_lo = (uintptr_t)self;
-    image_hi = image_lo + nt->OptionalHeader.SizeOfImage;
     block = VirtualAlloc((void *)ARENA_FIXED, WINDOW, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     arena_fixed = block != NULL;
     if (block == NULL) {
         block = _aligned_malloc(WINDOW, PORT_MAIN_RAM_BYTES);
     }
 #else
-    image_lo = (uintptr_t)__executable_start;
-    image_hi = (uintptr_t)_end;
     block = mmap((void *)ARENA_FIXED, WINDOW, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (block == MAP_FAILED) {
         block = NULL;
@@ -96,7 +134,27 @@ void port_memory_init(void) {
         }
     }
     memset(port_main_ram, 0, PORT_MAIN_RAM_BYTES);
+#if PORT_ASAN
+    port_asan_arena_window = block;
+    port_asan_arena_reset();
+#endif
 }
+
+#if PORT_ASAN
+/* The arena poisoned but the overlay area: the game's heaps over it unpoison what they hand out
+ * (port/sdk/heap.c). Main RAM below the overlay area (the PS1's kernel and ST.EXE's own image), above
+ * the heap (its stack) and the rest of the 16 MiB block are never the game's to touch. */
+#define OVERLAY_AREA_OFFSET 0x10000 /* game/units/st/rdata_bss_bounds.c */
+#define FDAT_AREA_SIZE 0x43e0
+void port_asan_arena_reset(void) {
+    if (port_asan_arena_window == NULL) {
+        return;
+    }
+    port_asan_poison(port_asan_arena_window, WINDOW);
+    /* the disc reads whole sectors: up to the heap, which main() starts at the next 2 KB past it */
+    port_asan_unpoison(port_main_ram + OVERLAY_AREA_OFFSET, (FDAT_AREA_SIZE + 2047) & ~2047);
+}
+#endif
 
 int port_memory_fixed(void) {
     return arena_fixed;
@@ -104,6 +162,7 @@ int port_memory_fixed(void) {
 
 /* save states (port/include/port/savestate.h) */
 void port_memory_state(PortStateIo *io) {
+    /* (an ASan build copies around the shadow and puts it back after a load: port_asan_resync) */
     port_state_bytes(io, port_main_ram, PORT_MAIN_RAM_BYTES);
     PORT_STATE(io, port_scratchpad);
     PORT_STATE(io, port_mailbox);
