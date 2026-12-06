@@ -1004,6 +1004,21 @@ if(ST_STATE_COMPARE)
         --frames 400 --max-vblanks 8000)
     set_tests_properties(tablet_warp PROPERTIES PASS_REGULAR_EXPRESSION
         "FDAT_442\\.BIN \\(area 44\\).*FDAT_052\\.BIN \\(area 5\\).*reached 400 main-loop frames")
+    # the message dim (docs/M2_2D.md): an inscription in area 4 examined and closed (the save point warp puts the
+    # player in front of it); in modern the native renderer dims the screen behind its text card (about 127 pictures),
+    # with message_dim 0 or the PS1 look it does not (retail)
+    set(message_dim_run --disc ${ST_TEST_DISC} --headless --no-audio --start st --renderer native
+        --input ${CMAKE_SOURCE_DIR}/tools/state_tests/message_dim.txt --input-sync 1528
+        --poke "1700:viewer:0:628:4,1700:viewer:0:629:61,1700:viewer:0:630:63,1700:viewer:0:631:75,1700:viewer:0:632:60,1700:viewer:0:633:3,1700:viewer:0:634:192,1700:viewer:0:635:9,1700:viewer:0:636:60,1700:viewer:0:637:15,1700:viewer:0:638:178,1700:viewer:0:639:3,1701:viewer:0:43:1"
+        --max-vblanks 3600)
+    st_disc_test(message_dim_modern COMMAND shadowtower ${message_dim_run})
+    set_tests_properties(message_dim_modern PROPERTIES PASS_REGULAR_EXPRESSION
+        "FDAT_042\\.BIN \\(area 4\\).*message dim: 1[0-9][0-9] pictures")
+    st_disc_test(message_dim_retail COMMAND shadowtower ${message_dim_run} --message-dim 0)
+    st_disc_test(message_dim_ps1_look COMMAND shadowtower ${message_dim_run} --ps1-look)
+    set_tests_properties(message_dim_retail message_dim_ps1_look PROPERTIES
+        PASS_REGULAR_EXPRESSION "FDAT_042\\.BIN \\(area 4\\).*pictures: [0-9]+ presented"
+        FAIL_REGULAR_EXPRESSION "message dim:")
     # with the input replay (its state is in the comparison build's states): the menu open
     # (SELECT), then moved in after the state was saved
     st_state_test(menu 1000 1500

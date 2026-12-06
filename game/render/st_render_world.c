@@ -117,6 +117,13 @@ void port_hook_world_draw(const void *trans_arg) {
     /* M2g: the HUD's records as this tick drew them (world_render_frame drew the HUD just before; the
      * walk anchors their primitives to the edges of a widescreen picture) */
     render_rec_hud(hud_sprites, 46);
+    /* the message dim (docs/M2_2D.md): talk_show_message's card (talk_overlay_mode 2) fading in, shown or fading
+     * out (talk_overlay_state 2..4: CARD_SHOW_IN, CARD_SHOW, CARD_SHOW_OUT), the states in which
+     * talk_draw_overlay holds a spoken line's card (mode 0) over a dimmed screen. This tick's talk_draw_overlay
+     * runs after this hook and draws in these states (it may move 2 to 3 or 4 to 5 as it goes; it is never
+     * entered in 5) */
+    render_rec_message_dim(world_state.talk_overlay_mode == 2 && world_state.talk_overlay_state >= 2 &&
+                           world_state.talk_overlay_state <= 4);
     if (model == NULL || light == NULL) {
         return;
     }
