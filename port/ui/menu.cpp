@@ -978,7 +978,8 @@ extern "C" const char *menu_usage(void) {
            "  --ui-shot TAB@VBLANK[,...]  open the menu on TAB at that vblank and write the window's picture, the menu\n"
            "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too)\n"
            "  --ui-shot-dir DIR where --ui-shot writes (default .)\n"
-           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n";
+           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests);\n"
+           "                    controls.KEY: a [controls] key as the Controls tab changes it\n";
 }
 
 extern "C" int menu_init(void *sdl_window, void *sdl_gl_context, int es, int is_headless) {
@@ -1095,7 +1096,13 @@ extern "C" int menu_paused(void) {
 
 extern "C" void menu_vblank(void) {
     while (set_next < set_count && sets[set_next].vblank <= port_vblank_count) {
-        menu::menu_apply(sets[set_next].key, sets[set_next].value);
+        const char *key = sets[set_next].key;
+        if (std::strncmp(key, "controls.", 9) == 0) {
+            int r = menu::controls_apply(key + 9, sets[set_next].value);
+            port_log("[menu] %s = %s%s\n", key, sets[set_next].value, r == 0 ? "" : ": not a choice");
+        } else {
+            menu::menu_apply(key, sets[set_next].value);
+        }
         set_next++;
     }
     if (!ready || shot_next >= shot_count || shot_opened || port_vblank_count < shots[shot_next].vblank) {
