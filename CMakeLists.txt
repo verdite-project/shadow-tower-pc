@@ -746,11 +746,17 @@ if(ST_STATE_COMPARE)
         --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_features_menu)
     set_tests_properties(render_compare_features_menu PROPERTIES PASS_REGULAR_EXPRESSION
         "compare: [1-9][0-9]* pictures, 0 over the limit")
-    # M2g: the pause menu and its pages shown natively at 16:9 (pillarboxed over the saved screen)
+    # M2g: the pause menu and its pages shown natively at 16:9 (widescreen over the saved screen of play)
     st_disc_test(render_native_dump_wide_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
         --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
         --frames 900 --max-vblanks 8000 --renderer native --window 1280x720
         --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide_menu --dump-every 100)
+    # the pause menu at 16:9 keeps the widescreen world behind it, darkened as retail darkens its saved screen
+    # (cmake/menu_wide_check.cmake: the columns beside the 4:3 box against the play picture before SELECT)
+    st_disc_test(render_native_wide_menu_backdrop
+        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${CMAKE_BINARY_DIR}/test_render/wide_menu_backdrop
+            -DDISC=${ST_TEST_DISC} -DINPUT=${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt
+            -P ${CMAKE_SOURCE_DIR}/cmake/menu_wide_check.cmake)
 endif()
 # M2f: the front end shown natively (movies 24-bit, the logo, the title), in modern at 3x
 st_disc_test(render_native_dump_fe COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio

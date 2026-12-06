@@ -192,6 +192,46 @@ static void test_records(void) {
     CHECK(render_latest() == NULL && render_previous() == NULL, "reset");
 }
 
+/* M2g, the picture's shape in widescreen (render_record_pillar; docs/M2_FEATURES.md "Pillarboxed records"): a menu over
+ * the saved screen (R_BASE_SNAPSHOT) takes the saved screen's shape (the owner's 2026-12-05 report: the pause menu shrank
+ * the world behind it to 4:3); the 4:3 pictures stay pillarboxed */
+static void test_record_shape(void) {
+    RPrim p = quad_prim(0, 0, 320, 240, 32, 32, 32);
+    RFrame *play, *menu;
+
+    render_records_init();
+    CHECK(render_record_pillar(NULL, 0, 0) == 1, "shape: no record, 4:3");
+    port_hook_frame_begin(); /* a tick of play: the world */
+    memset(render_rec_alloc(R_EMIT_WORLD, R_ID(R_KIND_WORLD, 0, 0, 0), 64), 0, 64);
+    port_hook_frame_draw();
+    play = (RFrame *)render_latest();
+    play->screen_w = 320;
+    CHECK(render_record_pillar(play, 1, -1) == 0, "shape: play is widescreen");
+    port_hook_frame_begin(); /* a menu: 2D only */
+    render_rec_prim(R_ID(R_KIND_TEST, 1, 0, 0), &p);
+    port_hook_frame_draw();
+    menu = (RFrame *)render_latest();
+    menu->screen_w = 320;
+    menu->base = R_BASE_SNAPSHOT;
+    CHECK(render_record_pillar(menu, 1, 0) == 0, "shape: a menu over a saved picture of play is widescreen");
+    CHECK(render_record_pillar(menu, 0, 1) == 1, "shape: a menu over a 4:3 saved screen is pillarboxed");
+    CHECK(render_record_pillar(menu, 0, -1) == 1, "shape: a menu over the game's own copy (a state loaded in it) is 4:3");
+    menu->screen_w = 640;
+    CHECK(render_record_pillar(menu, 0, 0) == 1, "shape: a 640-wide menu page is pillarboxed");
+    menu->screen_w = 320;
+    menu->base = R_BASE_KEEP;
+    CHECK(render_record_pillar(menu, 0, 1) == 0 && render_record_pillar(menu, 1, 0) == 1,
+        "shape: drawn over the last picture: the last picture's shape");
+    CHECK(render_record_pillar(menu, -1, 0) == 1, "shape: over nothing: 4:3");
+    menu->base = R_BASE_CLEAR;
+    CHECK(render_record_pillar(menu, 0, 0) == 1, "shape: a cleared picture without the world (a card screen) is 4:3");
+    menu->base = R_BASE_VRAM;
+    CHECK(render_record_pillar(menu, 0, 0) == 1, "shape: a picture from VRAM (the loading picture) is 4:3");
+    play->front_end = 1;
+    CHECK(render_record_pillar(play, 0, 0) == 1, "shape: the front end is 4:3");
+    render_records_reset();
+}
+
 /* the message dim (docs/M2_2D.md): a record of an inscription's card (render_rec_message_dim) gets talk_draw_overlay's
  * hold, a subtractive 16 over the screen, as the first of its R_LAYER_2D items, in modern with message_dim on only */
 static int message_dim_case(int flag, int option, int ps1_look, RDrawList *l) {
@@ -1505,6 +1545,7 @@ int main(int argc, char **argv) {
     test_dirty_tiles();
     test_tick_factor();
     test_records();
+    test_record_shape();
     test_order();
     test_message_dim();
     test_interp();
