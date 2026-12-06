@@ -106,6 +106,8 @@ typedef struct {
     int mode;               /* a door or gate: params.door.mode (how it opens; a gate's 0xfe, 0xfd, 0xfb: scenery) */
     int type;               /* an object: its AreaObjectType index (the model it is drawn with) */
     int radius;             /* an object: its type record's body radius (collision_query) */
+    int no_use;             /* an object: its type record's use radius is 0, so object_find_usable never finds it: the
+                               player can neither examine it nor use an item (a key) on it (amap_object_fixed) */
     int found;              /* a door: the player has been through its doorway (the fog's walked marks; the host sets it:
                                a secret door shows once found) */
     int slot;               /* a key slot (amap_key_slots, port/automap/automap_markers.c): its index + 1; 0 none */

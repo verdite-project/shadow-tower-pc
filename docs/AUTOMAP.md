@@ -333,16 +333,35 @@ markers and their labels, then places them on the plan.
   radius, use radius, height, depth bias, shadow, push side) is the same for both, and the type numbers (the models)
   are not named. So the map keeps "Gate" for every kind 50 the data cannot tell apart (no per-type exception); the
   census lists every one with its type record for checking. Kinds that are split: 51 chests, 52 group gates, the
-  modes that only animate (scenery) and the raised plain gates (mechanisms).
-- **Mechanisms (M7).** A plain gate (mode under 0xf8: opened by examining it, shut again when the player leaves)
-  raised off every floor (none within 1536 of its height in its cell
-  or the cells around it) is not a way through but a thing the key works: area 6's hanging lamps (objects 10, 26-33,
-  type 114, the FIERY KEY, 2048 over their floor) and area 44's five. Labelled "Mechanism / Needs KEY" (still the
-  locked door's icon). The game opens it as any gate: `object_try_key` unlocks it (the key is kept: only keys 276 and
-  278 are used up, and only 276 calls the area's `item_used` hook), then `player_examine` plays its opening animation
-  with the gate's sounds, and it shuts again once the player is 8192 away. Nothing else reacts: not a group or item
-  gate, and area 6's script does not read them. Gates opened by a script, by themselves or held open (modes
-  0xf8-0xfc) stay gates however high they are (a raised one may be a real way, a drawbridge).
+  modes that only animate (scenery), the ones of use radius 0 nothing opens (props, below) and the raised plain
+  gates (mechanisms).
+- **Props nothing works (M7).** A door or gate (kinds 0, 1, 50, 51) whose type record's use radius
+  (`AreaObjectType.use_radius`) is 0 is never found by `object_find_usable` (`src/game/object/object.c`), the only
+  search both `player_examine` (`src/game/item/item.c`) and a key's Use (`item_use`, keys 272-280,
+  `src/game/item/item_use.c`) make: the player can neither examine it nor use a key on it (`objects_try_key`, which
+  offers a key to every entry, is never called). Unless it opens by itself (modes 249, 250), by the area's script (mode
+  0xf8, or the scripts' survey: `by_script`), by a key slot (`key_slots`) or with a group gate's group (its lock), nothing
+  in the game opens it: a prop, no marker, not even under the cheats (`amap_object_fixed`, both readers;
+  `PortAutomapThing.no_use`). All of them have mode 0 and lock 0 (area 28's all-zero parameters), and lock 0 read as
+  key 272, the FIERY KEY:
+  - area 28's four carts on the rails (objects 89, 90, 99, 111: type 200, radius 1500, use radius 0, swing step 0, its
+    model not animated) were "Locked gate / Key: FIERY KEY". The cart is solid (`object_find_in_reach` reads its radius,
+    whatever its state), never moves (nothing writes a kind 50's position, and its swing step 0 would leave an opening
+    at frame 0 for ever), and area 28's script (`src/maps/282_stone_cavern`) reads only object 26 and creatures 19 and
+    48-50;
+  - area 6's hanging lamps (objects 10, 26-33, type 114) and area 44's five (objects 1, 12-15, types 137, 139), which
+    M7 first took for mechanisms the FIERY KEY works (below).
+
+  The census lists each as "a prop nothing works": 18 over areas 6, 28 and 44 on the retail disc.
+- **Mechanisms (M7).** A plain gate (mode under 0xf8: opened by examining it, shut again when the player leaves) the
+  player can reach (use radius not 0) raised off every floor (none within 1536 of its height in its cell or the cells
+  around it) is not a way through but a thing the key works. Labelled "Mechanism / Needs KEY" (still the locked door's
+  icon). The game opens it as any gate: `object_try_key` unlocks it (the key is kept: only keys 276 and 278 are used
+  up, and only 276 calls the area's `item_used` hook), then `player_examine` plays its opening animation with the
+  gate's sounds, and it shuts again once the player is 8192 away. Gates opened by a script, by themselves or held open
+  (modes 0xf8-0xfc) stay gates however high they are (a raised one may be a real way, a drawbridge). The raised gates
+  M7 first found (area 6's lamps, area 44's five) are props of use radius 0 (above): on the retail disc no gate is such
+  a mechanism, and the only mechanism is area 27's coffin (the key slot's).
 - **Key slots (M7).** Some things are opened or worked by an item the player uses (the pause menu's Use) at a slot in
   the wall, not by a key in a lock. Area 27's crystal coffin (object 15, kind 50, type 167, mode 0xff, radius 0:
   `player_examine` never finds it, and nothing but the area's script opens it) was a "Gate". The slot is table A's
@@ -759,7 +778,9 @@ higher, coloured as follows:
   `automap_secret_door_cheat` (with secrets): #1 is a faint "Secret door / Looks like the wall: not found yet".
 - `st_automap_test` (M7): the notes (scenery skipped even with cheats; a secret door hidden, faint with secrets, a
   door once found or open; the shipped table well formed, with area 6's #14), the hazard markers
-  (`test_hazards`), and the fog's walked-through-a-gap test (`amap_fog_walked_near`).
+  (`test_hazards`), the fog's walked-through-a-gap test (`amap_fog_walked_near`), and the props (`test_props`: a
+  gate of use radius 0 has no marker even with every cheat; one in reach, one that opens by itself or by the script,
+  area 28's #26 and a group's member stay gates).
 - `automap_shot_native` and `automap_shot_oracle` take the full map and the minimap in area 12, at 1280x720 over
   the native renderer and at 800x600 over the oracle (the oracle's full map one level up, `--automap-level 1`).
 - `automap_off`: without `--automap` no plan is built and the map never opens.

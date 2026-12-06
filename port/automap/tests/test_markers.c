@@ -558,8 +558,9 @@ static void test_sequence_door(void) {
     free(p.seen);
 }
 
-/* M7: a gate locked with a key and raised off every floor (area 6's lamps hanging 2048 over theirs, type 114, the
- * FIERY KEY) is a mechanism the key works; the same gate standing on a floor stays a gate */
+/* M7: a gate locked with a key, that the player can reach (its type's use radius not 0), raised off every floor is a
+ * mechanism the key works; the same gate standing on a floor stays a gate (area 6's hanging lamps, first taken for
+ * this, are props nothing works: test_props) */
 static void test_mechanism(void) {
     PortAutomapPlan p;
     PortAutomapThing t = object(50, 2, 0);
@@ -585,6 +586,46 @@ static void test_mechanism(void) {
     CHECK(strcmp(m[0].text, "Mechanism") == 0, "unlocked: %s", m[0].text);
     free(p.layers);
     free(p.seen);
+}
+
+/* M7: a door or gate of use radius 0 (object_find_usable never finds it: no examine, no key) that nothing else opens
+ * is a prop: no marker, even with every cheat (area 28's carts on their rails, type 200, params all zero: "Locked gate /
+ * Key: FIERY KEY"). One that opens by itself (modes 249, 250) or by the area's script (0xf8, the scripts' survey: area
+ * 28's #26), one a group gate opens, and one the player can reach stay gates */
+static void test_props(void) {
+    PortAutomapThing t[2];
+    PortAutomapMarker m[2];
+    const int all = AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES | AMAP_CHEAT_SECRETS | AMAP_CHEAT_HINTS | AMAP_CHEAT_IDS;
+    int n;
+
+    t[0] = object(50, 2, 0); /* (lock 2: the test names item 274; the carts have 0, item 272) */
+    t[0].index = 99;
+    t[0].no_use = 1;
+    n = amap_markers_build(t, 1, 28, &names, all, m, 2);
+    CHECK(n == 0, "area 28's cart (#99, use radius 0, locked): no marker (%d: %s)", n, n ? m[0].text : "");
+    CHECK(amap_object_fixed(&t[0], t, 1, 28), "the cart is a prop");
+    t[0].no_use = 0;
+    n = amap_markers_build(t, 1, 28, &names, 0, m, 2);
+    CHECK(n == 1 && strcmp(m[0].text, "Locked gate\nKey: TEST KEY") == 0, "within reach: a locked gate (%s)",
+        n ? m[0].text : "");
+    t[0].no_use = 1;
+    t[0].mode = 249;
+    CHECK(!amap_object_fixed(&t[0], t, 1, 28), "one that opens by itself near the player stays a gate");
+    t[0].mode = 0xf8;
+    CHECK(!amap_object_fixed(&t[0], t, 1, 28), "one the script opens (mode 0xf8) stays a gate");
+    t[0].mode = 0;
+    t[0].index = 26;
+    CHECK(!amap_object_fixed(&t[0], t, 1, 28), "area 28's #26 (the script opens it) stays a gate");
+    t[0].index = 99;
+    t[0].lock = 0xf1;
+    t[1] = object(52, 255, 0);
+    t[1].link = 0xf1;
+    CHECK(!amap_object_fixed(&t[0], t, 2, 28), "a member of a group gate's group stays a gate");
+    t[1].link = 0xf2;
+    CHECK(amap_object_fixed(&t[0], t, 2, 28), "another group's gate: a prop");
+    t[0] = object(14, 255, 0);
+    t[0].no_use = 1;
+    CHECK(!amap_object_fixed(&t[0], t, 1, 28), "not a door or gate (a save point): never a prop");
 }
 
 /* M7: a key slot (key_slots: area 27's creature #48 takes item 303 and opens object #15, a gate of kind 50; table C
@@ -741,6 +782,7 @@ int test_markers_run(void) {
     test_versions();
     test_chest();
     test_mechanism();
+    test_props();
     test_key_slots();
     test_objects();
     test_items_and_creatures();

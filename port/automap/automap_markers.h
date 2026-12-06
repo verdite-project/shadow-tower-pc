@@ -60,6 +60,13 @@ int amap_key_slots(const AmapKeySlot **list);
 /* the key slot an entry of area `area` is (its index in the table), -1 none */
 int amap_key_slot(int area, int source, int index);
 
+/* whether object `t` of area `area` (among the area's `n` things) is a door or gate (kinds 0, 1, 50, 51) nothing in
+ * the game works: its type record's use radius is 0 (object_find_usable never finds it, so neither examining it nor
+ * using an item on it reaches it), it does not open by itself (modes 249, 250) or by the area's script (mode 0xf8, the
+ * scripts' survey), no key slot opens it and no group gate has its lock for a group. A prop: no marker. Area 28's
+ * carts on their rails (objects 89, 90, 99, 111, type 200: its params all zero, so "lock 0", the FIERY KEY) */
+int amap_object_fixed(const PortAutomapThing *t, const PortAutomapThing *things, int n, int area);
+
 /* the markers of `n` things of area `here` into out (at most max): their count. Creatures only with the creatures
  * cheat (people, who talk, always while they are there); items hidden until their gate opens only with the items
  * cheat; objects a script took out only with the secrets cheat (cheats: AMAP_CHEAT_*) */

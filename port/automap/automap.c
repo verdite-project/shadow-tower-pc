@@ -632,7 +632,7 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
 static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan) {
     static PortAutomapThing list[PORT_AUTOMAP_THINGS];
     static PortAutomapMarker marks[PORT_AUTOMAP_THINGS];
-    int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count, i, bad = 0, noted = 0;
+    int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count, i, bad = 0, noted = 0, fixed = 0;
 
     if (n < 0) {
         snprintf(line, size, "cannot read its objects");
@@ -646,11 +646,26 @@ static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan)
             port_log("[automap] area %02d: object #%d (type %d, kind %d) is scenery by the owner's notes: no marker\n",
                 area, list[i].index, list[i].type, list[i].kind);
             noted++;
+        } else if (amap_object_fixed(&list[i], list, n, area)) {
+            /* (a door or gate nothing works: its type's use radius is 0, and nothing else opens it) */
+            char key[24];
+
+            snprintf(key, sizeof key, list[i].lock < 0xf0 ? "key %d" : "lock %d",
+                list[i].lock < 0xf0 ? list[i].lock + 272 : list[i].lock);
+            port_log("[automap] area %02d: object #%d (type %d, kind %d, mode 0x%02x, %s, radius %d) is a prop nothing "
+                     "works: its type's use radius is 0 (no examine, no key) and nothing else opens it: no marker\n",
+                area, list[i].index, list[i].type, list[i].kind, list[i].mode, key, list[i].radius);
+            noted++;
+            fixed++;
         }
     }
     if (count != n - noted) {
-        port_log("[automap] area %02d: %d marked objects (%d scenery by the notes), %d markers\n", area, n, noted, count);
+        port_log("[automap] area %02d: %d marked objects (%d scenery by the notes or props), %d markers\n", area, n,
+            noted, count);
         bad = 1;
+    }
+    if (fixed > 0) {
+        port_log("[automap] area %02d: %d props nothing works (doors or gates of use radius 0)\n", area, fixed);
     }
     bad |= door_audit(area, list, marks, count, plan);
     for (i = 0; i < count; i++) {

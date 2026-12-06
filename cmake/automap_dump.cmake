@@ -29,7 +29,8 @@ endif()
 # 0-10), gates of modes 0xfe / 0xfd that only animate, have no marker,
 # its doors 7 and 9 (models facing along their way) are drawn across their doorways, and every marker of the area is
 # shown once its floors are seen (the run fails itself when a door's is not); area 4's creature 58 (table A's entries
-# 56-63 are the leaves of the doors of the event button) is the door of its passage 34, not a creature
+# 56-63 are the leaves of the doors of the event button) is the door of its passage 34, not a creature; area 6's
+# hanging lamps and area 28's carts (use radius 0: nothing works them) are props with no marker
 foreach(want "live area 12 markers: " "ways between areas: 0 with no way back"
         "area 01: object #15 (type 29, kind 50, mode 0xfe) only animates: scenery, no marker"
         "area 04: object #6 (type 32, kind 50, mode 0xfd) only animates: scenery, no marker"
@@ -39,7 +40,9 @@ foreach(want "live area 12 markers: " "ways between areas: 0 with no way back"
         "area 01 doors: 7, 2 turned across their doorway; 16 markers shown of 16 with the area seen; 7 scenery gates"
         "area 04: door creature #58 opens passage #34 (To HIDDEN REGION), its way out on the door"
         "4 doors of table A, 4 with their passage"
-        "area 06: gate object #31 (type 114, kind 50, mode 0x00, key 272, radius 512): no floor near its height: Mechanism"
+        "area 06: object #31 (type 114, kind 50, mode 0x00, key 272, radius 512) is a prop nothing works"
+        "area 28: object #99 (type 200, kind 50, mode 0x00, key 272, radius 1500) is a prop nothing works"
+        "area 28: 4 props nothing works (doors or gates of use radius 0)"
         "area 08: gate object #21 (type 17, kind 51, mode 0xfc, key 278, radius 512): on a floor: Locked chest"
         "area 06: gate object #20 (type 126, kind 51, mode 0xfc, lock 255, radius 1024): on a floor: Chest"
         "area 06: 256 floor cells deadly (the area's script kills the player there)")

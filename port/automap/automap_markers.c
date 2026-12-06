@@ -461,6 +461,32 @@ static const char *script_line(int area, int index) {
     return NULL;
 }
 
+/* params.door.mode of a door or gate that opens without the player: by itself near him (objects_update, state 0:
+ * DOOR_MODE_AUTO, DOOR_MODE_AUTO_STAY_OPEN) or by the area's script (0xf8: objects_load's state 11, the script's 12) */
+#define MODE_AUTO 249
+#define MODE_AUTO_STAY_OPEN 250
+#define MODE_BY_SCRIPT 0xf8
+
+int amap_object_fixed(const PortAutomapThing *t, const PortAutomapThing *things, int n, int area) {
+    int k;
+
+    if (t->source != PORT_AUTOMAP_THING_OBJECT || !t->no_use || t->slot != 0 ||
+        (t->kind != KIND_DOOR && t->kind != KIND_MODEL_DOOR && t->kind != KIND_GATE && t->kind != KIND_ITEM_GATE)) {
+        return 0;
+    }
+    if (t->mode == MODE_AUTO || t->mode == MODE_AUTO_STAY_OPEN || t->mode == MODE_BY_SCRIPT ||
+        script_line(area, t->index) != NULL || slot_opening(area, t->index) >= 0) {
+        return 0;
+    }
+    for (k = 0; k < n; k++) { /* (a group gate opens and shuts the doors and gates of its group: objects_update) */
+        if (things[k].source == PORT_AUTOMAP_THING_OBJECT && things[k].kind == KIND_GROUP_GATE &&
+            things[k].link == t->lock) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int amap_markers_secrets(int area, const unsigned char *records, int cheats, PortAutomapMarker *out, int max) {
     size_t i;
     int count = 0;
@@ -537,6 +563,9 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         case PORT_AUTOMAP_THING_OBJECT:
             if (!amap_object_marked(t->kind, t->mode) || note == AMAP_NOTE_SCENERY) {
                 continue; /* (scenery: the owner's notes say so where the data cannot, area 6's falling body) */
+            }
+            if (amap_object_fixed(t, things, n, here)) {
+                continue; /* (a prop nothing works: area 28's carts on their rails, type 200, were "Locked gate") */
             }
             if (slot_opening(here, t->index) >= 0) {
                 /* what a key slot opens (area 27's crystal coffin, a gate of the game's no examine opens): a
@@ -1006,8 +1035,9 @@ static int nearest_floor(const PortAutomapPlan *p, float x, int y, float z, floa
 }
 
 /* a gate raised off every floor: none in its cell or the cells around it within MECHANISM_CLIMB of its height (a lamp
- * hanging from the ceiling, as area 6's, type 114, locked with the FIERY KEY): not a way through but something a key
- * works. The game opens it as any gate (object_try_key unlocks it, player_examine plays its animation) */
+ * hanging from the ceiling): not a way through but something a key works. The game opens it as any gate (object_try_key
+ * unlocks it, player_examine plays its animation), if the player can reach it: area 6's hanging lamps (type 114) and
+ * area 44's five, first taken for these, have use radius 0 and are props (amap_object_fixed: no marker) */
 #define MECHANISM_CLIMB 1536
 /* params.door.mode from here: opened by a script, by itself, or held open (world_ids.h) */
 #define MODE_FIRST_SPECIAL 0xf8

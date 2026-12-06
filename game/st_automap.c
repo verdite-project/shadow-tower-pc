@@ -171,6 +171,7 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         }
         t->type = e->type;
         t->radius = vis_table_b.types[e->type].radius;
+        t->no_use = vis_table_b.types[e->type].use_radius == 0;
         slot_fields(t, area, 1);
     }
     /* table C: the ground items (0-31 the area's, 32-63 drops); NONE and PICKED_UP are not on the ground */
@@ -312,6 +313,10 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         t->type = rec[4] | rec[5] << 8;
         t->radius = t->type < 300 ? vis_table_b.types[t->type].radius
                     : t->type < 332 ? (types[(t->type - 300) * 24 + 4] | types[(t->type - 300) * 24 + 5] << 8) : 0;
+        /* (AreaObjectType.use_radius, at 6 of the record: object_find_usable's reach) */
+        t->no_use = t->type < 300   ? vis_table_b.types[t->type].use_radius == 0
+                    : t->type < 332 ? (types[(t->type - 300) * 24 + 6] | types[(t->type - 300) * 24 + 7]) == 0
+                                    : 0;
         t->x = rec[0] * 4096 + (s16)(rec[8] | rec[9] << 8);
         t->y = rec[1] * 4096 + (s16)(rec[10] | rec[11] << 8);
         t->z = rec[2] * 4096 + (s16)(rec[12] | rec[13] << 8);
