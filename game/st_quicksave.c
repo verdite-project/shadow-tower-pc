@@ -23,7 +23,6 @@
  */
 #include <kf/lib/types.h>
 #include <kf/lib/null.h>
-#include <string.h>
 #include <sys/types.h>
 #include <LIBGTE.H>
 #include <game/core/data.h>
@@ -95,7 +94,7 @@ typedef struct {
 static void area_rows_copy(AreaRows *rows, int area, int to_game) {
     struct {
         void *game, *copy;
-        size_t size;
+        unsigned int size;
     } row[] = {
         {game_progress.creatures_gone[area], rows->creatures_gone, sizeof(rows->creatures_gone)},
         {game_progress.ground_items_gone[area], rows->ground_items_gone, sizeof(rows->ground_items_gone)},
@@ -103,7 +102,7 @@ static void area_rows_copy(AreaRows *rows, int area, int to_game) {
         {game_progress.objects_unlocked[area], rows->objects_unlocked, sizeof(rows->objects_unlocked)},
         {game_progress.objects_finished[area], rows->objects_finished, sizeof(rows->objects_finished)},
     };
-    size_t i;
+    unsigned int i;
 
     for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
         if (to_game) {
