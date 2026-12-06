@@ -241,6 +241,7 @@ void render_build(const RDrawCtx *ctx, RDrawList *list, RDrawOut *out) {
 
     list->count = 0;
     list->dropped = 0;
+    list->build++;
     out->nverts = 0;
     out->nbatches = 0;
     if (ctx->cur != NULL) {

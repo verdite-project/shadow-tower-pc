@@ -142,6 +142,51 @@ faces of the world and of every model part compared for coplanar overlap within 
 pitching down by `look` lines) and fails a picture where the writing's red pixels drop under a
 quarter of those three pictures before and after: before the fix 15 pictures fail, after it none.
 
+**Doors (door-zfight, 2026-12-05).** A closed wooden door (model 131; the doors are creatures, slots
+of `vis_table_a`) stands in its doorway with its front in the plane of the doorway's own world faces:
+the door block's frame and, where the door is closed, the block's own picture of the closed door. The
+owner saw the door's frame replaced by a slightly offset copy (the block's faces) at a corridor's end
+and at the stairwell's door to the Solitary Region. Retail has the same flip: the world's OT key is a
+face's farthest corner, the model's its mean depth, and both land in the same few OT slots (119-121
+at 3,800), so the PS1 look and the oracle draw the doorway's faces over the door's frame in some views
+and the door in others, as the view turns (`pictures/` of the bug folder). Modern had it too, through
+the GTE pose's wobble: in a turn on the spot the door lay from 2.5 units in front of its doorway to
+1.1 behind it, and the doorway won the depth test in those pictures (the frame's right stile and top
+went missing for a picture). A whole door is not flat, so the decal rule did not take it.
+
+The fix extends the rule from flat parts to faces (`render_model.c`, `face_on_surface`): a face of a
+creature, area object or ground item that lies in an opaque world face of the picture (facing the
+same way within 6 degrees, every corner within 3 units of its plane, their boxes overlapping) is
+pulled toward the eye like a decal (`4 + z/512` units along the view ray: the picture does not move).
+The world is drawn before the models (`world_render_frame`), so its faces are in the draw list when
+the parts come; the list's opaque world faces are gathered once a picture (`RDrawList.build`) and each
+part tests only those near its box. Only faces lying in a world face move, into the open space in
+front of that face; the part's other faces keep their depth, so nothing shows through a wall: the
+`st_render_test` case now has a solid part whose front lies a unit behind the wall (drawn, as a door
+in its doorway) and the same part 8 units behind (hidden), with the flat cases as before. The PS1 look
+replays the OT and is unchanged (the owner's spots in the PS1 look: every picture identical).
+
+The sweep (the 36-area tour's 57 arrival points and both owner spots, the player turning on the spot,
+every 4th picture; and a scan of the stairwell, areas 0, 1, 40 and 41, from its six arrival points and
+the owner's spot by the Solitary Region's door, three full turns at three pitches, every 2nd picture;
+camera-space faces of the world and of every model part compared for coplanar overlap within 3 units):
+
+- before the fix, model faces from 3 units in front of to 3 behind a world face: the doors at the
+  owner's spots (model 131: from 3.5 in front to 2.9 behind its doorway in the stairwell, 3.0 to 1.3 at
+  the corridor's end), area 2's door (402, edge faces 1 unit inside the frame), areas 24 (303, up to
+  1.0 behind), 26 (392, 0.6), 27 (264, 0.7), 25 (415), 30 (308), 33 (322), 37 (131), 3 (454) and the
+  shops' 410 (areas 44 and 46, up to 1.6); the stairwell's arrival points showed no other door in a
+  world face (area 41's model 45 lies 12 units in front of its wall);
+- after it, no model face lies behind a world face within the band anywhere (each is pulled at least
+  4 units in front); the dumped pictures (every 40th of each tour leg, every 10th of each scan, 960x540)
+  are the same before and after within 24 levels but for the owner's two doors, where the frame's
+  stile and top come back in the turning views (`pictures/` of the bug folder): nothing pulled shows
+  through anything.
+
+`zspot_test.py` has the two doors (cover test, section 7): with the owner's view turning a little both
+passed before and after (the door was in front there); turning on the spot, before the fix the corridor's
+door lost to its doorway in 2 of 319 pictures and the stairwell's in 5 of 224, after it in none.
+
 Camera-space parts (`camera` set: effects with no view matrix) always use the PS1-look replay; they
 only appear when effects are drawn.
 
@@ -230,10 +275,12 @@ area banner over black at 100), dies, and the title shows from 125. Both are in
   with the VRAM the shop has already loaded; from 182 on the pictures are exact).
 - `st_render_test` (no disc, GL): a wall block and an area object through the world and model
   emitters in modern with 4x MSAA: a flat object a unit behind the wall's plane is drawn over it
-  (decal-zfight), a solid one a unit behind and a flat one 60 units behind stay hidden.
-- Local, not in ctest (the quick save is a player's): `tools/zspots/zspot_test.py --exe
-  out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder of zfight-decal-1205/>`
-  (section 4).
+  (decal-zfight), so is a solid one whose front lies a unit behind it (door-zfight); a solid one 8
+  units behind and a flat one 60 units behind stay hidden.
+- Local, not in ctest (the quick saves are a player's): `tools/zspots/zspot_test.py --exe
+  out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder holding zfight-decal-1205/ and
+  zfight-door-1205/>` (section 4): area 4's writing, and the two doors, each with the owner's view
+  turning a little (`door_look.txt`) and with the player turning on the spot (`door_turn.txt`).
 
 ## 8. Performance
 

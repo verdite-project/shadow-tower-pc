@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
-"""z-spots: views where the native renderer's depth test once lost a decal to the surface it lies on.
+"""z-spots: views where a model part lies in the plane of a world face and the two could fight.
 
-docs/M2_MODELS.md section 4 (decal-zfight). Each spot is a quick save (kept outside git: the save data
-is a player's; give its folder with --saves or ST_ZSPOTS), an --input script that turns the view, and a
-colour that only the decal has. The spot is played headless and silent with the native renderer
-(modern, 4x MSAA) and every picture is dumped; a picture fails when the decal's pixels drop to under a
-quarter of what the pictures three before and three after show (the decal vanished for a picture or two
-while the view moved a little: a depth fight), not when it leaves the screen.
+docs/M2_MODELS.md section 4 (decal-zfight, door-zfight). Each spot is a quick save (kept outside git: the
+save data is a player's; give its folder with --saves or ST_ZSPOTS) and an --input script that turns the
+view. The spot is played headless and silent with the native renderer (modern, 4x MSAA) and every picture
+is dumped. Two tests:
+
+- colour (decal-zfight): a colour only the decal has; a picture fails when the decal's pixels drop to under
+  a quarter of what the pictures three before and three after show (the decal vanished for a picture or
+  two while the view moved a little: a depth fight), not when it leaves the screen;
+- cover (door-zfight): the spot is played twice, the models alone (--draw-only model) and the world with
+  them; the share of the models' pixels the world leaves as they are is measured in every picture, and a
+  picture fails when it drops more than 2% under both its neighbours' (world faces in the model's plane won
+  for a picture: the door's frame lost to its doorway's), judged where the models cover at least 1% of the
+  picture and the neighbours show about as much of them (within 1.5 times: not where a model enters or
+  leaves the view).
 
     python tools/zspots/zspot_test.py --exe out/windows-clang-compare/shadowtower.exe \
         --disc "Shadow Tower (USA).cue" --saves E:/code/st-builds/bugs [--keep DIR] [spot...]
+
+The PS1 look and the oracle are not tested: they keep retail's OT order, where the door's frame and its
+doorway's faces take turns as the view moves.
 
 The program must be a comparison build (--input). Needs Pillow and numpy. Exit 0: every spot passed.
 """
@@ -26,7 +37,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # name: quick save (relative to the saves folder), input script (relative to this folder), main-loop frames,
-# the decal's colour test, the first picture to judge (after the area banner)
+# the test (the decal's colour, or "cover"), the first picture to judge (after the area banner)
 SPOTS = {
     "decal_area4": {
         "save": "zfight-decal-1205/quick1.stquick",
@@ -34,6 +45,39 @@ SPOTS = {
         "frames": 360,
         "colour": "red",  # the painted writing: red over grey-brown stone
         "from": 41,
+    },
+    # a closed wooden door at a corridor's end: door model 131 (a creature) against its doorway's world faces; the
+    # owner's view turning a little, then the player turning on the spot
+    "door_corridor_look": {
+        "save": "zfight-door-1205/spot1/quick1.stquick",
+        "input": "door_look.txt",
+        "frames": 460,
+        "colour": "cover",
+        "from": 100,
+    },
+    "door_corridor_turn": {
+        "save": "zfight-door-1205/spot1/quick1.stquick",
+        "input": "door_turn.txt",
+        "sync": 300000,
+        "frames": 480,
+        "colour": "cover",
+        "from": 100,
+    },
+    # the stairwell's door to the Solitary Region, close up: the same model against the closed door's block
+    "door_stairwell_look": {
+        "save": "zfight-door-1205/door2/quick1.stquick",
+        "input": "door_look.txt",
+        "frames": 460,
+        "colour": "cover",
+        "from": 100,
+    },
+    "door_stairwell_turn": {
+        "save": "zfight-door-1205/door2/quick1.stquick",
+        "input": "door_turn.txt",
+        "sync": 300000,
+        "frames": 480,
+        "colour": "cover",
+        "from": 100,
     },
 }
 
@@ -47,24 +91,68 @@ def decal_pixels(path, colour):
     raise ValueError(colour)
 
 
-def run_spot(name, spot, args, out):
-    save = os.path.join(args.saves, spot["save"])
-    if not os.path.exists(save):
-        print(f"{name}: SKIP (no {save})")
-        return None
-    os.makedirs(out, exist_ok=True)
+def play(spot, save, args, out, pictures, extra):
     data = os.path.join(out, "data")
     os.makedirs(data, exist_ok=True)
     env = dict(os.environ, ST_DATA_DIR=data)
     cmd = [os.path.abspath(args.exe), "--disc", args.disc, "--headless", "--no-audio", "--start", "st", "--quick-load", save,
            "--renderer", "native", "--window", "1280x720", "--msaa", "4", "--frames", str(spot["frames"]),
            "--max-vblanks", str(spot["frames"] * 4 + 2000), "--input", os.path.join(HERE, spot["input"]),
-           "--input-sync", "0", "--dump-frames", os.path.join(out, "pictures")]
-    with open(os.path.join(out, "log.txt"), "w") as log:
+           "--input-sync", str(spot.get("sync", 0)), "--dump-frames", os.path.join(out, pictures)] + extra
+    with open(os.path.join(out, f"log_{pictures}.txt"), "w") as log:
         rc = subprocess.call(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
-    pictures = sorted(glob.glob(os.path.join(out, "pictures", "*.png")))
+    found = sorted(glob.glob(os.path.join(out, pictures, "*.png")))
+    return rc, found
+
+
+def model_cover(model_path, full_path):
+    """the models' pixels (model alone) and the share of them the full picture shows as they are"""
+    a = np.asarray(Image.open(model_path).convert("RGB")).astype(int)
+    b = np.asarray(Image.open(full_path).convert("RGB")).astype(int)
+    m = a.sum(axis=2) > 0
+    n = int(m.sum())
+    if n < m.size // 100:
+        return n, None
+    return n, float(((np.abs(a - b).sum(axis=2) <= 6) & m).sum() / n)
+
+
+def run_cover(name, spot, save, args, out):
+    rc1, models = play(spot, save, args, out, "models", ["--draw-only", "model"])
+    rc2, full = play(spot, save, args, out, "pictures", ["--draw-only", "world,model"])
+    if rc1 != 0 or rc2 != 0 or not models or len(models) != len(full):
+        print(f"{name}: FAIL (exit {rc1}/{rc2}, {len(models)}/{len(full)} pictures; {out}/log_*.txt)")
+        return False
+    covers = [(os.path.basename(p),) + model_cover(p, q) for p, q in zip(models, full)]
+    bad, judged = [], 0
+    for i in range(max(spot["from"], 1), len(covers) - 1):
+        name_i, n, c = covers[i]
+        near = (covers[i - 1], covers[i + 1])
+        if c is None or any(x[2] is None or not (n / 1.5 <= x[1] <= n * 1.5) for x in near):
+            continue
+        judged += 1
+        if c < min(x[2] for x in near) - 0.02:
+            bad.append(f"{name_i} ({c:.3f})")
+    if bad:
+        print(f"{name}: FAIL: world faces covered the model in {len(bad)} of {judged} pictures: {' '.join(bad[:12])}")
+        return False
+    if judged == 0:
+        print(f"{name}: FAIL (no picture to judge)")
+        return False
+    print(f"{name}: ok ({judged} pictures judged, the model never lost to the world)")
+    return True
+
+
+def run_spot(name, spot, args, out):
+    save = os.path.join(args.saves, spot["save"])
+    if not os.path.exists(save):
+        print(f"{name}: SKIP (no {save})")
+        return None
+    os.makedirs(out, exist_ok=True)
+    if spot["colour"] == "cover":
+        return run_cover(name, spot, save, args, out)
+    rc, pictures = play(spot, save, args, out, "pictures", [])
     if rc != 0 or not pictures:
-        print(f"{name}: FAIL (exit {rc}, {len(pictures)} pictures; {out}/log.txt)")
+        print(f"{name}: FAIL (exit {rc}, {len(pictures)} pictures; {out}/log_pictures.txt)")
         return False
     first = spot["from"]
     counts = [decal_pixels(p, spot["colour"]) for p in pictures]

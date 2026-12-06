@@ -1040,11 +1040,13 @@ static void test_texture_filters(void) {
     CHECK(var[1] < var[0] * 0.5, "texture filters: texture AA averages a minified texture (%.0f, off %.0f)", var[1], var[0]);
 }
 
-/* decal-zfight (docs/M2_MODELS.md section 4): a wall (a world block) and an area object in front of the camera,
- * drawn through the world and model emitters in modern. The object is a flat quad ("decal", like area 4's
- * painted writing) or a box, `behind` units behind the wall's plane: the GTE pose's wobble puts a decal a unit or
- * so behind the wall it lies on. A flat part is pulled toward the eye and drawn; a solid part is not, and a decal
- * well behind the wall stays hidden. Returns the pixels the object changed in the picture (0: hidden). */
+/* decal-zfight and door-zfight (docs/M2_MODELS.md section 4): a wall (a world block) and an area object in front of
+ * the camera, drawn through the world and model emitters in modern. The object is a flat quad ("decal", like area
+ * 4's painted writing) or a box's front, `behind` units behind the wall's plane: the GTE pose's wobble puts a decal
+ * a unit or so behind the wall it lies on, and a closed door a unit behind its doorway's faces. A flat part is
+ * pulled toward the eye and drawn; a solid part's face lying in the wall (within 3 units) is pulled and drawn too,
+ * the rest of a solid part keeps its depth; a part well behind the wall stays hidden. Returns the pixels the
+ * object changed in the picture (0: hidden). */
 static unsigned char decal_base[320 * 240 * 4];
 
 static void decal_quad_ft4(RWorldFT4 *f, int tpage, int clut, int code) {
@@ -1198,7 +1200,7 @@ static int decal_scene(int object, int flat, int behind) {
 }
 
 static void test_decal_depth(void) {
-    int wall, lit, flat_behind, flat_front, box_behind, flat_far, i;
+    int wall, lit, flat_behind, flat_front, box_flush, box_behind, flat_far, i;
     VramRect r;
 
     r.x = 0;
@@ -1212,15 +1214,18 @@ static void test_decal_depth(void) {
     }
     flat_front = decal_scene(1, 1, -2); /* (in front of the wall: drawn with or without the pull) */
     flat_behind = decal_scene(1, 1, 1); /* a decal a unit behind its wall, as the GTE's pose puts area 4's writing */
-    box_behind = decal_scene(1, 0, 1);  /* a solid object a unit behind: hidden, as a solid in a wall is */
+    box_flush = decal_scene(1, 0, 1);   /* a solid object's face a unit behind: in the wall, as a door in its doorway */
+    box_behind = decal_scene(1, 0, 8);  /* a solid object 8 units behind: hidden, as a solid in a wall is */
     flat_far = decal_scene(1, 1, 60);   /* a flat object 60 units behind the wall: still hidden (no show-through) */
     lit = flat_front;
     printf("decal: wall %d pixels; the object changes %d in front, %d a unit behind (flat), %d a unit behind (solid), "
-           "%d 60 behind (flat)\n", wall, flat_front, flat_behind, box_behind, flat_far);
+           "%d 8 behind (solid), %d 60 behind (flat)\n", wall, flat_front, flat_behind, box_flush, box_behind, flat_far);
     CHECK(wall > 100 * 100, "decal: the wall is drawn (%d pixels)", wall);
     CHECK(lit > 1000, "decal: an object in front of the wall is drawn (%d pixels)", lit);
     CHECK(flat_behind >= lit * 9 / 10, "decal: a flat part a unit behind its wall is drawn over it (%d of %d pixels)",
         flat_behind, lit);
+    CHECK(box_flush >= lit * 9 / 10, "decal: a solid part's face a unit behind its wall is drawn over it (%d of %d pixels)",
+        box_flush, lit);
     CHECK(box_behind == 0, "decal: a solid part behind the wall stays hidden (%d pixels)", box_behind);
     CHECK(flat_far == 0, "decal: a flat part well behind the wall stays hidden (%d pixels)", flat_far);
 }

@@ -13,7 +13,8 @@
  *   switches between the fogged and unfogged drawers with its distance. Shadows and decals (flat
  *   object and item parts: writing, markings laid on a wall or floor) are pulled a few units toward
  *   the eye (along the view ray: the picture does not move) so they do not fight the surface they
- *   lie on (part_is_decal). The hands are their own layer (depth cleared first).
+ *   lie on (part_is_decal), and so are single faces lying in a world face (face_on_surface: a closed
+ *   door in its doorway). The hands are their own layer (depth cleared first).
  *
  * - PS1 look (--ps1-look, and the comparison with the oracle): a replay of the part drawers in
  *   integer arithmetic on the vertices as the face loops read them (screen x/y, z, p): NCLIP, the
@@ -518,6 +519,233 @@ static int part_is_decal(const Part *o) {
     return 1;
 }
 
+/* shadows, decals and faces lying in a world face are pulled toward the eye along the view ray (the picture
+ * does not move) so the depth test keeps them over the surface they lie on: 4 + z/512 units, several times the
+ * GTE pose's wobble (a unit at 3,300; it grows with the distance, as the depth buffer's step does) and far less
+ * than a wall's thickness */
+static void pull_to_eye(double *x, double *y, double *z) {
+    if (*z > 64.0) {
+        double s = (*z - (4.0 + *z / 512.0)) / *z;
+
+        *x *= s;
+        *y *= s;
+        *z *= s;
+    }
+}
+
+/* ---- door-zfight: model faces lying in a world face -------------------------------------------------- */
+
+/* A model's face can lie in the plane of a world face as well as a whole flat part can: a closed door (model
+ * 131, drawn as a creature: the doors are vis_table_a entries) stands in its doorway with its front in the plane
+ * of the doorway's own faces (the door block's frame and its picture of the closed door), within a unit or two.
+ * Retail draws whichever the OT puts last: the world's key is a face's farthest corner, a model's its mean, both
+ * land in the same few OT slots, and the order flips as the view turns (the PS1 look and the oracle show the
+ * doorway's faces over the door's frame in some views and the door in others). With the depth buffer the GTE
+ * pose's wobble decided: the door was up to 2.5 units in front of its doorway in some views and up to 1.1 behind
+ * in others, where the doorway won. So a face of a creature, area object or ground item that lies in a visible
+ * opaque world face (facing the same way, every corner within 3 units of its plane, overlapping it) is pulled
+ * toward the eye like a decal and stays over it. Only such faces move, by far less than a wall's thickness, into
+ * the open space in front of the world face they lie in: the part's other faces keep their depth, so nothing
+ * shows through a wall. The world is drawn before the models (world_render_frame: world_draw, then
+ * world_draw_creatures, world_draw_objects, world_draw_ground_items), so its faces are in the draw list when the
+ * parts come (the hands come before the world, but they are their own layer and not tested). */
+typedef struct {
+    float lo[3], hi[3];    /* the face's box, camera space */
+    double n[3], d;        /* its plane: n . p = d, n the unit normal of corners 0 1 2 (m_det's order) */
+} Surface;
+
+static Surface *surf;
+static int surf_n, surf_cap;
+static int *surf_near;
+static int surf_near_n, surf_near_cap;
+static const RDrawList *surf_list;
+static unsigned int surf_build;
+
+#define SURFACE_DIST 3.0       /* a face's corners at most this far from the world face's plane */
+#define SURFACE_COS 0.995      /* and its normal within about 6 degrees of the world face's */
+
+static int plane_of(const float *a, const float *b, const float *c, double n[3], double *d) {
+    double u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, w[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] }, l;
+
+    n[0] = u[1] * w[2] - u[2] * w[1];
+    n[1] = u[2] * w[0] - u[0] * w[2];
+    n[2] = u[0] * w[1] - u[1] * w[0];
+    l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(l > 1e-6)) {
+        return 0;
+    }
+    n[0] /= l;
+    n[1] /= l;
+    n[2] /= l;
+    *d = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
+    return 1;
+}
+
+/* the picture's opaque world faces (once a picture: the list's build count) */
+static void surfaces_collect(const RDrawList *out) {
+    int k, j, c;
+
+    if (surf_list == out && surf_build == out->build) {
+        return;
+    }
+    surf_list = out;
+    surf_build = out->build;
+    surf_n = 0;
+    for (k = 0; k < out->count; k++) {
+        const RPrim *p = &out->prims[k];
+        int nv = (p->flags & R_PRIM_QUAD) ? 4 : 3;
+        Surface *s;
+
+        if (p->path != R_PATH_WORLD || p->space != R_SPACE_VIEW || p->layer != R_LAYER_SCENE ||
+                (p->flags & (R_PRIM_SEMI | R_PRIM_NO_DEPTH))) {
+            continue;
+        }
+        if (surf_n == surf_cap) {
+            int cap = surf_cap ? surf_cap * 2 : 1024;
+            Surface *q = realloc(surf, (size_t)cap * sizeof *q);
+
+            if (q == NULL) {
+                return;
+            }
+            surf = q;
+            surf_cap = cap;
+        }
+        s = &surf[surf_n];
+        if (!plane_of(&p->v[0].x, &p->v[1].x, &p->v[2].x, s->n, &s->d)) {
+            continue;
+        }
+        for (c = 0; c < 3; c++) {
+            s->lo[c] = s->hi[c] = (&p->v[0].x)[c];
+        }
+        for (j = 1; j < nv; j++) {
+            for (c = 0; c < 3; c++) {
+                float x = (&p->v[j].x)[c];
+
+                s->lo[c] = x < s->lo[c] ? x : s->lo[c];
+                s->hi[c] = x > s->hi[c] ? x : s->hi[c];
+            }
+        }
+        surf_n++;
+    }
+}
+
+/* the world faces near a part (its camera-space box, grown by SURFACE_DIST): the candidates for its faces */
+static int surfaces_near(const MVertex *v, int n) {
+    float lo[3], hi[3];
+    int k, c;
+
+    surf_near_n = 0;
+    if (n <= 0 || surf_n == 0) {
+        return 0;
+    }
+    lo[0] = hi[0] = v[0].x;
+    lo[1] = hi[1] = v[0].y;
+    lo[2] = hi[2] = v[0].z;
+    for (k = 1; k < n; k++) {
+        const float p[3] = { v[k].x, v[k].y, v[k].z };
+
+        for (c = 0; c < 3; c++) {
+            lo[c] = p[c] < lo[c] ? p[c] : lo[c];
+            hi[c] = p[c] > hi[c] ? p[c] : hi[c];
+        }
+    }
+    for (k = 0; k < surf_n; k++) {
+        const Surface *s = &surf[k];
+
+        for (c = 0; c < 3; c++) {
+            if (s->lo[c] > hi[c] + SURFACE_DIST || s->hi[c] < lo[c] - SURFACE_DIST) {
+                break;
+            }
+        }
+        if (c < 3) {
+            continue;
+        }
+        if (surf_near_n == surf_near_cap) {
+            int cap = surf_near_cap ? surf_near_cap * 2 : 64;
+            int *q = realloc(surf_near, (size_t)cap * sizeof *q);
+
+            if (q == NULL) {
+                break;
+            }
+            surf_near = q;
+            surf_near_cap = cap;
+        }
+        surf_near[surf_near_n++] = k;
+    }
+    return surf_near_n;
+}
+
+/* the face lies in one of the part's nearby world faces */
+static int face_on_surface(const MVertex *const *v, int n) {
+    double fn[3], fd;
+    float lo[3], hi[3];
+    int k, j, c;
+
+    if (surf_near_n == 0 || !plane_of(&v[0]->x, &v[1]->x, &v[2]->x, fn, &fd)) {
+        return 0;
+    }
+    for (c = 0; c < 3; c++) {
+        lo[c] = hi[c] = (&v[0]->x)[c];
+    }
+    for (j = 1; j < n; j++) {
+        for (c = 0; c < 3; c++) {
+            float x = (&v[j]->x)[c];
+
+            lo[c] = x < lo[c] ? x : lo[c];
+            hi[c] = x > hi[c] ? x : hi[c];
+        }
+    }
+    for (k = 0; k < surf_near_n; k++) {
+        const Surface *s = &surf[surf_near[k]];
+
+        if (fn[0] * s->n[0] + fn[1] * s->n[1] + fn[2] * s->n[2] < SURFACE_COS) {
+            continue;
+        }
+        for (c = 0; c < 3; c++) {
+            if (s->lo[c] > hi[c] + 1.0f || s->hi[c] < lo[c] - 1.0f) {
+                break;
+            }
+        }
+        if (c < 3) {
+            continue;
+        }
+        for (j = 0; j < n; j++) {
+            double e = s->n[0] * v[j]->x + s->n[1] * v[j]->y + s->n[2] * v[j]->z - s->d;
+
+            if (e > SURFACE_DIST || e < -SURFACE_DIST) {
+                break;
+            }
+        }
+        if (j == n) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* m_emit, a face lying in a world face pulled toward the eye first */
+static void m_emit_part(const MFace *f, int n, const MVertex *const *v, const uint8_t (*uv)[2], const uint8_t (*c)[3],
+    int gouraud) {
+    if (face_on_surface(v, n)) {
+        MVertex q[4];
+        const MVertex *qv[4];
+        int k;
+
+        for (k = 0; k < n; k++) {
+            double x = v[k]->x, y = v[k]->y, z = v[k]->z;
+
+            pull_to_eye(&x, &y, &z);
+            q[k].x = (float)x;
+            q[k].y = (float)y;
+            q[k].z = (float)z;
+            qv[k] = &q[k];
+        }
+        m_emit(f, n, qv, uv, c, gouraud);
+        return;
+    }
+    m_emit(f, n, v, uv, c, gouraud);
+}
+
 static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, double s, RDrawList *out) {
     const RModelPart *m = o->m;
     int n = m->n_vertices, k, j, semi = part_semi(m), div = m->drawer == R_MODEL_DIV;
@@ -538,10 +766,7 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
         m_verts = p;
         m_cap = n;
     }
-    /* shadows lie on the floor and decals on a wall or floor: pulled toward the eye along the view ray (the
-     * picture does not move) so the depth test keeps them over it. 4 + z/512 units: several times the GTE
-     * pose's wobble (a unit at 3,300; it grows with the distance, as the depth buffer's step does), far less
-     * than a wall's thickness, so nothing shows through a wall */
+    /* shadows lie on the floor and decals on a wall or floor: the whole part pulled toward the eye */
     if (o->kind == R_KIND_SHADOW || part_is_decal(o)) {
         pull = 1.0;
     }
@@ -559,16 +784,20 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
         y = pose->t[1] + (pose->m[1][0] * vx + pose->m[1][1] * vy + pose->m[1][2] * vz);
         z = pose->t[2] + (pose->m[2][0] * vx + pose->m[2][1] * vy + pose->m[2][2] * vz);
 
-        if (pull != 0.0 && z > 64.0) {
-            double s = (z - (4.0 + z / 512.0)) / z;
-
-            x *= s;
-            y *= s;
-            z *= s;
+        if (pull != 0.0) {
+            pull_to_eye(&x, &y, &z);
         }
         c->x = (float)x;
         c->y = (float)y;
         c->z = (float)z;
+    }
+    /* door-zfight: the other parts of creatures (the doors are creatures: vis_table_a), area objects and ground
+     * items, face by face against the world faces near them */
+    surf_near_n = 0;
+    if (pull == 0.0 && (o->kind == R_KIND_CREATURE || o->kind == R_KIND_OBJECT || o->kind == R_KIND_ITEM) &&
+            m->layer == R_LAYER_SCENE && !m->camera) {
+        surfaces_collect(out);
+        surfaces_near(m_verts, n);
     }
     memset(&f, 0, sizeof f);
     f.out = out;
@@ -593,7 +822,7 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
             f.ot_key = m_key(m, v, 3, fc->depth_bias);
             uv_words(uv, fc->uv0_clut, fc->uv1_tpage, fc->uv2, 0);
             rg_nccs(&o->light, NV(fc->normal), m->rgb, c[0]);
-            m_emit(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 0);
+            m_emit_part(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 0);
         }
     }
     {
@@ -613,7 +842,7 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
             f.ot_key = m_key(m, v, 4, fc->depth_bias);
             uv_words(uv, fc->uv0_clut, fc->uv1_tpage, fc->uv2, fc->uv3);
             rg_nccs(&o->light, NV(fc->normal), m->rgb, c[0]);
-            m_emit(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 0);
+            m_emit_part(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 0);
         }
     }
     {
@@ -634,7 +863,7 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
             for (j = 0; j < 3; j++) {
                 rg_nccs(&o->light, nv[j], m->rgb, c[j]);
             }
-            m_emit(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
+            m_emit_part(&f, 3, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
         }
     }
     {
@@ -657,7 +886,7 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
             for (j = 0; j < 4; j++) {
                 rg_nccs(&o->light, nv[j], m->rgb, c[j]);
             }
-            m_emit(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
+            m_emit_part(&f, 4, v, (const uint8_t(*)[2])uv, (const uint8_t(*)[3])c, 1);
         }
     }
 #undef MVV
