@@ -479,6 +479,7 @@ target_compile_options(st_render PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_library(st_platform STATIC
     port/automap/automap.c
     port/automap/automap_fog.c
+    port/automap/automap_markers.c
     port/automap/automap_plan.c
     port/platform/data_dir.c
     port/platform/disc.c
@@ -593,8 +594,9 @@ target_include_directories(st_state_tool PRIVATE port/include)
 target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 # the on-screen line the save states' messages use (port/platform/osd.c)
 # the automap's floor plan builder on synthetic collision parts (docs/AUTOMAP.md, "Tests")
-add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/tests/test_fog.c port/automap/automap_plan.c
-    port/automap/automap_fog.c)
+add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/tests/test_fog.c
+    port/automap/tests/test_markers.c port/automap/automap_plan.c port/automap/automap_fog.c
+    port/automap/automap_markers.c)
 target_include_directories(st_automap_test PRIVATE port/include port/automap)
 target_compile_options(st_automap_test PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -886,6 +888,23 @@ if(ST_SDL3)
         --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/area4)
     set_tests_properties(automap_area4 PROPERTIES PASS_REGULAR_EXPRESSION
         "Teleported: area 4.*automap. area 4: plan.*full map open .vblank 900" FAIL_REGULAR_EXPRESSION "HP 0/")
+    # the markers and their hover labels (M4) in area 12, every marker shown (the reveal cheat): the markers counted
+    # as on the disc, and the mouse put on the first way out labels it with the area it leads to, the game's own
+    # name (not the "Area N" of an area with none)
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/hover)
+    st_disc_test(automap_hover COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --renderer native --window 1280x720 --automap --automap-cheat reveal
+        --automap-hover exit --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/hover)
+    set_tests_properties(automap_hover PROPERTIES PASS_REGULAR_EXPRESSION
+        "area 12 markers: 1 doors .0 locked., 3 exits, 0 save points, 0 healing points, 1 message stones.*hover: To [A-Z][A-Z' ]+[|]A passage.*amap_full_000900.png"
+        FAIL_REGULAR_EXPRESSION "hover: To Area ")
+    # with every cheat, over the oracle: the creatures, and a creature's label (not in the creature book of a new game:
+    # no name, its HP)
+    st_disc_test(automap_hover_creature COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --teleport 12:1 --max-vblanks 1000 --window 800x600 --automap --automap-cheats
+        --automap-hover creature --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/oracle)
+    set_tests_properties(automap_hover_creature PROPERTIES PASS_REGULAR_EXPRESSION
+        "area 12 markers: [^|]* 3 creatures.*hover: Creature[|]HP [0-9]+ / [0-9]+[|]Not in your creature book yet")
 endif()
 # texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
 # line (bicubic, texture AA 4)

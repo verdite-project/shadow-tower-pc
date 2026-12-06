@@ -1004,6 +1004,12 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
         }
     } else if (std::strcmp(arg, "--automap-level") == 0) {
         automap_view_set_test_level(std::atoi(next));
+    } else if (std::strcmp(arg, "--automap-hover") == 0) {
+        if (!automap_view_set_test_hover(next)) {
+            std::fprintf(stderr, "--automap-hover wants X,Z or door|locked|exit|save|healing|message|item|person|"
+                                 "creature[:N], not %s\n", next);
+            std::exit(1);
+        }
     } else if (std::strcmp(arg, "--ui-shot-dir") == 0 || std::strcmp(arg, "--automap-shot-dir") == 0) {
         shot_dir = next;
     } else if (std::strcmp(arg, "--ui-set") == 0) {
@@ -1041,7 +1047,10 @@ extern "C" const char *menu_usage(void) {
            "  --automap-shot full@VBLANK|mini@VBLANK[,...]  with --automap: open the full map (or wait for the\n"
            "                    minimap) once in play from that vblank and write DIR/amap_KIND_VBLANK.png\n"
            "  --automap-shot-dir DIR  the same as --ui-shot-dir\n"
-           "  --automap-level N the level --automap-shot's full map shows (0 the player's, n above, -n below)\n";
+           "  --automap-level N the level --automap-shot's full map shows (0 the player's, n above, -n below)\n"
+           "  --automap-hover X,Z|KIND[:N]  the full map's mouse on a world point, or on the N-th marker of KIND\n"
+           "                    (door, locked, exit, save, healing, message, item, person, creature): its label is\n"
+           "                    shown and logged\n";
 }
 
 extern "C" int menu_init(void *sdl_window, void *sdl_gl_context, int es, int is_headless) {

@@ -33,6 +33,7 @@
 #include "../platform/data_dir.h"
 #include "../render/render_png.h"
 #include "automap_fog.h"
+#include "automap_markers.h"
 #include "automap_plan.h"
 
 #define MEMBER_MAX (256 * 1024)
@@ -68,6 +69,34 @@ static int state_loaded;           /* a save state was loaded: the program it br
 static long reveal_cell = -2;      /* the plan cell of the last reveal */
 static unsigned int reveal_vblank;
 static int disc_floor_cells[48]; /* the dump: each area's floor cells built from the disc (0: none) */
+static unsigned char disc_links[48][48]; /* the dump: [a][b] an area a way out of a leads to */
+
+/* the markers (automap_markers.c): the player's area's, the ones seen */
+static PortAutomapThing things[PORT_AUTOMAP_THINGS];
+static PortAutomapMarker markers[PORT_AUTOMAP_THINGS];
+static int marker_count;
+static int marker_area = -1;
+static int markers_log;            /* --automap-markers-log: every marker's label in the log when they change */
+static char census_last[256];
+static unsigned int census_vblank;
+/* an area of the game (one of the overlays' areas: 39 and the other gaps have none, their name slots hold a
+ * neighbour's) */
+static int real_area(int area) {
+    int i;
+
+    for (i = 0; i < port_overlay_count; i++) {
+        if (port_overlays[i].area == area) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char *marker_area_name(int area) {
+    return real_area(area) ? st_names_area(area) : NULL; /* (NULL: "Area N") */
+}
+
+static const AmapNames game_names = { marker_area_name, st_names_item, st_names_creature };
 
 int port_automap_parse_option(int argc, char **argv, int *i) {
     const char *arg = argv[*i];
@@ -77,8 +106,32 @@ int port_automap_parse_option(int argc, char **argv, int *i) {
             port_automap.hints = 1;
         return 1;
     }
+    if (strcmp(arg, "--automap-markers-log") == 0) {
+        markers_log = 1;
+        return 1;
+    }
     if (*i + 1 >= argc) {
         return 0;
+    }
+    if (strcmp(arg, "--automap-cheat") == 0) {
+        char list[128], *name;
+
+        snprintf(list, sizeof list, "%s", argv[++*i]);
+        for (name = strtok(list, ","); name != NULL; name = strtok(NULL, ",")) {
+            int *flag = strcmp(name, "reveal") == 0  ? &port_automap.reveal
+                        : strcmp(name, "items") == 0 ? &port_automap.items
+                        : strcmp(name, "creatures") == 0 ? &port_automap.creatures
+                        : strcmp(name, "secrets") == 0   ? &port_automap.secrets
+                        : strcmp(name, "hints") == 0     ? &port_automap.hints
+                                                         : NULL;
+
+            if (flag == NULL) {
+                fprintf(stderr, "--automap-cheat wants reveal, items, creatures, secrets or hints[,...], not %s\n", name);
+                exit(1);
+            }
+            *flag = 1;
+        }
+        return 1;
     }
     if (strcmp(arg, "--automap-dump") == 0) {
         char *at;
@@ -100,6 +153,8 @@ const char *port_automap_usage(void) {
            "  --automap         the automap on for this run (the settings file's automap = 1)\n"
            "  --automap-cheats  every cheat on (tests); the reveal cheat shows the whole map through the fog\n"
            "  --automap-fog-reach N  blocks (16 m) around you the fog of war clears, 1..6 (default 3)\n"
+           "  --automap-cheat NAME[,...]  one cheat on: reveal, items, creatures, secrets, hints\n"
+           "  --automap-markers-log  every marker's label in the log whenever the markers change (tests)\n"
            "  --automap-dump DIR  once in play, every area's floor plan from the disc as DIR/area_NN.png and\n"
            "                    DIR/area_NN.txt, then exit\n";
 }
@@ -198,6 +253,78 @@ void port_automap_player(PortAutomapPlayer *out) {
     *out = player;
 }
 
+/* ---- the markers ------------------------------------------------------------------------------------------- */
+
+int port_automap_markers(const PortAutomapMarker **list) {
+    *list = markers;
+    return marker_area == player.area ? marker_count : 0;
+}
+
+/* a count of each kind of marker: "3 doors (1 locked), 2 exits, ..." */
+static void census(char *out, size_t size, const PortAutomapMarker *list, int n) {
+    static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = { "doors", "locked", "exits", "save points", "healing points",
+        "message stones", "items", "people", "creatures" };
+    int count[PORT_AUTOMAP_MARK_KINDS] = { 0 }, i, k;
+    size_t at;
+
+    for (i = 0; i < n; i++) {
+        count[list[i].kind]++;
+    }
+    at = (size_t)snprintf(out, size, "%d doors (%d locked)", count[0] + count[1], count[1]);
+    for (k = 2; k < PORT_AUTOMAP_MARK_KINDS && at < size; k++) {
+        at += (size_t)snprintf(out + at, size - at, ", %d %s", count[k], kinds[k]);
+    }
+}
+
+/* one line of a label: "To X / A way out" */
+static void label_line(char *out, size_t size, const char *text) {
+    size_t i, n = 0;
+
+    for (i = 0; text[i] != 0 && n + 4 < size; i++) {
+        if (text[i] == '\n') {
+            out[n++] = ' ';
+            out[n++] = '/';
+            out[n++] = ' ';
+        } else {
+            out[n++] = text[i];
+        }
+    }
+    out[n] = 0;
+}
+
+/* the markers from the game's tables, placed on the plan (its floors, the fog) */
+static void update_markers(const PortAutomapGame *g) {
+    int n = st_automap_read_things(things, PORT_AUTOMAP_THINGS);
+    char line[256];
+
+    marker_count = amap_markers_build(things, n, g->area, &game_names, port_automap.items, port_automap.creatures, markers,
+        PORT_AUTOMAP_THINGS);
+    marker_count = amap_markers_place(markers, marker_count, port_automap_plan(), port_automap.reveal);
+    if (marker_area != g->area) {
+        census_last[0] = 0; /* (a new area: its markers are logged at once) */
+    }
+    marker_area = g->area;
+    census(line, sizeof line, markers, marker_count);
+    if (strcmp(line, census_last) != 0 && (port_vblank_count - census_vblank >= 30 || census_last[0] == 0)) {
+        int i;
+
+        snprintf(census_last, sizeof census_last, "%s", line);
+        census_vblank = port_vblank_count;
+        port_log("[automap] area %d markers: %s (vblank %u)\n", g->area, line, port_vblank_count);
+        for (i = 0; markers_log && i < marker_count; i++) {
+            char text[256];
+
+            const PortAutomapThing *t = &things[markers[i].thing];
+
+            label_line(text, sizeof text, markers[i].text);
+            port_log("[automap]   marker %d (%s %d, kind %d, yaw %d) at %.0f %.0f %.0f: %s\n", markers[i].kind,
+                t->source == PORT_AUTOMAP_THING_OBJECT ? "object" : t->source == PORT_AUTOMAP_THING_ITEM ? "item"
+                                                                                                          : "creature",
+                t->index, t->kind, t->yaw, (double)markers[i].x, (double)markers[i].y, (double)markers[i].z, text);
+        }
+    }
+}
+
 /* ---- the dump ------------------------------------------------------------------------------------------- */
 
 /* a floor's grey-brown, lighter the higher (y min_y .. max_y) */
@@ -264,10 +391,69 @@ static int write_picture(const PortAutomapPlan *p, const char *path, long mark) 
     return rc;
 }
 
+/* the dump's marker census of an area off the disc: every marked object has a marker, every way out names an area
+ * of the game and every key a door wants is an item with a name; its census line into line. 0, or -1 */
+static const char *first_text_line(const char *text) {
+    static char line[192];
+    size_t n = 0;
+
+    while (text[n] != 0 && text[n] != '\n' && n + 1 < sizeof line) {
+        line[n] = text[n];
+        n++;
+    }
+    line[n] = 0;
+    return line;
+}
+
+static int disc_census(int area, char *line, size_t size) {
+    static PortAutomapThing list[PORT_AUTOMAP_THINGS];
+    static PortAutomapMarker marks[PORT_AUTOMAP_THINGS];
+    int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count, i, bad = 0;
+
+    if (n < 0) {
+        snprintf(line, size, "cannot read its objects");
+        return -1;
+    }
+    count = amap_markers_build(list, n, area, &game_names, 1, 1, marks, PORT_AUTOMAP_THINGS);
+    census(line, size, marks, count);
+    if (count != n) {
+        port_log("[automap] area %02d: %d marked objects, %d markers\n", area, n, count);
+        bad = 1;
+    }
+    for (i = 0; i < count; i++) {
+        const char *name;
+
+        if (marks[i].kind == PORT_AUTOMAP_MARK_EXIT && marks[i].area == area) {
+            continue; /* (a passage within the area) */
+        }
+        if (marks[i].kind == PORT_AUTOMAP_MARK_EXIT && !real_area(marks[i].area)) {
+            port_log("[automap] area %02d: a way out to area %d, which the game does not have (labelled \"%s\")\n",
+                area, marks[i].area, first_text_line(marks[i].text));
+        } else if (marks[i].kind == PORT_AUTOMAP_MARK_EXIT) {
+            name = st_names_area(marks[i].area);
+            if (name == NULL || name[0] == 0) {
+                port_log("[automap] area %02d: a way out to area %d, which has no name\n", area, marks[i].area);
+                bad = 1;
+            }
+        } else if (strstr(marks[i].text, "Key: Item ") != NULL) {
+            port_log("[automap] area %02d: a door's key has no name: %s\n", area, marks[i].text);
+            bad = 1;
+        }
+    }
+    if (area >= 0 && area < 48) {
+        for (i = 0; i < count; i++) {
+            if (marks[i].kind == PORT_AUTOMAP_MARK_EXIT && marks[i].area >= 0 && marks[i].area < 48) {
+                disc_links[area][marks[i].area] = 1;
+            }
+        }
+    }
+    return bad ? -1 : 0;
+}
+
 static int dump_area(int area, unsigned char *records, unsigned char *collision, const PortAutomapGame *g) {
     PortAutomapPlan plan = { .area = -1 };
-    char path[1100];
-    int size, floor_cells, layers, walls;
+    char path[1100], marks[256];
+    int size, floor_cells, layers, walls, marks_ok;
     long mark = -1;
     FILE *f;
 
@@ -288,6 +474,7 @@ static int dump_area(int area, unsigned char *records, unsigned char *collision,
     if (area >= 0 && area < 48) {
         disc_floor_cells[area] = floor_cells;
     }
+    marks_ok = disc_census(area, marks, sizeof marks);
     snprintf(path, sizeof path, "%s/area_%02d.png", dump_dir, area);
     if (write_picture(&plan, path, mark) != 0) {
         port_log("[automap] cannot write %s\n", path);
@@ -295,15 +482,16 @@ static int dump_area(int area, unsigned char *records, unsigned char *collision,
     snprintf(path, sizeof path, "%s/area_%02d.txt", dump_dir, area);
     if ((f = fopen(path, "w")) != NULL) {
         fprintf(f, "area %d\nblocks %d\ncells %d x %d (x0 %.0f z0 %.0f, %.0f units a cell)\nfloor_cells %d\n"
-                   "layers %d\nwall_layers %d\ny %d .. %d\n",
+                   "layers %d\nwall_layers %d\ny %d .. %d\nmarkers %s\n",
             area, plan.blocks, plan.width, plan.height, (double)plan.x0, (double)plan.z0, (double)PORT_AUTOMAP_CELL,
-            floor_cells, layers, walls, plan.min_y, plan.max_y);
+            floor_cells, layers, walls, plan.min_y, plan.max_y, marks);
         fclose(f);
     }
     port_log("[automap] area %02d (%d bytes): %d blocks, %d x %d cells, %d floor cells, %d layers (%d walls), y %d .. %d\n", area,
         size, plan.blocks, plan.width, plan.height, floor_cells, layers, walls, plan.min_y, plan.max_y);
+    port_log("[automap] area %02d markers off the disc: %s%s\n", area, marks, marks_ok == 0 ? "" : " (FAILED)");
     amap_plan_free(&plan);
-    return 0;
+    return marks_ok;
 }
 
 /* the player's area from memory: its plan, the player's cell in it and the floor under the eye */
@@ -325,6 +513,32 @@ static int check_live(const PortAutomapGame *g) {
             if (best < 0 || abs(l[n].y - foot) < abs(l[best].y - foot)) {
                 best = n;
             }
+        }
+    }
+    /* the markers from memory: each object marked is one the disc has, the same entry of the same kind (as
+     * objects_load makes them; a door's state may differ). An area's script may have removed some since (area 10's
+     * four healing points are gone in a new game): fewer is not an error */
+    {
+        static PortAutomapThing disc[PORT_AUTOMAP_THINGS];
+        int n = st_automap_read_things(things, PORT_AUTOMAP_THINGS), objects = 0, k, d;
+        int nd = st_automap_disc_things(g->area, disc, PORT_AUTOMAP_THINGS), same = 0;
+        char line[256];
+
+        for (k = 0; k < n; k++) {
+            if (things[k].source != PORT_AUTOMAP_THING_OBJECT) {
+                continue;
+            }
+            objects++;
+            for (d = 0; d < nd; d++) {
+                same += disc[d].index == things[k].index && disc[d].kind == things[k].kind;
+            }
+        }
+        k = amap_markers_build(things, n, g->area, &game_names, 1, 1, markers, PORT_AUTOMAP_THINGS);
+        census(line, sizeof line, markers, k);
+        port_log("[automap] live area %02d markers: %s; %d objects, %d on the disc, %d the same\n", g->area, line,
+            objects, nd, same);
+        if (same != objects || nd < 0) {
+            return -1;
         }
     }
     port_log("[automap] live area %02d: %d blocks, %d floor cells, %d layers; player at %d %d %d (block %d) %s%s",
@@ -362,6 +576,23 @@ static void run_dump(const PortAutomapGame *g) {
     free(collision);
     if (check_live(g) != 0) {
         failed++;
+    }
+    /* the plan's way audit: every way out of an area has a way back from where it leads (the shops' and a way to
+     * the missing area 39 left out); on the retail disc none is one-way */
+    {
+        int a, b, one_way = 0;
+
+        for (a = 0; a < 48; a++) {
+            for (b = 0; b < 48; b++) {
+                /* (the shops 44-47 are left by their menu, not a way) */
+                if (disc_links[a][b] && !disc_links[b][a] && a != b && b < 44 && real_area(b)) {
+                    port_log("[automap] a way from area %d to %d has no way back\n", a, b);
+                    one_way++;
+                }
+            }
+        }
+        port_log("[automap] ways between areas: %d with no way back\n", one_way);
+        failed += one_way;
     }
     port_log("[automap] dump: %d areas written to %s, %d failed\n", done, dump_dir, failed);
     port_exit(failed ? 1 : 0, "--automap-dump done");
@@ -684,6 +915,9 @@ void port_automap_vblank(void) {
                 live_changed = port_vblank_count;
             }
         }
+    }
+    if (player.has_map && live_plan.layers != NULL && live_plan.area == g.area) {
+        update_markers(&g);
     }
     live_flush(0);
     if (!player.in_play) {

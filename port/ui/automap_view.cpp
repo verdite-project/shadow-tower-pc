@@ -6,8 +6,10 @@
 // itself in the look of the KF3 port's automap: walkable floors filled and shaded by their height against the
 // player's (lower is darker), a light band where they meet walls, hazards in their colours; the level shown drawn in
 // full, the others greyed, with a shadow where the level's edge meets them; PgUp / PgDn for the levels above and
-// below. Shadow Tower's units are KF4's times about eight (a block is 4096, the eye 1600 over the floor), and its
-// plan has no markers yet (M4), so the marker, exit, hidden-door and browser parts are left out for now.
+// below; markers with icons and a label for the marker under the mouse (M4: doors and gates, locked or not, ways
+// out named by the area they lead to, save and healing points, message stones, items, people, and creatures with the
+// cheat). Shadow Tower's units are KF4's times about eight (a block is 4096, the eye 1600 over the floor). The KF4
+// marker kinds Shadow Tower has none of (chests, remains, levers, ladders...) and the browser (M5) are left out.
 //
 // The full map holds the game while it is open (the F1 menu's pause: menu_paused) and takes the keyboard, mouse and
 // controller: the wheel zooms toward the cursor, a left drag moves, a right click fits the map again, PgUp / PgDn
@@ -21,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "imgui.h"
@@ -28,6 +31,7 @@
 extern "C" {
 #include <port/automap.h>
 #include <port/controls.h>
+void port_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 }
 
 #include "automap_view.h"
@@ -52,6 +56,9 @@ struct Palette {
     ImU32 poison = col(80, 150, 55, 0.92f), hurt = col(165, 60, 150, 0.92f);
     ImU32 death = col(46, 46, 50, 0.92f), hatch = col(78, 78, 84, 0.9f);
     ImU32 text = col(240, 230, 210), frame = col(200, 180, 130), dim = col(170, 160, 140);
+    ImU32 door = col(190, 120, 50), locked = col(210, 60, 50), outline = col(0, 0, 0, 0.8f);
+    ImU32 save = col(80, 220, 230), exit = col(250, 250, 255), item = col(250, 220, 90), enemy = col(235, 50, 50);
+    ImU32 person = col(255, 60, 170), healing = col(90, 220, 110), stone = col(170, 170, 175);
 };
 const Palette palette;
 
@@ -67,6 +74,7 @@ const int SLICE_BAND = 2400; // and at most this far from the level's height (a 
 const int ABOVE = 1800;      // a floor more than this over the player's is above his head (not his level)
 const int SHADE_STEP = 1024; // the floor darkens a step each this far below the player's
 const int LEVEL_CELLS = 24;  // a level step needs a slice of at least this many new cells (not a scrap)
+const float AMAP_LEGEND_DOOR = 1536.0f; // a door's width in the legend's view (its icon spans the box)
 
 // ---- State ------------------------------------------------------------------------------------------------------
 bool full_was_open;
@@ -78,6 +86,15 @@ int view_level_y;         // its height, worked out when view_level changes
 long long view_level_seed;
 bool view_level_set;
 int test_level;           // --automap-level
+// --automap-hover: the mouse put on a world point, or on the n-th marker of a kind (tests and pictures)
+bool test_hover;
+float test_hover_x, test_hover_z;
+int test_hover_kind = -1, test_hover_nth;
+std::string hover_logged; // the label last written to the log
+
+// the markers drawn (port_automap_markers)
+const PortAutomapMarker *shown_list;
+int shown_count;
 
 // the colours of the cells, kept while nothing they depend on changes
 struct Cache {
@@ -608,6 +625,282 @@ void draw_player(ImDrawList *dl, const View &v, const PortAutomapPlayer &player,
     dl->AddQuad(tip, left, back, right, col(0, 0, 0), 1.5f);
 }
 
+// ---- Markers (ported from holyland's automap_view.cpp: draw_icon, draw_markers, pick_marker, draw_hover) ----------
+// the first line of a marker's label
+std::string first_line(const char *s) {
+    const char *nl = std::strchr(s, '\n');
+    return nl ? std::string(s, nl) : std::string(s);
+}
+
+// a door's two ends: it spans `length` along `angle` (0 along +x, toward +z), its position the middle
+void door_ends(const PortAutomapMarker &m, float &ax, float &az, float &bx, float &bz) {
+    float h = m.length * 0.5f, c = std::cos(m.angle), s = std::sin(m.angle);
+    ax = m.x - c * h;
+    az = m.z - s * h;
+    bx = m.x + c * h;
+    bz = m.z + s * h;
+}
+
+void draw_icon(ImDrawList *dl, const View &v, const PortAutomapMarker &m, float r) {
+    ImVec2 p = v.at(m.x, m.z);
+    switch (m.kind) {
+    case PORT_AUTOMAP_MARK_DOOR:
+    case PORT_AUTOMAP_MARK_LOCKED_DOOR: {
+        ImU32 c = m.kind == PORT_AUTOMAP_MARK_DOOR ? palette.door : palette.locked;
+        if (m.length <= 0.0f) {
+            // a gate: a barred square, hollow once open
+            float k = r * 0.6f;
+            ImVec2 lo(p.x - k, p.y - k), hi(p.x + k, p.y + k);
+            dl->AddRectFilled(lo, hi, (m.flags & PORT_AUTOMAP_MARK_DONE) ? col(20, 17, 12, 0.85f) : c);
+            for (int b = 1; b <= 2; b++) {
+                float x = lo.x + (hi.x - lo.x) * (float)b / 3.0f;
+                dl->AddLine(ImVec2(x, lo.y), ImVec2(x, hi.y), (m.flags & PORT_AUTOMAP_MARK_DONE) ? c : palette.outline,
+                            std::fmax(1.0f, k * 0.25f));
+            }
+            dl->AddRect(lo, hi, (m.flags & PORT_AUTOMAP_MARK_DONE) ? c : palette.outline, 0.0f, 0, 1.2f);
+            break;
+        }
+        float ax, az, bx, bz;
+        door_ends(m, ax, az, bx, bz);
+        ImVec2 a = v.at(ax, az), b = v.at(bx, bz);
+        float w = std::fmax(std::fmax(3.0f, r * 0.45f), v.s * 400.0f);
+        w = w > r * 0.8f ? r * 0.8f : w;
+        if (m.flags & PORT_AUTOMAP_MARK_DONE) {
+            // standing open: two short stubs at its ends
+            ImVec2 a2(a.x + (b.x - a.x) * 0.25f, a.y + (b.y - a.y) * 0.25f);
+            ImVec2 b2(b.x + (a.x - b.x) * 0.25f, b.y + (a.y - b.y) * 0.25f);
+            dl->AddLine(a, a2, palette.outline, w + 2.0f);
+            dl->AddLine(b, b2, palette.outline, w + 2.0f);
+            dl->AddLine(a, a2, c, w);
+            dl->AddLine(b, b2, c, w);
+        } else {
+            dl->AddLine(a, b, palette.outline, w + 2.0f);
+            dl->AddLine(a, b, c, w);
+        }
+        break;
+    }
+    case PORT_AUTOMAP_MARK_EXIT: {
+        float d = r * 0.9f;
+        ImVec2 t(p.x, p.y - d), rt(p.x + d, p.y), b(p.x, p.y + d), lf(p.x - d, p.y);
+        dl->AddQuadFilled(t, rt, b, lf, palette.exit);
+        dl->AddQuad(t, rt, b, lf, palette.outline, 1.2f);
+        dl->AddCircleFilled(p, d * 0.3f, col(40, 40, 60), 8);
+        break;
+    }
+    case PORT_AUTOMAP_MARK_SAVE: {
+        float k = r * 1.0f;
+        ImVec2 t(p.x, p.y - k), rt(p.x + k * 0.7f, p.y), b(p.x, p.y + k), lf(p.x - k * 0.7f, p.y);
+        dl->AddQuadFilled(t, rt, b, lf, palette.save);
+        dl->AddQuad(t, rt, b, lf, palette.outline, 1.2f);
+        break;
+    }
+    case PORT_AUTOMAP_MARK_HEALING: {
+        float k = r * 0.8f, w = k * 0.36f;
+        dl->AddRectFilled(ImVec2(p.x - k - 1, p.y - w - 1), ImVec2(p.x + k + 1, p.y + w + 1), palette.outline);
+        dl->AddRectFilled(ImVec2(p.x - w - 1, p.y - k - 1), ImVec2(p.x + w + 1, p.y + k + 1), palette.outline);
+        dl->AddRectFilled(ImVec2(p.x - k, p.y - w), ImVec2(p.x + k, p.y + w), palette.healing);
+        dl->AddRectFilled(ImVec2(p.x - w, p.y - k), ImVec2(p.x + w, p.y + k), palette.healing);
+        break;
+    }
+    case PORT_AUTOMAP_MARK_MESSAGE: {
+        float k = r * 0.5f;
+        dl->AddRectFilled(ImVec2(p.x - k * 0.7f, p.y - k), ImVec2(p.x + k * 0.7f, p.y + k), palette.stone, k * 0.5f);
+        dl->AddRect(ImVec2(p.x - k * 0.7f, p.y - k), ImVec2(p.x + k * 0.7f, p.y + k), palette.outline, k * 0.5f, 0, 1.0f);
+        break;
+    }
+    case PORT_AUTOMAP_MARK_ITEM:
+        if (m.flags & PORT_AUTOMAP_MARK_FAINT) {
+            // hidden until its gate opens (the items cheat): a faint ring, the item's colour
+            dl->AddCircleFilled(p, r * 0.5f, fade(palette.item, 0.2f), 10);
+            dl->AddCircle(p, r * 0.5f, fade(palette.item, 0.7f), 10, std::fmax(1.0f, r * 0.12f));
+            break;
+        }
+        dl->AddCircleFilled(p, r * 0.5f, palette.item, 10);
+        dl->AddCircle(p, r * 0.5f, palette.outline, 10, 1.0f);
+        break;
+    case PORT_AUTOMAP_MARK_PERSON:
+        dl->AddCircleFilled(p, r * 0.8f, palette.person, 16);
+        dl->AddCircle(p, r * 0.8f, col(255, 255, 255), 16, std::fmax(1.5f, r * 0.18f));
+        dl->AddCircle(p, r * 0.8f + std::fmax(1.5f, r * 0.18f) * 0.5f + 0.5f, palette.outline, 16, 1.0f);
+        break;
+    case PORT_AUTOMAP_MARK_ENEMY:
+        dl->AddCircleFilled(p, r * 0.6f, palette.enemy, 12);
+        dl->AddCircle(p, r * 0.6f, palette.outline, 12, 1.0f);
+        break;
+    default:
+        break;
+    }
+}
+
+// whether a marker is on the level shown: its cell or one beside it shows the slice, at about the marker's height
+// (a shut door's own cells are wall)
+bool on_level_shown(const PortAutomapPlan *p, const PortAutomapMarker &m) {
+    int i = (int)std::floor((m.x - p->x0) / CELL), j = (int)std::floor((m.z - p->z0) / CELL);
+    bool drawn = false;
+    for (int dj = -1; dj <= 1; dj++) {
+        for (int di = -1; di <= 1; di++) {
+            int ii = i + di, jj = j + dj;
+            if (ii < 0 || jj < 0 || ii >= p->width || jj >= p->height) {
+                continue;
+            }
+            size_t cell = (size_t)jj * p->width + ii;
+            if (cache.colours[cell] == 0) {
+                continue;
+            }
+            drawn = true;
+            if (cache.level[cell] && std::abs(cache.shown_y[cell] - (int)m.y) <= 600) {
+                return true;
+            }
+        }
+    }
+    return !drawn; // (nothing drawn there: no level to tell)
+}
+
+// full: the ways out labelled with the area they lead to
+void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 c0, ImVec2 c1, bool full, float r,
+                  float ts) {
+    const PortAutomapMarker *list = shown_list;
+    int count = shown_count;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int i = 0; i < count; i++) {
+            const PortAutomapMarker &m = list[i];
+            // doors under the rest, people and creatures over it
+            bool is_door = m.kind == PORT_AUTOMAP_MARK_DOOR || m.kind == PORT_AUTOMAP_MARK_LOCKED_DOOR;
+            bool top = m.kind == PORT_AUTOMAP_MARK_PERSON || m.kind == PORT_AUTOMAP_MARK_ENEMY;
+            if ((pass == 0) != is_door || (pass == 2) != top) {
+                continue;
+            }
+            ImVec2 q = v.at(m.x, m.z);
+            float pad = 4.0f * r + m.length * v.s;
+            if (q.x < c0.x - pad || q.y < c0.y - pad || q.x > c1.x + pad || q.y > c1.y + pad) {
+                continue;
+            }
+            int start = dl->VtxBuffer.Size;
+            draw_icon(dl, v, m, r);
+            if (!on_level_shown(p, m)) {
+                for (int k = start; k < dl->VtxBuffer.Size; k++) {
+                    ImU32 &c = dl->VtxBuffer[k].col;
+                    c = (c & 0x00FFFFFFu) | ((ImU32)((float)(c >> 24) * 0.4f) << 24);
+                }
+            }
+        }
+    }
+    if (!full) {
+        return;
+    }
+    std::vector<ImVec4> placed; // the labels written: x0, y0, x1, y1
+    for (int i = 0; i < count; i++) {
+        const PortAutomapMarker &m = list[i];
+        if (m.kind != PORT_AUTOMAP_MARK_EXIT || std::strncmp(m.text, "To ", 3) != 0) {
+            continue; // (a passage within the area: its label on hover only)
+        }
+        // one label for the ways to the same area that lie close together
+        bool labelled = false;
+        for (int k = 0; k < i && !labelled; k++) {
+            labelled = list[k].kind == PORT_AUTOMAP_MARK_EXIT && list[k].area == m.area &&
+                       std::fabs(list[k].x - m.x) < 12000.0f && std::fabs(list[k].z - m.z) < 12000.0f;
+        }
+        if (labelled) {
+            continue;
+        }
+        std::string label = first_line(m.text);
+        ImVec2 q = v.at(m.x, m.z);
+        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts * 0.85f, FLT_MAX, 0.0f, label.c_str());
+        ImVec2 at(q.x + r * 1.3f, q.y - ext.y * 0.5f);
+        if (at.x + ext.x > c1.x) {
+            at.x = q.x - r * 1.3f - ext.x;
+        }
+        at.y = std::fmax(c0.y, std::fmin(at.y, c1.y - ext.y)); // (inside the map's area)
+        // not over a label already written: moved down a line until it is clear
+        for (int tries = 0; tries < 8; tries++) {
+            bool clear = true;
+            for (const ImVec4 &o : placed) {
+                if (at.x < o.z && at.x + ext.x > o.x && at.y < o.w && at.y + ext.y > o.y) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear) {
+                break;
+            }
+            at.y += ext.y;
+        }
+        placed.push_back(ImVec4(at.x, at.y, at.x + ext.x, at.y + ext.y));
+        ImU32 c = on_level_shown(p, m) ? palette.exit : fade(palette.exit, 0.5f);
+        text(dl, at, ts * 0.85f, c, label.c_str());
+    }
+}
+
+// the marker under the mouse: the nearest within reach (pixels; a door anywhere along it); -1 none
+int pick_marker(const View &v, ImVec2 mouse, float reach) {
+    float best = reach * reach;
+    int bi = -1;
+    for (int i = 0; i < shown_count; i++) {
+        const PortAutomapMarker &m = shown_list[i];
+        ImVec2 p = v.at(m.x, m.z);
+        float d = (p.x - mouse.x) * (p.x - mouse.x) + (p.y - mouse.y) * (p.y - mouse.y);
+        if ((m.kind == PORT_AUTOMAP_MARK_DOOR || m.kind == PORT_AUTOMAP_MARK_LOCKED_DOOR) && m.length > 0.0f) {
+            float ax, az, bx, bz;
+            door_ends(m, ax, az, bx, bz);
+            ImVec2 a = v.at(ax, az), b = v.at(bx, bz);
+            float ex = b.x - a.x, ey = b.y - a.y, len = ex * ex + ey * ey;
+            float t = len > 0.0f ? ((mouse.x - a.x) * ex + (mouse.y - a.y) * ey) / len : 0.0f;
+            t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+            float qx = a.x + ex * t - mouse.x, qy = a.y + ey * t - mouse.y;
+            d = qx * qx + qy * qy + 1.0f; // (a point marker on it wins)
+        }
+        if (d < best) {
+            best = d;
+            bi = i;
+        }
+    }
+    return bi;
+}
+
+// the marker under the mouse, labelled beside it
+void draw_hover(ImDrawList *dl, const View &v, ImVec2 mouse, ImVec2 g0, ImVec2 g1, float ts, float reach) {
+    int bi = pick_marker(v, mouse, reach);
+    if (bi < 0) {
+        return;
+    }
+    const char *label = shown_list[bi].text;
+    if (test_hover && hover_logged != label) {
+        hover_logged = label;
+        std::string line = label;
+        for (char &c : line) {
+            c = c == '\n' ? '|' : c;
+        }
+        port_log("[automap] hover: %s\n", line.c_str());
+    }
+    ImFont *font = ImGui::GetFont();
+    ImVec2 ext = font->CalcTextSizeA(ts, FLT_MAX, ts * 26.0f, label);
+    float pad = ts * 0.4f;
+    ImVec2 at(mouse.x + ts, mouse.y + ts * 0.6f);
+    if (at.x + ext.x + pad > g1.x) {
+        at.x = mouse.x - ts - ext.x - pad;
+    }
+    if (at.y + ext.y + pad > g1.y) {
+        at.y = mouse.y - ext.y - pad * 2.0f;
+    }
+    at.x = std::fmax(at.x, g0.x + pad);
+    at.y = std::fmax(at.y, g0.y + pad);
+    dl->AddRectFilled(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ext.x + pad, at.y + ext.y + pad),
+                      col(20, 17, 12, 0.92f), pad);
+    dl->AddRect(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ext.x + pad, at.y + ext.y + pad), palette.frame, pad);
+    dl->AddText(font, ts, at, palette.text, label, nullptr, ts * 26.0f);
+}
+
+// line: a door's (1, drawn as a line) or a gate's (0, an icon); -1 either
+bool any_marker(int kind, int flags = 0, int line = -1) {
+    for (int i = 0; i < shown_count; i++) {
+        if (shown_list[i].kind == kind && (shown_list[i].flags & flags) == flags &&
+            (line < 0 || (shown_list[i].length > 0.0f) == (line == 1))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool any_layer(const PortAutomapPlan *p, int kind) {
     size_t n = (size_t)p->width * p->height * PORT_AUTOMAP_LAYERS;
     for (size_t k = 0; k < n; k++) {
@@ -641,9 +934,48 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
         text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, it.label);
         y += ts * 1.35f;
     }
+    // the markers this area has (and the ones the cheats would show), each with its icon
+    struct Mark {
+        int kind, flags;
+        const char *label;
+        bool always;
+        int line; // a door's (1) or a gate's (0) icon; -1 the rest
+    } marks[] = {
+        {PORT_AUTOMAP_MARK_DOOR, 0, "Door", true, 1},
+        {PORT_AUTOMAP_MARK_DOOR, PORT_AUTOMAP_MARK_DONE, "Door (open)", false, 1},
+        {PORT_AUTOMAP_MARK_LOCKED_DOOR, 0, "Locked door", true, 1},
+        {PORT_AUTOMAP_MARK_DOOR, 0, "Gate", false, 0},
+        {PORT_AUTOMAP_MARK_LOCKED_DOOR, 0, "Locked gate", false, 0},
+        {PORT_AUTOMAP_MARK_EXIT, 0, "Way to another area", false, -1},
+        {PORT_AUTOMAP_MARK_SAVE, 0, "Save point", false, -1},
+        {PORT_AUTOMAP_MARK_HEALING, 0, "Healing point", false, -1},
+        {PORT_AUTOMAP_MARK_MESSAGE, 0, "Message stone", false, -1},
+        {PORT_AUTOMAP_MARK_ITEM, 0, "Item", false, -1},
+        {PORT_AUTOMAP_MARK_ITEM, PORT_AUTOMAP_MARK_FAINT, "Item, hidden (cheat)", false, -1},
+        {PORT_AUTOMAP_MARK_PERSON, 0, "Person", false, -1},
+        {PORT_AUTOMAP_MARK_ENEMY, 0, "Creature (cheat)", false, -1},
+    };
+    for (const Mark &mk : marks) {
+        if (!mk.always && !any_marker(mk.kind, mk.flags, mk.line) &&
+            !(mk.kind == PORT_AUTOMAP_MARK_ENEMY && port_automap.creatures)) {
+            continue;
+        }
+        PortAutomapMarker m;
+        std::memset(&m, 0, sizeof m);
+        m.kind = mk.kind;
+        m.flags = mk.flags;
+        View v;
+        v.o = ImVec2(at.x + box * 0.5f, y + ts * 0.1f + box * 0.5f);
+        v.cx = v.cz = 0.0f;
+        v.s = box * 0.9f / AMAP_LEGEND_DOOR;
+        m.length = mk.line == 0 ? 0.0f : AMAP_LEGEND_DOOR;
+        draw_icon(dl, v, m, box * 0.55f);
+        text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, mk.label);
+        y += ts * 1.35f;
+    }
     y += ts * 0.8f;
     const char *help[] = {"Wheel: zoom    Drag: move", "Right click: fit", "PgUp / PgDn: levels    Home: yours",
-                          "M / Esc: close"};
+                          "Point at a marker for details", "M / Esc: close"};
     for (const char *h : help) {
         text(dl, ImVec2(at.x, y), ts * 0.85f, palette.dim, h);
         y += ts * 1.15f;
@@ -681,6 +1013,8 @@ void draw_minimap(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
     v.cz = player.z;
     v.s = side / (2.0f * (float)port_automap.minimap_zoom * 4096.0f);
     draw_cells(dl, p, v, lo, hi, alpha, std::fmax(4.0f, side * 0.03f));
+    shown_count = port_automap_markers(&shown_list);
+    draw_markers(dl, p, v, lo, hi, false, std::fmax(4.0f, side * 0.022f), 0.0f);
     draw_player(dl, v, player, std::fmax(5.0f, side * 0.045f));
     dl->PopClipRect();
     dl->AddRect(lo, hi, col(200, 180, 130, 0.8f), side * 0.04f, 0, 1.5f);
@@ -777,8 +1111,31 @@ void draw_full(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
     ImVec2 c0(area_x, area_y), c1(area_x + area_w, area_y + area_h);
     dl->PushClipRect(c0, c1, true);
     draw_cells(dl, p, v, c0, c1, 1.0f, std::fmax(10.0f, std::fmin(20.0f, v.s * CELL * 0.8f)));
+    shown_count = port_automap_markers(&shown_list);
+    float r = std::fmax(8.0f, v.s * 900.0f);
+    r = r > gh / 40.0f ? gh / 40.0f : r;
+    draw_markers(dl, p, v, c0, c1, true, r, ts);
     draw_player(dl, v, player, std::fmax(9.0f, std::fmin(gh / 45.0f, v.s * 1300.0f)));
     dl->PopClipRect();
+    if (test_hover) {
+        // the mouse on the point, or on the marker asked for
+        if (test_hover_kind >= 0) {
+            int nth = test_hover_nth;
+            for (int i = 0; i < shown_count; i++) {
+                if (shown_list[i].kind == test_hover_kind && nth-- == 0) {
+                    mouse = v.at(shown_list[i].x, shown_list[i].z);
+                    inside = true;
+                    break;
+                }
+            }
+        } else {
+            mouse = v.at(test_hover_x, test_hover_z);
+            inside = true;
+        }
+    }
+    if (inside) {
+        draw_hover(dl, v, mouse, g0, g1, ts, std::fmax(12.0f, r * 1.4f));
+    }
     draw_legend(dl, p, ImVec2(g1.x - legend_w, g0.y + gh * 0.1f), ts);
 }
 
@@ -799,6 +1156,32 @@ bool automap_view_visible() {
 
 void automap_view_set_test_level(int level) {
     test_level = level;
+}
+
+bool automap_view_set_test_hover(const char *what) {
+    static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = {"door", "locked", "exit", "save", "healing", "message", "item",
+                                                         "person", "creature"};
+    char name[32];
+    int nth = 0;
+    if (std::sscanf(what, "%f,%f", &test_hover_x, &test_hover_z) == 2) {
+        test_hover = true;
+        test_hover_kind = -1;
+        return true;
+    }
+    std::snprintf(name, sizeof name, "%s", what);
+    if (char *colon = std::strchr(name, ':')) {
+        *colon = 0;
+        nth = std::atoi(colon + 1);
+    }
+    for (int k = 0; k < PORT_AUTOMAP_MARK_KINDS; k++) {
+        if (std::strcmp(name, kinds[k]) == 0) {
+            test_hover = true;
+            test_hover_kind = k;
+            test_hover_nth = nth;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool automap_view_event(const SDL_Event *e) {

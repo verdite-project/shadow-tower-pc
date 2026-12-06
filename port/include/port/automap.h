@@ -78,6 +78,32 @@ typedef struct {
 
 /* (game side, host stack) what the map needs now; ready 0 when not in play or the area is not settled */
 void st_automap_read(PortAutomapGame *out);
+
+/* ---- The markers' sources (game/st_automap.c, read only) ----------------------------------------------------- */
+/* An entry of the game's tables, as the markers need it: table B's objects (doors, gates, warps, passages, save and
+ * healing points, message stones), table C's ground items, table A's creatures (docs/AUTOMAP.md "Markers"). */
+enum { PORT_AUTOMAP_THING_OBJECT, PORT_AUTOMAP_THING_ITEM, PORT_AUTOMAP_THING_CREATURE };
+typedef struct {
+    unsigned char source;   /* PORT_AUTOMAP_THING_* */
+    unsigned char index;    /* its entry in its table */
+    unsigned short kind;    /* an object's AreaObject.kind; an item's id; a creature's CreatureType.kind (0xffff none) */
+    int x, y, z;            /* its position (y grows downward) */
+    int yaw;                /* rotation.vy, 4096 a turn */
+    int state;              /* AreaObject.state, GroundItem.state, Creature.state */
+    int lock;               /* a door or gate: params.door.lock; a warp: params.b[0], a passage (224) params.b[5]: the
+                               area it leads to */
+    int arg;                /* a passage: 1 when it is started with the event button (a lift), 0 walked into */
+    unsigned int flags;     /* a creature's flags (CREATURE_FLAG_TALKS 0x2000000) */
+    int hp, max_hp;         /* a creature's */
+    int known;              /* a creature: its kind is in the creature book (game_progress.creature_kind_bits[0]) */
+} PortAutomapThing;
+#define PORT_AUTOMAP_THINGS (240 + 64 + 64)
+/* (game side, host stack) the tables' live entries into out (at most max): their count. Call only when
+ * st_automap_read found the game ready */
+int st_automap_read_things(PortAutomapThing *out, int max);
+/* (game side) the marked objects of `area` off the disc (FDAT.T member area * 10 + 3), as at a first visit; their
+ * count, or -1 */
+int st_automap_disc_things(int area, PortAutomapThing *out, int max);
 /* (game side) FDAT.T member `member` into buf (at most max bytes): its size, or -1 (once ST.EXE's archive table is
  * filled: st_fdat_ready) */
 int st_fdat_read_member(int member, unsigned char *buf, int max);
@@ -122,6 +148,36 @@ void port_automap_player(PortAutomapPlayer *out);
 
 /* the area's name for the map's title: the game's own (st_names_area, port/include/port/names.h), else "Area N" */
 const char *automap_area_name(int area);
+
+/* ---- The markers (port/automap/automap_markers.c, docs/AUTOMAP.md "Markers") ------------------------------- */
+enum {
+    PORT_AUTOMAP_MARK_DOOR,        /* a door or gate the player can open */
+    PORT_AUTOMAP_MARK_LOCKED_DOOR, /* locked: a key, one side only, or opened from elsewhere */
+    PORT_AUTOMAP_MARK_EXIT,        /* a warp or a passage into another area (labelled with its name) */
+    PORT_AUTOMAP_MARK_SAVE,        /* a save point */
+    PORT_AUTOMAP_MARK_HEALING,     /* a healing point */
+    PORT_AUTOMAP_MARK_MESSAGE,     /* a message stone */
+    PORT_AUTOMAP_MARK_ITEM,        /* an item on the ground */
+    PORT_AUTOMAP_MARK_PERSON,      /* someone to talk to */
+    PORT_AUTOMAP_MARK_ENEMY,       /* a creature (the creatures cheat only) */
+    PORT_AUTOMAP_MARK_KINDS
+};
+#define PORT_AUTOMAP_MARK_DONE 1  /* a door standing open */
+#define PORT_AUTOMAP_MARK_CHEAT 4 /* shown only because of a cheat */
+#define PORT_AUTOMAP_MARK_FAINT 8 /* not there to see: an item hidden until its gate opens (the items cheat) */
+
+typedef struct {
+    int kind;    /* PORT_AUTOMAP_MARK_* */
+    int flags;
+    float x, y, z; /* where (y: the floor under it once placed on the plan) */
+    float angle; /* a door: the way it spans, radians (0 along +x, toward +z) */
+    float length; /* a door: its width */
+    int area;    /* an exit: the area it leads to */
+    int thing;   /* the index of its PortAutomapThing (tests) */
+    char text[192]; /* the hover label: what it is, then a line each for more */
+} PortAutomapMarker;
+/* the player's area's markers, the ones seen (all with the reveal cheat); their count */
+int port_automap_markers(const PortAutomapMarker **list);
 
 /* ---- The host's side (port/automap/automap.c) ------------------------------------------------------------ */
 /* --automap (on for this run), --automap-cheats, --automap-dump DIR[@VBLANK]; 1 when taken */

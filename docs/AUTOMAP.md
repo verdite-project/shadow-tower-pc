@@ -221,8 +221,10 @@ either renderer and at the window's resolution.
   dimmed underneath, lower ones darker. Floors more than 1800 over the player count as above his head.
 - **The title** is the area's own name, from the game's text (`st_names_area`, [NAMES.md](NAMES.md)), or "Area N"
   when it has none. The stairwell (areas 0, 40 and 41) and the shops (44 to 47) show the title only: "No map here".
-- **Cheats.** `--automap-cheats` sets the flags for the map's cheats (`reveal`, `items`, `creatures`, `secrets`,
-  `hints`). `reveal` shows the whole map through the fog (M3); items and creatures come with M5.
+- **Cheats.** `--automap-cheats` sets all the map's cheat flags (`reveal`, `items`, `creatures`, `secrets`, `hints`);
+  `--automap-cheat NAME[,...]` sets some. `reveal` shows the whole map and every marker through the fog (M3, M4),
+  `items` the items hidden until their gate opens, `creatures` the creatures (M4). `secrets` and `hints` come with M6.
+- **Markers and hover labels** (M4): see "Markers" below.
 - **Walked floor** is drawn a little lighter and warmer than the floor around it: the way the player came.
 
 ### Settings
@@ -245,6 +247,51 @@ command line wins over the file.
 
 The map action is `map` in `[controls]` ([CONTROLS.md](CONTROLS.md)). A controller button bound to any action there
 (`map = M, Pad y`) is no longer the game's own (`port_controls_pad_reserved`).
+
+## Markers
+
+Icons on the full map and the minimap for what is in the area now, as the game holds it, with a label for the marker
+under the mouse on the full map (holyland's `draw_icon`, `draw_markers`, `pick_marker` and `draw_hover`, ported in
+`port/ui/automap_view.cpp`). A legend lists the kinds the area has.
+
+**Where they come from.** At each poll in play the game's side copies the live entries of its three tables
+(`st_automap_read_things`, `game/st_automap.c`, read only). `port/automap/automap_markers.c` (pure code) makes the
+markers and their labels, then places them on the plan.
+
+| Marker | From | Label |
+|---|---|---|
+| door (a line across its way) | table B kinds 0 and 1, `params.door.lock` 255 | "Door", "Open" while it stands open (state 1, 2 or 255) |
+| locked door (red) | the same, any other lock | "Locked door" and "Key: <item lock + 272>", "Opens from one side only (its front / back)" (251 / 252), "Opened from elsewhere" (the group locks 0xf0-0xf3), "No key opens it" (254) |
+| gate (a barred square) | kinds 50 and 51 | as a door, "Gate"; kind 52 "Opens and shuts others with it" |
+| way out (a white diamond) | warps 237 (the event button) and 239 (walked into): `params.b[0]`; passages 224 (`objects_update`: entering the object's cell loads `params.b[5]`) | "To <the area's name>" (`st_names_area`), how it is used; on the full map the name is written beside it. A passage to its own area: "A passage within this area" |
+| save point (cyan) | kind 14 | "Save point" |
+| healing point (a green cross) | kind 226 | "Healing point" |
+| message stone | kind 225 | "Message stone" |
+| item (gold) | table C, states falling, resting and scripted | its name (`st_names_item`); hidden ones (state 4, until their gate opens) faint, with the `items` cheat only |
+| person (pink) | table A, `CREATURE_FLAG_TALKS`, there now (active or dying) | the creature's name (`st_names_creature`), "Someone to talk to" |
+| creature (red) | table A, there now: with the `creatures` cheat only | its name once its kind is in the creature book (`game_progress.creature_kind_bits[0]`), else "Creature"; its HP |
+
+- **The object's kind** is its type record's (`vis_table_b.types[type].kind`), as `player_examine` reads it.
+  `objects_load` leaves the entry's own kind at NONE for the kinds it hands to the area's `load_object` hook, a
+  healing point among them.
+- **A gate's span is not known.** Gates stand in alcoves and side openings, often 512 past their block, and do not
+  swap the map blocks, so they are an icon at their place. A door (kinds 0 and 1) is a line 1536 long (a corridor's
+  width) across the way it faces (facing (x, z) = (-sin h, cos h), so along (cos h, sin h)), through its position.
+- **The live state.** A door's lock and state are the game's own (`object_try_key`, the examine code and
+  `area_restore_snapshot` set the lock to 255 and the state to 255), so a door unlocked or opened turns into an
+  unlocked or open door at once. An item picked up and a creature killed leave the map.
+- **The fog.** A marker is placed on the floor under it (the nearest within 2 cells, under it or a little over), and
+  shown only once the player has seen a floor within 2 cells of it. The `reveal` cheat shows them all.
+- **Levels.** A marker on another level than the one shown is drawn faint (its cell, or one beside it, does not show
+  the slice at its height).
+- **Doors redraw the map.** A door that opens or shuts swaps its map blocks' parts. The layout hash changes, and the
+  plan is built again (since M1), the fog with it, and the door's marker follows its state.
+- **Stairwell and shops** (0, 40, 41, 44-47) have no map and no markers: the title only.
+- The markers are host memory, outside the save states, made again at each poll: nothing is kept.
+
+**Tests' handles.** `--automap-markers-log` writes every marker (its kind, table entry, kind, yaw, place and label)
+whenever the area's census changes; `--automap-hover X,Z|KIND[:N]` puts the full map's mouse on a world point or on
+the N-th marker of a kind, and logs the label shown.
 
 ## The fog of war
 
@@ -308,11 +355,14 @@ save state holds.
 | --- | --- |
 | `--automap` | the automap on (the `automap` key) |
 | `--automap-cheats` | the map's cheat flags on (see "The view"); `reveal` shows the whole map through the fog |
+| `--automap-cheat NAME[,...]` | some of them: `reveal`, `items`, `creatures`, `secrets`, `hints` |
+| `--automap-markers-log` | every marker and its label in the log whenever the area's markers change ("Markers") |
+| `--automap-hover X,Z\|KIND[:N]` | the full map's mouse on a world point, or on the N-th marker of KIND (`door`, `locked`, `exit`, `save`, `healing`, `message`, `item`, `person`, `creature`; gates count as doors): its label is drawn and logged (`[automap] hover: ...`, lines split by `\|`) |
 | `--automap-fog-reach N` | the `automap_fog_reach` key: blocks around the player the fog clears (1..6) |
 | `--automap-shot full@VBLANK\|mini@VBLANK[,...]` | the full map opened (or the minimap waited for) once in play from that vblank; the window's picture written 4 pictures later as `DIR/amap_KIND_VBLANK.png`. Headless too; needs `--automap` |
 | `--automap-shot-dir DIR` | where (the same as `--ui-shot-dir`) |
 | `--automap-level N` | the level `--automap-shot`'s full map shows: 0 the player's, n above, -n below |
-| `--automap-dump DIR[@VBLANK]` | once in play (and not before VBLANK), every area's plan built from the disc as `DIR/area_NN.png` and `DIR/area_NN.txt`; then the player's area built from memory, which must match the disc's within 5% and have the player on a floor 1600 under his eye. Exits 1 if anything failed |
+| `--automap-dump DIR[@VBLANK]` | once in play (and not before VBLANK), every area's plan built from the disc as `DIR/area_NN.png` and `DIR/area_NN.txt`, with its marker census off the disc; then the player's area built from memory, which must match the disc's within 5% and have the player on a floor 1600 under his eye, and its markers from memory, each one the disc has. Exits 1 if anything failed (also a way out with no way back) |
 
 The dump's picture is the top view, with screen up as +z. It shows each cell's highest open floor, lighter the
 higher, coloured as follows:
@@ -343,6 +393,17 @@ higher, coloured as follows:
   4. a card save at area 1's save point on a new card (`tools/kbm/automap_card_save.txt`): one sidecar;
   5. a new game that loads that save from the pause menu (`tools/kbm/automap_card_load.txt`): the same count.
 - `automap_area4`: teleported to area 4, the plan is built and the full map opens.
+- `st_automap_test` also runs the markers' tests (`port/automap/tests/test_markers.c`) on synthetic entries, with
+  the test's own names: each object kind's marker and label; locks (a key by its name, one without a name, one side
+  only, a group, none); a warp and a passage named by their area, an area without a name, a passage to its own area;
+  items (one without a name, a hidden one only with the items cheat, one picked up); creatures only with the
+  creatures cheat, named only once in the creature book, not while waiting or gone; a person without cheats; the
+  placing: only markers near a seen floor, each on its own floor, all with the reveal cheat.
+- `automap_hover` (native, 1280x720): area 12 with the reveal cheat; its markers are counted as the disc has them
+  and the mouse on its first way out shows "To <the area's own name>" (never "To Area N"). The picture is in
+  `test_automap/hover`.
+- `automap_hover_creature` (oracle, 800x600): area 12 with every cheat; its three creatures are marked and one's
+  label is "Creature", its HP, and "Not in your creature book yet" (a new game's book is empty).
 - `st_automap_test` (`port/automap/tests/test_plan.c`) builds plans from synthetic collision parts. It checks:
   - a room: the floor, the walls on its edges, the open cells;
   - a ramp under each of the four quarter turns: its high end where the turn puts it;
@@ -355,7 +416,12 @@ higher, coloured as follows:
   checks:
   - all 36 areas have a plan and a picture;
   - each area's floor cells are within 5% of `tools/automap/expected_counts.tsv`;
-  - the plan of area 12 built from memory matches the disc's, with the player on its floor.
+  - the plan of area 12 built from memory matches the disc's, with the player on its floor;
+  - the markers (M4): in every area off the disc, each marked object gives a marker, each way out names an area the
+    game has (by its own name; area 40's passage to the missing area 39 is noted, not failed) and each key a door
+    wants is an item with a name; area 12's objects from memory are entries the disc has, of the same kinds;
+  - the way audit: every way out of an area has a way back from the area it leads to (the shops, left by their
+    menu, aside). On the retail disc none is one-way.
 
   When the builder changes on purpose, look at the pictures, then write the new counts into the file.
 - `automap_shot_native` and `automap_shot_oracle` take the full map and the minimap in area 12, at 1280x720 over

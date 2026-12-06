@@ -1,6 +1,7 @@
 # The automap's floor plans (docs/AUTOMAP.md, "Tests"): a run teleports into area 12 and dumps every area's plan from
 # the disc (--automap-dump); it fails itself when an area has no plan, the player's area built from memory differs
-# from the disc's or the player is not on its floor. Each area's floor cells must then be within 5% of
+# from the disc's or the player is not on its floor, or the markers do not check out (each area's census off the disc,
+# the player's area's from memory, and every way out with a way back). Each area's floor cells must then be within 5% of
 # tools/automap/expected_counts.tsv (the plan builder changed: look at the pictures, then write the new counts).
 #
 #   cmake -DEXE=shadowtower -DDIR=out/test_automap -DDISC=... -DEXPECTED=tools/automap/expected_counts.tsv
@@ -22,6 +23,14 @@ string(FIND "${out}" "live area 12: " at)
 if(at LESS 0)
     message(FATAL_ERROR "automap_dump: no plan of the player's area:\n${out}")
 endif()
+# the markers (M4): each area's census off the disc (every marked object has a marker, every way out names its
+# area, every key its item: the run fails itself otherwise), the player's from memory, and the way audit
+foreach(want "live area 12 markers: " "ways between areas: 0 with no way back")
+    string(FIND "${out}" "${want}" at)
+    if(at LESS 0)
+        message(FATAL_ERROR "automap_dump: no \"${want}\" in the log:\n${out}")
+    endif()
+endforeach()
 file(STRINGS ${EXPECTED} lines REGEX "^[0-9]")
 list(LENGTH lines n)
 if(NOT n EQUAL 36)

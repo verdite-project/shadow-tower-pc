@@ -14,5 +14,8 @@ bool automap_view_event(const SDL_Event *event);
 void automap_view_draw(float w, float h);
 // --automap-level N: the level the full map's test pictures show (0 the player's, n above, -n below)
 void automap_view_set_test_level(int level);
+// --automap-hover X,Z | KIND[:N]: the full map's mouse on that world point, or on the N-th marker of KIND (door,
+// locked, exit, save, healing, message, item, person, creature); its label is logged. false: not one of those
+bool automap_view_set_test_hover(const char *what);
 
 #endif
