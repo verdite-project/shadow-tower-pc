@@ -36,19 +36,7 @@
 #define R2D_WORDS R2D_ITEM_WORDS
 #define R2D_MAX 16384
 
-typedef struct {
-    r_u8 nwords;           /* the packet's words after its tag */
-    r_u8 layer;            /* R_LAYER_* */
-    r_u8 front_end;        /* M2f: a front-end program's DrawPrim (R_PATH_FRONTEND) */
-    r_u8 anchor;           /* M2g: R_ANCHOR_* in a widescreen picture (the HUD's records: an edge) */
-    r_u32 mode;            /* the E1h draw mode in force before it */
-    int ot_key;            /* its OT entry (0 for ot2 and tables of one entry) */
-} R2DItem;                 /* followed by nwords words */
-
-typedef struct {
-    r_u32 count;
-    r_u32 words;           /* the payload's size in words after this header */
-} R2DHeader;
+/* (the chunk's layout, R2DHeader and R2DItem: render.h) */
 
 /* ---- recording ---------------------------------------------------------------------------------- */
 
@@ -463,12 +451,46 @@ static void emit_item(const R2DItem *it, const r_u32 *w, RDrawList *out, int ps1
     }
 }
 
+/* The message dim (docs/M2_2D.md). talk_draw_overlay (ui/ui_draw.c, 0x80028784) dims the screen behind a card:
+ * a full-screen flat quad, subtractive (ABR 2), 0..15 as the card's screen fade comes in (CARD_FADE_IN) and 16..1
+ * as it goes (CARD_FADE_OUT). While the card itself fades in, shows and fades out it holds the dim at 16, but only
+ * for talk_overlay_mode 0 (a spoken line). talk_show_message's cards (mode 2: an inscription, a wall's text) get
+ * no hold, so the screen comes back to full brightness behind the text, then drops to 16 at once as it closes (a
+ * dark flash) and fades back. In modern, with message_dim on, a mode 2 card gets mode 0's hold: the same packet
+ * (ui_fill_rect's POLY_F4 with ui_add_draw_mode's E1h after it in the OT, so drawn before it), in the same place
+ * (the head of OT entry 0 after ot2's hands: the first R_LAYER_2D item; the card, the HUD and the rest of entry 0
+ * come after it). */
+static const r_u32 message_dim_words[] = {
+    0xe1000040u,                        /* SetDrawMode(.., GetTPage(0, 2, 0, 0), ..): ABR 2, subtract */
+    0x2a101010u,                        /* POLY_F4, semi-transparent, 16 16 16 */
+    0x00000000u, 0x00000140u,           /* (0, 0), (320, 0) */
+    0x00f00000u, 0x00f00140u,           /* (0, 240), (320, 240) */
+};
+static unsigned long message_dim_count;
+
+unsigned long render_2d_message_dims(void) {
+    return message_dim_count;
+}
+
+static void emit_message_dim(RDrawList *out) {
+    R2DItem it;
+
+    memset(&it, 0, sizeof it);
+    it.nwords = (r_u8)(sizeof message_dim_words / sizeof message_dim_words[0]);
+    it.layer = R_LAYER_2D;
+    it.anchor = R_ANCHOR_AUTO;
+    it.mode = 0xe1000040u;
+    emit_item(&it, message_dim_words, out, 0);
+    message_dim_count++;
+}
+
 void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out) {
     const unsigned char *base = render_chunk_payload(chunk), *at, *end = base + chunk->size;
     const R2DHeader *h = (const R2DHeader *)(const void *)base;
     static const unsigned char **items;
     static r_u32 cap;
     r_u32 i, n = 0;
+    int dim;
 
     (void)prev; /* 2D does not move between ticks (M2h: nothing to interpolate) */
     if (chunk->size < sizeof *h) {
@@ -494,9 +516,15 @@ void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev
     }
     /* the layers drawn in the walk's order are added in it; the scene's, ordered by the pipeline as an
      * OT (the last added first within an entry), in reverse */
+    dim = ctx->cur != NULL && ctx->cur->message_dim && ctx->settings->message_dim && !ctx->settings->ps1_look &&
+          chunk->id == R_ID(R_KIND_UI, 0, 0, 0);
     for (i = 0; i < n; i++) {
         const R2DItem *it = (const R2DItem *)(const void *)items[i];
 
+        if (dim && it->layer == R_LAYER_2D) {
+            emit_message_dim(out);
+            dim = 0;
+        }
         if (it->layer != R_LAYER_SCENE) {
             emit_item(it, (const r_u32 *)(const void *)(it + 1), out, ctx->settings->ps1_look);
         }
