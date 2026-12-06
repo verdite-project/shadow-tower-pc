@@ -1,0 +1,7 @@
+# door-zfight (docs/M2_MODELS.md section 4): the player turns right on the spot for 500 vblanks, then left for 200, and
+# swings both hands (--input-sync 300000: frames from the first main-loop frame, as the tour). The door passes the view
+# at a slant, where the GTE pose put it up to a unit behind its doorway before the fix.
+300420 press RIGHT 500
+300960 press LEFT 200
+301180 press R2 30
+301230 press L2 30

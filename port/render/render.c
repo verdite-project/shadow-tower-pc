@@ -368,8 +368,8 @@ static int set_option(const char *key, const char *value) {
 
 /* ---- the F1 menu's side (port/ui/menu.cpp) -------------------------------------------------------- */
 
-/* the keys set_option knows, in the settings file's order: render_settings_save appends a changed key the file
- * lacks, and render_get_option formats each */
+/* the keys set_option knows (the general part of the settings file): settings_write adds a changed key the file
+ * lacks, render_get_option formats each */
 static const char *const option_names[] = {
     "renderer", "ps1_look", "window", "fullscreen", "aspect", "scale", "msaa", "supersample", "filter", "filter_2d",
     "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
@@ -377,6 +377,7 @@ static const char *const option_names[] = {
     "smooth_shading", "texture_deband", "dither", "fog_shape", "darkness", "ssao", "vignette", "film_grain",
     "message_dim", "auto_key",
 };
+static int print_settings; /* --print-settings 1 (render_settings_print) */
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
 static unsigned char option_changed[OPTION_COUNT];
 
@@ -511,88 +512,6 @@ const char *render_settings_file(void) {
     return p != NULL && strcmp(p, "none") != 0 ? p : NULL;
 }
 
-int render_settings_save(void) {
-    const char *path = render_settings_file();
-    unsigned char written[OPTION_COUNT];
-    char *text = NULL, tmp[1100];
-    size_t len = 0, cap = 0;
-    FILE *f;
-    int i, any = 0;
-
-    for (i = 0; i < OPTION_COUNT; i++) {
-        any |= option_changed[i];
-    }
-    if (!any) {
-        return 0;
-    }
-    if (path == NULL) {
-        return -1;
-    }
-    memset(written, 0, sizeof written);
-    /* the file as it is, each changed key's line replaced (its comment after the value kept) */
-    if ((f = fopen(path, "r")) != NULL) {
-        char line[512];
-
-        while (fgets(line, sizeof line, f)) {
-            char key[64], out[600];
-            int k = -1, n = 0;
-
-            if (line[0] != '#' && sscanf(line, " %63[a-z_0-9] =%n", key, &n) == 1 && n > 0) {
-                k = option_index(key);
-            }
-            if (k >= 0 && option_changed[k] && !written[k]) {
-                char value[128];
-                const char *comment = strchr(line + n, '#');
-
-                render_get_option(key, value, sizeof value);
-                snprintf(out, sizeof out, "%s = %s%s%s", key, value, comment != NULL ? "  " : "",
-                    comment != NULL ? comment : "\n");
-                written[k] = 1;
-            } else {
-                snprintf(out, sizeof out, "%s", line);
-            }
-            if (len + strlen(out) + 1 > cap) {
-                cap = (len + strlen(out) + 1) * 2 + 4096;
-                text = realloc(text, cap);
-            }
-            memcpy(text + len, out, strlen(out) + 1);
-            len += strlen(out);
-        }
-        fclose(f);
-    }
-    snprintf(tmp, sizeof tmp, "%s.part", path);
-    if ((f = fopen(tmp, "w")) == NULL) {
-        free(text);
-        port_log("[render] cannot write %s\n", tmp);
-        return -1;
-    }
-    if (len > 0) {
-        fwrite(text, 1, len, f);
-        if (text[len - 1] != '\n') {
-            fputc('\n', f);
-        }
-    }
-    for (i = 0; i < OPTION_COUNT; i++) {
-        if (option_changed[i] && !written[i]) {
-            char value[128];
-
-            render_get_option(option_names[i], value, sizeof value);
-            fprintf(f, "%s = %s\n", option_names[i], value);
-        }
-    }
-    free(text);
-    if (fclose(f) != 0) {
-        remove(tmp);
-        return -1;
-    }
-    remove(path); /* (Windows' rename does not replace) */
-    if (rename(tmp, path) != 0) {
-        port_log("[render] cannot replace %s\n", path);
-        return -1;
-    }
-    return 0;
-}
-
 /* M2g: the command line's settings, applied after the settings file (the command line wins) */
 #define CMDLINE_MAX 32
 static struct {
@@ -671,6 +590,8 @@ int render_parse_option(int argc, char **argv, int *i) {
         }
     } else if (strcmp(arg, "--render-settings") == 0) {
         render_settings.settings_path = next;
+    } else if (strcmp(arg, "--print-settings") == 0) {
+        print_settings = atoi(next) != 0;
     } else if (strcmp(arg, "--picture-log") == 0) {
         picture_log_path = next;
     } else if (strcmp(arg, "--dump-pictures") == 0) {
@@ -735,6 +656,7 @@ const char *render_usage(void) {
            "  --render-settings FILE|none  the settings file (default: settings.ini in the data folder,\n"
            "                    read with a window; written with the defaults when missing): key = value\n"
            "                    lines of the options above (docs/M2_FEATURES.md); the command line wins\n"
+           "  --print-settings 1  print every settings key's value as read (tests)\n"
            "  --render-compare DIR  show the oracle, draw native at 1x PS1 look beside it, compare\n"
            "                    each picture (DIR/compare.txt, PNGs of pictures over the limit)\n"
            "  --render-compare-every N, --render-compare-limit F  every Nth picture; the share of\n"
@@ -817,10 +739,298 @@ static const char settings_template[] =
     "show_fps = 0\n"
     "ui_scale = 100\n";
 
+/* ---- the settings file's one writer ----------------------------------------------------------------- *
+ * The file's layout: the general keys first (the renderer's, the menu's: no section), then each [section]
+ * ([controls]: port/platform/controls.c). Both savers (render_settings_save, port_controls_save) rewrite the whole
+ * file through settings_write, which keeps that layout: a changed key's line replaced where it is (its comment
+ * after the value kept), a changed key the file lacks added at the end of the general part with the template's
+ * comment above it, the other lines, comments and unknown keys as they are. A general key found inside [controls]
+ * (the files earlier builds wrote: the renderer appended its new keys after the controls section) moves back to
+ * the general part, so such a file heals at its next save. */
+
+typedef struct {
+    char **v;
+    int n, cap;
+} Lines;
+
+static void lines_add(Lines *l, const char *s) {
+    size_t n = strlen(s) + 1;
+
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->v = realloc(l->v, sizeof *l->v * (size_t)l->cap);
+    }
+    l->v[l->n] = malloc(n);
+    memcpy(l->v[l->n++], s, n);
+}
+
+static void lines_set(Lines *l, int i, const char *s) {
+    size_t n = strlen(s) + 1;
+
+    free(l->v[i]);
+    l->v[i] = malloc(n);
+    memcpy(l->v[i], s, n);
+}
+
+static void lines_free(Lines *l) {
+    int i;
+
+    for (i = 0; i < l->n; i++) {
+        free(l->v[i]);
+    }
+    free(l->v);
+    memset(l, 0, sizeof *l);
+}
+
+/* the key of a "key = value" line (not a comment, not a section) into key; 1 when it is one */
+static int line_key(const char *line, char key[64]) {
+    int n = 0;
+
+    return line[0] != '#' && sscanf(line, " %63[a-z_0-9] =%n", key, &n) == 1 && n > 0;
+}
+
+/* the section a "[name]" line opens: 'c' [controls], 'r' [render] (read as the general part), 'o' another; 0:
+ * not a section line */
+static int line_section(const char *line) {
+    while (*line == ' ' || *line == '\t') {
+        line++;
+    }
+    if (*line != '[') {
+        return 0;
+    }
+    return strncmp(line, "[controls]", 10) == 0 ? 'c' : strncmp(line, "[render]", 8) == 0 ? 'r' : 'o';
+}
+
+static int blank_line(const char *line) {
+    while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n') {
+        line++;
+    }
+    return *line == 0;
+}
+
+/* line (a "key = ..." line of a changed key) with the key's current value, its comment after the value kept */
+static void changed_line(const char *line, const char *key, char *out, size_t size) {
+    char value[128];
+    const char *eq = strchr(line, '=');
+    const char *comment = eq != NULL ? strchr(eq, '#') : NULL;
+
+    render_get_option(key, value, sizeof value);
+    snprintf(out, size, "%s = %s%s%s", key, value, comment != NULL ? "  " : "", comment != NULL ? comment : "\n");
+}
+
+/* the comment lines right above key's line in the settings template, added to l */
+static void add_template_comment(Lines *l, const char *key) {
+    const char *t = settings_template, *block = NULL;
+    char line[512], k[64];
+
+    while (*t != 0) {
+        const char *nl = strchr(t, '\n');
+        size_t n = nl != NULL ? (size_t)(nl - t + 1) : strlen(t);
+
+        snprintf(line, sizeof line, "%.*s", (int)n, t);
+        if (line[0] == '#') {
+            block = block != NULL ? block : t;
+        } else if (line_key(line, k) && strcmp(k, key) == 0) {
+            while (block != NULL && block < t) {
+                const char *e = strchr(block, '\n');
+
+                snprintf(line, sizeof line, "%.*s", (int)(e - block + 1), block);
+                lines_add(l, line);
+                block = e + 1;
+            }
+            return;
+        } else {
+            block = NULL;
+        }
+        t += n;
+    }
+}
+
+/* the whole file rewritten in its layout; with_controls: the [controls] section written afresh from the controls'
+ * state (port_controls_save), else kept as the file has it */
+static int settings_write(int with_controls) {
+    const char *path = render_settings_file();
+    Lines general = { 0 }, tail = { 0 }, moved = { 0 };
+    char line[1024], key[64], out[1200], tmp[1100];
+    int region = 0, i, j, has_controls = 0, any_out = 0, blanks = 0;
+    FILE *f;
+
+    if (path == NULL) {
+        return -1;
+    }
+    /* the file's lines: the general part, the sections after it ("\001controls" where [controls] is written
+     * afresh), the general keys found in [controls] */
+    if ((f = fopen(path, "r")) != NULL) {
+        while (fgets(line, sizeof line, f)) {
+            int s = line_section(line);
+
+            if (s != 0) {
+                region = s;
+                if (s == 'c' && with_controls) {
+                    if (!has_controls) {
+                        lines_add(&tail, "\001controls"); /* (a second [controls] joins the first) */
+                    }
+                    has_controls = 1;
+                } else {
+                    lines_add(&tail, line);
+                }
+                continue;
+            }
+            if (region == 0) {
+                lines_add(&general, line);
+            } else if (region == 'c') {
+                if (line_key(line, key) && !port_controls_is_key(key)) {
+                    lines_add(&moved, line);
+                } else if (!with_controls) {
+                    lines_add(&tail, line);
+                }
+            } else {
+                lines_add(&tail, line);
+            }
+        }
+        fclose(f);
+    }
+    if (with_controls && !has_controls) {
+        lines_add(&tail, "\001controls");
+    }
+    /* the general part without its blank end, then the moved keys: over the same key's line (a moved key was
+     * written later, and the loader takes the last), else at its end */
+    while (general.n > 0 && blank_line(general.v[general.n - 1])) {
+        free(general.v[--general.n]);
+    }
+    for (i = 0; i < moved.n; i++) {
+        char k2[64];
+        int at = -1;
+
+        line_key(moved.v[i], key);
+        for (j = 0; j < general.n; j++) {
+            if (line_key(general.v[j], k2) && strcmp(k2, key) == 0) {
+                at = j;
+            }
+        }
+        if (at >= 0) {
+            lines_set(&general, at, moved.v[i]);
+        } else {
+            add_template_comment(&general, key);
+            lines_add(&general, moved.v[i]);
+        }
+    }
+    /* the changed keys: every line of theirs in the general part (and a [render] section) takes the new value;
+     * a changed key the file lacks goes at the general part's end, under its template comment */
+    {
+        unsigned char present[OPTION_COUNT];
+        Lines *parts[2] = { &general, &tail };
+        int p;
+
+        memset(present, 0, sizeof present);
+        for (p = 0; p < 2; p++) {
+            int r = 0;
+
+            for (j = 0; j < parts[p]->n; j++) {
+                int s = line_section(parts[p]->v[j]), k;
+
+                if (s != 0 || parts[p]->v[j][0] == '\001') {
+                    r = parts[p]->v[j][0] == '\001' ? 'c' : s;
+                    continue;
+                }
+                if ((p == 0 || r == 'r') && line_key(parts[p]->v[j], key) && (k = option_index(key)) >= 0) {
+                    present[k] = 1;
+                    if (option_changed[k]) {
+                        changed_line(parts[p]->v[j], key, out, sizeof out);
+                        lines_set(parts[p], j, out);
+                    }
+                }
+            }
+        }
+        for (i = 0; i < OPTION_COUNT; i++) {
+            if (option_changed[i] && !present[i]) {
+                add_template_comment(&general, option_names[i]);
+                snprintf(line, sizeof line, "%s = \n", option_names[i]);
+                changed_line(line, option_names[i], out, sizeof out);
+                lines_add(&general, out);
+            }
+        }
+    }
+    /* written beside, then over the file: one blank line before each section, none at the end */
+    snprintf(tmp, sizeof tmp, "%s.part", path);
+    if ((f = fopen(tmp, "w")) == NULL) {
+        lines_free(&general), lines_free(&tail), lines_free(&moved);
+        port_log("[settings] cannot write %s\n", tmp);
+        return -1;
+    }
+    for (i = 0; i < general.n + tail.n; i++) {
+        const char *l = i < general.n ? general.v[i] : tail.v[i - general.n];
+
+        if (blank_line(l)) {
+            blanks++;
+            continue;
+        }
+        if (line_section(l) != 0 || l[0] == '\001') {
+            blanks = any_out ? 1 : 0;
+        }
+        for (; blanks > 0; blanks--) {
+            fputc('\n', f);
+        }
+        if (l[0] == '\001') {
+            port_controls_write_section(f);
+        } else {
+            fputs(l, f);
+            if (l[strlen(l) - 1] != '\n') {
+                fputc('\n', f);
+            }
+        }
+        any_out = 1;
+    }
+    lines_free(&general), lines_free(&tail), lines_free(&moved);
+    if (fclose(f) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    remove(path); /* (Windows' rename does not replace) */
+    if (rename(tmp, path) != 0) {
+        port_log("[settings] cannot replace %s\n", path);
+        return -1;
+    }
+    return 0;
+}
+
+int render_settings_save(void) {
+    int i, any = 0;
+
+    for (i = 0; i < OPTION_COUNT; i++) {
+        any |= option_changed[i];
+    }
+    if (!any) {
+        return 0;
+    }
+    return settings_write(0);
+}
+
+int render_settings_write_controls(void) {
+    return settings_write(1);
+}
+
+/* --print-settings 1: every general key's value and the [controls] section as the file would have them (tests) */
+
+void render_settings_print(void) {
+    char value[128];
+    int i;
+
+    if (!print_settings) {
+        return;
+    }
+    for (i = 0; i < OPTION_COUNT; i++) {
+        render_get_option(option_names[i], value, sizeof value);
+        printf("[settings] %s = %s\n", option_names[i], value);
+    }
+    port_controls_write_section(stdout);
+    fflush(stdout);
+}
+
 static void read_settings(const char *path, int write_missing) {
     FILE *f = fopen(path, "r");
     char line[256];
-    int other_section = 0;
+    int section = 0; /* line_section's: 0 or 'r' (the general part), 'c' [controls], 'o' another */
 
     if (f == NULL) {
         if (write_missing && (f = fopen(path, "w")) != NULL) {
@@ -838,12 +1048,16 @@ static void read_settings(const char *path, int write_missing) {
             p++;
         }
         if (*p == '[') {
-            /* a section: the renderer's keys are before any (or in [render]); [controls] is
-             * port/platform/controls.c's */
-            other_section = strncmp(p, "[render]", 8) != 0;
+            /* a section: the general keys are before any (or in [render]); [controls] is
+             * port/platform/controls.c's, but a key there the controls do not know is a general key that an earlier
+             * build's save appended after the section (settings_write moves it back) */
+            section = line_section(p);
             continue;
         }
-        if (other_section || line[0] == '#' || sscanf(line, " %63[a-z_0-9] = %127[^ \t\r\n#]", key, value) != 2) {
+        if (section == 'c' && sscanf(line, " %63[a-z_0-9] =", key) == 1 && port_controls_is_key(key)) {
+            continue;
+        }
+        if (section == 'o' || line[0] == '#' || sscanf(line, " %63[a-z_0-9] = %127[^ \t\r\n#]", key, value) != 2) {
             continue;
         }
         if (set_option(key, value) != 0) {
@@ -1065,6 +1279,9 @@ static struct {
     r_u32 snap_id;
     int snap;
     int snap_w, snap_h;   /* the size the saved screen was drawn at */
+    float snap_wide;      /* M2g: and its 3D's width over a 4:3 picture's (1: 4:3) */
+    r_u32 shape_id;       /* M2g: the saved screen whose shape `shape` holds (saved_shape) */
+    int shape;
     int pillar;           /* M2g: the picture it holds is pillarboxed (a record drawn over it keeps that) */
 } slots[2];
 
@@ -1263,9 +1480,29 @@ static int draw_record(int target, int w, int h, const RenderSettings *s, const 
     return 0;
 }
 
+/* the saved screen's shape in slot `slot` (render_record_pillar: 1 pillarboxed, 0 wide; -1: no saved screen of
+ * ours), fixed when it is first asked for: the shape of the picture the game saved (a picture of play: wide; a
+ * menu page: 4:3; a menu over an earlier saved screen: that one's) */
+static int saved_shape(int slot) {
+    r_u32 id;
+    const RFrame *f = render_saved(&id);
+
+    if (f == NULL) {
+        return -1;
+    }
+    if (slots[slot].shape_id != id) {
+        int earlier = slots[slot].shape_id != 0 ? slots[slot].shape : -1;
+
+        slots[slot].shape = render_record_pillar(f, slots[slot].valid ? slots[slot].pillar : -1, earlier);
+        slots[slot].shape_id = id;
+    }
+    return slots[slot].shape;
+}
+
 /* the saved screen as slot `slot` draws it (built once per saved screen, at w x h: the 4:3 box of the
- * pillarboxed menus): the target that holds it, or -1 */
-static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msaa) {
+ * pillarboxed menus, or the whole widescreen picture `wide` (M2g: a saved picture of play, Hor+)): the target
+ * that holds it, or -1 */
+static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msaa, float wide) {
     r_u32 id;
     const RFrame *f = render_saved(&id);
     int old = 2 + slot * 2 + slots[slot].snap, next = 2 + slot * 2 + (1 - slots[slot].snap);
@@ -1274,11 +1511,11 @@ static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msa
     if (f == NULL) {
         return -1;
     }
-    if (slots[slot].snap_id == id && slots[slot].snap_w == w && slots[slot].snap_h == h) {
+    if (slots[slot].snap_id == id && slots[slot].snap_w == w && slots[slot].snap_h == h && slots[slot].snap_wide == wide) {
         return old;
     }
-    /* the newest picture when the game saved it, drawn as it was then (its VRAM copy), 4:3 */
-    v.wide = 1.0f;
+    /* the newest picture when the game saved it, drawn as it was then (its VRAM copy), at the shape it had */
+    v.wide = wide;
     v.box_x = 0;
     v.box_w = 0;
     v.msaa = msaa;
@@ -1289,40 +1526,8 @@ static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msa
     slots[slot].snap_id = id;
     slots[slot].snap_w = w;
     slots[slot].snap_h = h;
+    slots[slot].snap_wide = wide;
     return next;
-}
-
-/* a record draws the world (play, a shop, a dialogue over the live world) */
-static int has_world(const RFrame *f) {
-    r_u32 i;
-
-    for (i = 0; i < f->chunk_count; i++) {
-        if (render_chunk(f, i)->emitter == R_EMIT_WORLD) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* M2g: a record whose picture is 4:3 in a widescreen picture: the front end's (movies, the title, the logos,
- * the opening text, the ending), a picture shown from VRAM (the loading picture), the menus and shops over
- * the saved screen, the high-resolution menu pages, and any other without the world (the memory card
- * screens, the window after a game over). A record drawn over the last picture with no world of its own
- * keeps that picture's shape. Play (the world, the HUD at the edges) is widescreen. */
-static int record_pillar(const RFrame *cur, int slot) {
-    if (cur == NULL) {
-        return 1;
-    }
-    if (cur->front_end || cur->base == R_BASE_VRAM || cur->base == R_BASE_SNAPSHOT || cur->screen_w != 320) {
-        return 1;
-    }
-    if (has_world(cur)) {
-        return 0;
-    }
-    if (cur->base == R_BASE_KEEP || cur->clip_empty) {
-        return slots[slot].valid ? slots[slot].pillar : 1;
-    }
-    return 1;
 }
 
 /* a record (the newest, or `which`) into target `slot` (0 the picture, 1 the comparison's) at w x h, `wide`
@@ -1331,7 +1536,7 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     float wide) {
     RenderSettings s = render_settings;
     const RFrame *cur = which != NULL ? which : render_latest(), *prev = which != NULL ? NULL : render_previous();
-    int snap = -1, pillar;
+    int snap = -1, pillar, saved = -1;
     RView v;
 
     s.ps1_look = ps1_look;
@@ -1344,7 +1549,10 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     v.msaa = !ps1_look && s.msaa > 1 ? s.msaa : 0;
     v.box_w = 0;
     v.box_x = 0;
-    pillar = v.wide > 1.0f && record_pillar(cur, slot);
+    if (cur != NULL && cur->base == R_BASE_SNAPSHOT) {
+        saved = saved_shape(slot);
+    }
+    pillar = v.wide > 1.0f && render_record_pillar(cur, slots[slot].valid ? slots[slot].pillar : -1, saved);
     if (pillar) {
         v.box_w = (h * 4 + 1) / 3;
         if (v.box_w < w) {
@@ -1354,7 +1562,10 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
         }
     }
     if (cur != NULL && cur->base == R_BASE_SNAPSHOT) {
-        snap = saved_screen(slot, v.box_w > 0 ? v.box_w : w, h, &s, v.msaa);
+        /* M2g: a menu over a saved picture of play is widescreen: the saved screen at the whole picture's size,
+         * Hor+ (the world beside the 4:3 view, as in play), the menu's panels centred over it; over a 4:3 saved
+         * screen the menu is pillarboxed and the saved screen drawn at the box's size */
+        snap = saved_screen(slot, v.box_w > 0 ? v.box_w : w, h, &s, v.msaa, v.box_w > 0 ? 1.0f : v.wide);
     }
     if (draw_record(slot, w, h, &s, cur, prev, now_ns, slot, snap, &v) != 0) {
         return -1;
