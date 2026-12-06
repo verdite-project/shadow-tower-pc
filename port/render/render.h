@@ -318,6 +318,7 @@ typedef struct {
     int count, cap;
     unsigned int path_mask;   /* only these paths are kept (draw_only) */
     int dropped;
+    unsigned int build;       /* counts render_build's pictures (an emitter's per-picture cache: render_model.c) */
 } RDrawList;
 
 /* a slot for one more primitive of `path` (NULL when the path is filtered out or the list is
