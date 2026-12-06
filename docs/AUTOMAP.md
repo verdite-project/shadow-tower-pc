@@ -145,3 +145,79 @@ Floor, wall and ceiling are decided by the flag bits alone (1, 2 and 4). A face 
 The area, world, creature and item names are glyph indices into each STAT.T member's own font, not text. They are
 decoded by the names decoder (`port/include/port/names.h`, PR #38). Until the map uses it (M4), the map labels
 areas by number through one function, `automap_area_name`.
+
+## The plan
+
+The plan builder is `port/automap/automap_plan.c`. It is pure code: it takes the area's records and its collision
+file as bytes, from the game's memory or from the disc.
+
+- **The grid.** It covers the area in cells of 256 units, so a block is 16 × 16 cells.
+  - The automap plan's 128 would make up to 1400 × 1100 cells in area 23, with ten times the memory and drawing.
+  - At 256 a corridor (1536) is 6 cells and a doorway 3 or 4.
+- **Floors.** Each floor face is rastered at the cells whose centre it covers. A face too small to cover one gets
+  the cell of its centroid.
+  - Each cell keeps its floor's height and kind.
+  - A cell keeps up to 4 floors one above the other, from the highest: the levels of a multi-level area, a
+    ramp over a passage.
+  - Floors within 96 of each other are one.
+- **Walls.** Wall faces leave wall spans (top and bottom y) in the cells their edges and their area cross. A wall on
+  a cell border goes in both cells.
+  - A floor is flagged as wall (`PORT_AUTOMAP_WALL`) when a span rises at least 600 above it and starts less
+    than 1200 over it.
+  - A stair's riser (256) is not a wall.
+- **Surfaces.** A surface (0x400) gives its kind to the floors at most 6000 under it.
+- **The layout hash.** It is FNV over every record's part and turn, plus the area. A door's swap changes it, and
+  the plan is rebuilt.
+- **Cost.** Building a plan takes a few milliseconds.
+- **Memory.** A plan's memory is 65 bytes a cell: 24 MB for area 23, the biggest, about 1 MB for a typical
+  corridor area.
+
+### When the map may read the game
+
+The poll runs on the host's stack at the end of each vblank (`port/platform/savestate.c` `host_vblank`). The game is
+then parked in `port_vblank`.
+
+It reads only when all of these hold (`game/st_automap.c`):
+- ST.EXE runs;
+- the area's frame hook ran in the last 6 vblanks (it never runs while an area loads, `game/st_overlay.c`);
+- `area_state.loading` is 0;
+- `request_area` is unset (0xff) or the area itself.
+
+While a scene holds the main loop (area 4's first arrival point, for one), the hook does not run, and the map keeps
+what it had.
+
+## Options
+
+| Option | Meaning |
+| --- | --- |
+| `--automap-dump DIR[@VBLANK]` | once in play (and not before VBLANK), every area's plan built from the disc as `DIR/area_NN.png` and `DIR/area_NN.txt`; then the player's area built from memory, which must match the disc's within 5% and have the player on a floor 1600 under his eye. Exits 1 if anything failed |
+
+The dump's picture is the top view, with screen up as +z. It shows each cell's highest open floor, lighter the
+higher, coloured as follows:
+
+| Colour | Means |
+|---|---|
+| tan | wall |
+| blue | water |
+| orange | fire |
+| green | poison |
+| purple | acid |
+| grey-brown | wall spans with no floor |
+
+## Tests
+
+- `st_automap_test` (`port/automap/tests/test_plan.c`) builds plans from synthetic collision parts. It checks:
+  - a room: the floor, the walls on its edges, the open cells;
+  - a ramp under each of the four quarter turns: its high end where the turn puts it;
+  - two blocks one above the other: two layers, 4096 + 256 apart, each with its block, and the `y_offset` step;
+  - a water surface over part of a floor;
+  - a stair riser that is not a wall;
+  - the layout hash following a part swap;
+  - bad input: no blocks, a part the file does not have, a short file.
+- `automap_dump` (with the disc, `cmake/automap_dump.cmake`) teleports to area 12 and dumps every area. It
+  checks:
+  - all 36 areas have a plan and a picture;
+  - each area's floor cells are within 5% of `tools/automap/expected_counts.tsv`;
+  - the plan of area 12 built from memory matches the disc's, with the player on its floor.
+
+  When the builder changes on purpose, look at the pictures, then write the new counts into the file.

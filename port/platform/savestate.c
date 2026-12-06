@@ -46,6 +46,7 @@
 #endif
 
 #include <port/asan.h>
+#include <port/automap.h>
 #include <port/controls.h>
 #include <port/host.h>
 #include <port/images.h>
@@ -625,6 +626,7 @@ static void service(void) {
 /* the host's work at the end of each vblank */
 static void host_vblank(void) {
     audio_device_vblank();
+    port_automap_vblank(); /* the automap's poll: reads the game, before the picture (port/automap/automap.c) */
     platform_vblank();
     port_keys_vblank(); /* --press (port/platform/keys.c) */
     port_quick_vblank(); /* quick saves: move a request on (port/platform/quicksave.c) */

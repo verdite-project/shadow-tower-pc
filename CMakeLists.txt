@@ -383,6 +383,8 @@ add_library(st_sdk STATIC
     game/st_programs.c
     game/st_quicksave.c
     game/st_teleport.c
+    game/st_fdat.c
+    game/st_automap.c
     game/st_controls.c
     game/render/st_render_world.c
     game/render/st_render_model.c
@@ -475,6 +477,8 @@ target_include_directories(st_render PUBLIC port/include)
 target_compile_options(st_render PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_library(st_platform STATIC
+    port/automap/automap.c
+    port/automap/automap_plan.c
     port/platform/data_dir.c
     port/platform/disc.c
     port/platform/fiber.c
@@ -586,6 +590,14 @@ add_executable(st_state_tool tools/state_tool.c port/platform/state_file.c port/
 target_include_directories(st_state_tool PRIVATE port/include)
 target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 # the on-screen line the save states' messages use (port/platform/osd.c)
+# the automap's floor plan builder on synthetic collision parts (docs/AUTOMAP.md, "Tests")
+add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/automap_plan.c)
+target_include_directories(st_automap_test PRIVATE port/include port/automap)
+target_compile_options(st_automap_test PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+    target_link_libraries(st_automap_test PRIVATE m)
+endif()
+add_test(NAME st_automap_test COMMAND st_automap_test)
 add_executable(st_osd_test port/platform/tests/test_osd.c port/platform/osd.c)
 target_include_directories(st_osd_test PRIVATE port/include)
 add_test(NAME st_osd_test COMMAND st_osd_test)
@@ -808,6 +820,11 @@ if(ST_SDL3)
             -DDISC=${ST_TEST_DISC} -DSRC=${CMAKE_SOURCE_DIR}/tools/state_tests/menu_settings.ini
             -P ${CMAKE_SOURCE_DIR}/cmake/menu_settings.cmake)
 endif()
+# the automap's floor plans (docs/AUTOMAP.md, "Tests"): every area's plan from the disc, the player's from memory
+st_disc_test(automap_dump
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${CMAKE_BINARY_DIR}/test_automap/dump
+        -DDISC=${ST_TEST_DISC} -DEXPECTED=${CMAKE_SOURCE_DIR}/tools/automap/expected_counts.tsv
+        -P ${CMAKE_SOURCE_DIR}/cmake/automap_dump.cmake)
 # texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
 # line (bicubic, texture AA 4)
 st_disc_test(render_native_dump_texture COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio

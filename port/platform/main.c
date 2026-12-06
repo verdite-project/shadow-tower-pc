@@ -13,6 +13,7 @@
 #include <port/host.h>
 #include <port/images.h>
 #include <port/memory.h>
+#include <port/automap.h>
 #include <port/menu.h>
 #include <port/platform.h>
 #include <port/programs.h>
@@ -77,6 +78,7 @@ static void usage(void) {
     fputs(port_controls_usage(), stderr);
     fputs(render_usage(), stderr);
     fputs(menu_usage(), stderr);
+    fputs(port_automap_usage(), stderr);
 }
 
 /* The --card image (port/include/port/host.h). Each write opens, writes and closes the file, so it
@@ -215,6 +217,8 @@ int main(int argc, char **argv) {
             /* port/audio: --no-audio, --dump-audio, --spu-trace */
         } else if (menu_parse_option(argc, argv, &i)) {
             /* port/ui/menu.cpp: --ui-open, --ui-shot, --ui-set */
+        } else if (port_automap_parse_option(argc, argv, &i)) {
+            /* port/automap/automap.c: --automap-dump */
         } else {
             usage();
             return strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ? 0 : 1;

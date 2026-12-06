@@ -26,13 +26,12 @@
 #include <game/cd/archives.h>
 #include <game/world/vis.h>
 #include <game/world/world_ids.h>
-#include <port/disc.h>
+#include <port/automap.h>
 #include <port/host.h>
 #include <port/overlays.h>
 #include <port/quicksave.h>
 #include <port/savestate.h>
 
-extern int port_program_current; /* game/st_overlay.c */
 
 #define AREAS 48
 #define MAX_PLACES 24
@@ -49,37 +48,11 @@ static int scanned;
 
 /* the places are read once from ST.EXE's archive table, then known everywhere (the front end too) */
 int st_teleport_ready(void) {
-    return scanned || (port_program_current == 3 && cd_state.archives[ARCHIVE_FDAT].sectors != NULL);
+    return scanned || st_fdat_ready();
 }
 
 static unsigned int le32(const u8 *p) {
     return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
-}
-
-/* FDAT.T member `member` into buf (at most `max` bytes); its size, or -1 */
-static int read_member(int member, u8 *buf, int max) {
-    static unsigned int fdat_lba, fdat_size;
-    StArchive *a = &cd_state.archives[ARCHIVE_FDAT];
-    unsigned int first = a->sectors[member];
-    int sectors = a->sectors[member + 1] - a->sectors[member];
-    unsigned char raw[2340];
-    int i;
-
-    /* cd_archive_open's path (src/game/cd/cd_file.c) */
-    if (fdat_lba == 0 && port_disc_find("\\ST\\COM\\FDAT.T", &fdat_lba, &fdat_size) != 0) {
-        port_log("[teleport] no ST\\COM\\FDAT.T on the disc\n");
-        return -1;
-    }
-    if (sectors <= 0 || sectors * 2048 > max) {
-        return -1;
-    }
-    for (i = 0; i < sectors; i++) {
-        if (port_disc_read_raw(fdat_lba + first + i, raw) != 0) {
-            return -1;
-        }
-        memcpy(buf + i * 2048, raw + 12, 2048);
-    }
-    return sectors * 2048;
 }
 
 static void add_place(int area, const PortTeleportPlace *p) {
@@ -100,7 +73,7 @@ static void add_place(int area, const PortTeleportPlace *p) {
 
 /* the object records of `area`'s member, and its own types' kinds */
 static const u8 *area_objects(int area, u8 *buf, const u8 **types) {
-    int size = read_member(area * 10 + 3, buf, MAX_MEMBER);
+    int size = st_fdat_read_member(area * 10 + 3, buf, MAX_MEMBER);
     unsigned int at = 0;
     int chunk;
 

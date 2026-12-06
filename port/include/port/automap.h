@@ -1,0 +1,98 @@
+/*
+ * The automap (docs/AUTOMAP.md): a floor plan of the area the player is in, built from the area's own
+ * collision model and map blocks, drawn over the game by Dear ImGui as a full map and a corner minimap.
+ * Off by default. In the design of KF4 holyland's automap mod (port/include/port/automap.h there).
+ *
+ * Parts:
+ * - game/st_automap.c (game side, in st_sdk, outside the image markers): copies what the map needs out of the
+ *   game's memory (the map blocks, the collision file, the player) into a PortAutomapGame, and reads other
+ *   areas' members off the disc. It never writes game memory.
+ * - port/automap/automap_plan.c: the floor plan builder (pure code).
+ * - port/automap/automap.c (host): the per-vblank poll, the command line, the plan and the dump.
+ *
+ * Everything runs on the host's stack at the vblank (port/platform/savestate.c host_vblank): nothing runs on
+ * the game's fiber, so the state comparison and the save states never see the map.
+ *
+ * Safe to include from game-side code: no host headers, no `long` in what game code uses.
+ */
+#ifndef PORT_AUTOMAP_H
+#define PORT_AUTOMAP_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- The plan (port/automap/automap_plan.c) ------------------------------------------------------------ */
+#define PORT_AUTOMAP_CELL 256.0f /* world units a cell of the plan: a block (4096) is 16 x 16 cells (an area
+                                    spans up to 1400 x 1100 cells at 128: too much to keep and draw) */
+#define PORT_AUTOMAP_LAYERS 4    /* floors one above the other in a cell, at most */
+#define PORT_AUTOMAP_SOLIDS 4    /* wall spans a cell keeps */
+#define PORT_AUTOMAP_NO_Y 0x7FFFFFFF
+
+/* what a layer is (the collision faces' floor kinds: docs/AUTOMAP.md "Data") */
+enum {
+    PORT_AUTOMAP_NONE,
+    PORT_AUTOMAP_FLOOR,
+    PORT_AUTOMAP_WATER,  /* 0x40: a water surface over it */
+    PORT_AUTOMAP_POISON, /* 0x100 */
+    PORT_AUTOMAP_FIRE,   /* 0x80 */
+    PORT_AUTOMAP_HURT,   /* 0x200: acid */
+    PORT_AUTOMAP_DEATH,  /* (none in Shadow Tower's data so far: a fall kills by its height, not a floor) */
+};
+#define PORT_AUTOMAP_WALL 1   /* layer flag: a wall rises from this floor here */
+#define PORT_AUTOMAP_WALKED 2 /* layer flag: the player has stood here (M3) */
+#define PORT_AUTOMAP_FAR 4    /* layer flag: not drawn */
+
+typedef struct {
+    int y;                /* the floor's height (y grows downward); PORT_AUTOMAP_NO_Y: no layer */
+    unsigned char kind;   /* PORT_AUTOMAP_FLOOR ... */
+    unsigned char flags;
+    unsigned short block; /* the map block (vis_records index) the floor belongs to */
+} PortAutomapLayer;
+
+typedef struct {
+    int area;               /* the area (-1: none) */
+    float x0, z0;           /* the corner of cell (0, 0): cell (i, j) covers x0 + i * CELL ... */
+    int width, height;      /* cells */
+    PortAutomapLayer *layers; /* width * height * PORT_AUTOMAP_LAYERS, the layers of each cell from the highest */
+    int *solid_top, *solid_bottom; /* width * height * PORT_AUTOMAP_SOLIDS: wall spans (NO_Y: no more) */
+    unsigned char *seen;    /* width * height: a bit per layer seen (all set until the fog, M3) */
+    unsigned int version;   /* changes whenever any of it does */
+    unsigned int layout;    /* amap_layout_hash of the records it was built from */
+    int blocks;             /* valid map blocks */
+    int min_y, max_y;       /* the floors' heights */
+} PortAutomapPlan;
+
+/* ---- What the game's side reads (game/st_automap.c) ------------------------------------------------------ */
+typedef struct {
+    int ready;                    /* in play in ST.EXE, the area settled (no load pending) */
+    int area;                     /* area_state.area */
+    const unsigned char *records; /* vis_records (512 x 12 bytes) */
+    const unsigned char *collision; /* the area's collision file (area_collision_buffer) */
+    unsigned int collision_size;
+    int position[3];              /* viewer.position: the eye (y grows downward) */
+    int heading;                  /* viewer.view_rot.vy, 4096 a turn */
+    int block;                    /* viewer.block */
+} PortAutomapGame;
+
+/* (game side, host stack) what the map needs now; ready 0 when not in play or the area is not settled */
+void st_automap_read(PortAutomapGame *out);
+/* (game side) FDAT.T member `member` into buf (at most max bytes): its size, or -1 (once ST.EXE's archive table is
+ * filled: st_fdat_ready) */
+int st_fdat_read_member(int member, unsigned char *buf, int max);
+int st_fdat_ready(void);
+
+/* ---- The host's side (port/automap/automap.c) ------------------------------------------------------------ */
+/* --automap-dump DIR: each area's plan from the disc as DIR/area_NN.png and .txt, then exit; 1 when taken */
+int port_automap_parse_option(int argc, char **argv, int *i);
+const char *port_automap_usage(void);
+/* each vblank, on the host's stack (host_vblank) */
+void port_automap_vblank(void);
+/* the player's area's plan; NULL until one is built */
+const PortAutomapPlan *port_automap_plan(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
