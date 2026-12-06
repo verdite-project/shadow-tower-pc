@@ -108,6 +108,11 @@ typedef struct {
     int radius;             /* an object: its type record's body radius (collision_query) */
     int no_use;             /* an object: its type record's use radius is 0, so object_find_usable never finds it: the
                                player can neither examine it nor use an item (a key) on it (amap_object_fixed) */
+    int use_radius;         /* an object: its type record's use radius (AreaObjectType.use_radius; 0: no_use) */
+    int swing;              /* a door or gate: params.door.swing_step (its animation's speed; 0: it never moves) */
+    int type_flags;         /* an object: its type record's flags (8: used only from its front, object_find_usable) */
+    int no_pickup;          /* an item: its type's pick-up reach is 0 (ItemType.pickup_radius), so
+                               ground_item_find_in_reach never offers it: not one the player can pick up */
     int found;              /* a door: the player has been through its doorway (the fog's walked marks; the host sets it:
                                a secret door shows once found) */
     int slot;               /* a key slot (amap_key_slots, port/automap/automap_markers.c): its index + 1; 0 none */
@@ -225,7 +230,7 @@ enum {
     PORT_AUTOMAP_MARK_SECRET,      /* a part of the map an area's script changes (the secrets cheat only) */
     PORT_AUTOMAP_MARK_HAZARD,      /* a deadly floor (the plan's PORT_AUTOMAP_DEATH: area 6's spike pit), once seen */
     PORT_AUTOMAP_MARK_KEY_SLOT,    /* a key slot: an item put in it works something (amap_key_slots) */
-    PORT_AUTOMAP_MARK_MECHANISM,   /* a thing a key slot opens (area 27's crystal coffin): not a way through */
+    PORT_AUTOMAP_MARK_MECHANISM,   /* a kind 50 (it moves, never a way through) or what a key slot opens (area 27's coffin) */
     PORT_AUTOMAP_MARK_KINDS
 };
 #define PORT_AUTOMAP_MARK_DONE 1  /* a door standing open */

@@ -215,17 +215,69 @@ static int item_there(const PortAutomapThing *things, int n, int item) {
     return 0;
 }
 
-/* a door's, gate's or chest's marker and label. An item gate (kind 51, OBJECT_KIND_ITEM_GATE) is a chest: opening it
- * shows the ground item it hides (objects_update: ground_item_set_hidden), so a chest; empty once open with its item
- * taken */
-static void door(const PortAutomapThing *t, const PortAutomapThing *things, int n, const AmapNames *names,
+/* ---- Kind 50: a mechanism, never a way through -------------------------------------------------------------------
+ * The game's kind 50 (OBJECT_KIND_GATE) only plays its model's opening animation: objects_update swaps map blocks for
+ * kinds 0 and 1 alone, and the player is held off an object by its type's body radius whatever its state
+ * (object_find_in_reach, collision_query), so an open kind 50 lets no one through that a shut one stops. Examining it
+ * starts the animation (player_examine: state 0 to 1), or it starts by itself near the player (modes 249, 250) or by
+ * the area's script (0xf8). So the map calls every one a mechanism (the census lists each, docs/AUTOMAP.md "Mechanisms",
+ * and the owner's tally in the dump): how it is worked is the second line */
+#define GATE_MODE_BY_SCRIPT 0xf8
+#define GATE_MODE_AUTO 249
+#define GATE_MODE_AUTO_STAY_OPEN 250
+#define GATE_MODE_STAY_OPEN 252
+
+static const char *gate_name(const PortAutomapThing *t) {
+    (void)t;
+    return "Mechanism";
+}
+
+static const char *gate_noun(const PortAutomapThing *t) {
+    (void)t;
+    return "mechanism";
+}
+
+/* how a mechanism is worked, from params.door.mode (objects_load, objects_update) and its use radius */
+static const char *gate_how(const PortAutomapThing *t) {
+    switch (t->mode) {
+    case GATE_MODE_AUTO:
+        return "It moves by itself when you come near";
+    case GATE_MODE_AUTO_STAY_OPEN:
+        return "It moves by itself when you come near, once";
+    case GATE_MODE_BY_SCRIPT:
+        return "The area's script works it";
+    default:
+        if (t->no_use) {
+            return "Out of reach: something else works it";
+        }
+        return t->mode == GATE_MODE_STAY_OPEN ? "Examine it: it opens and stays open"
+                                              : "Examine it: it opens, and shuts once you leave";
+    }
+}
+
+static int group_members(const PortAutomapThing *things, int n, int group);
+static void add_line(PortAutomapMarker *m, const char *line);
+
+/* a door's, gate's, chest's or switch's marker and label. An item gate (kind 51, OBJECT_KIND_ITEM_GATE) is a chest:
+ * opening it shows the ground item it hides (objects_update: ground_item_set_hidden), so a chest; empty once open with
+ * its item taken. Without the items or hints cheat a locked chest does not name its key (what opens a chest tells
+ * what is in it: docs/AUTOMAP.md "Hidden items"). A group gate (kind 52) is a switch: examining it opens it and,
+ * examined again, shuts it (player_examine: state 0 to 1, held open to 3 unless mode 252), and as it opens or shuts
+ * it opens or shuts every door and gate whose lock is its group (objects_update); it can be locked with a key as a door
+ * (object_try_key takes kind 52: area 21's two, key 276, whose use the area's script answers) */
+static void door(const PortAutomapThing *t, const PortAutomapThing *things, int n, const AmapNames *names, int cheats,
     PortAutomapMarker *m) {
     int is_door = t->kind == KIND_DOOR || t->kind == KIND_MODEL_DOOR, chest = t->kind == KIND_ITEM_GATE;
-    const char *what = is_door ? "Door" : chest ? "Chest" : "Gate", *noun = is_door ? "door" : chest ? "chest" : "gate";
+    int sw = t->kind == KIND_GROUP_GATE;
+    const char *what = is_door ? "Door" : chest ? "Chest" : sw ? "Switch" : gate_name(t);
+    const char *noun = is_door ? "door" : chest ? "chest" : sw ? "switch" : gate_noun(t);
     int open = t->state == DOOR_OPENING || t->state == DOOR_OPEN || t->state == DOOR_HELD_OPEN;
     char buf[64];
 
     m->kind = t->lock == LOCK_UNLOCKED ? PORT_AUTOMAP_MARK_DOOR : PORT_AUTOMAP_MARK_LOCKED_DOOR;
+    if (t->kind == KIND_GATE) {
+        m->kind = PORT_AUTOMAP_MARK_MECHANISM; /* (a mechanism, not a way through: above) */
+    }
     /* it spans across the way it faces: facing (x, z) = (-sin h, cos h), so along (cos h, sin h) */
     m->angle = (float)t->yaw * (TWO_PI / 4096.0f);
     /* a door is drawn as a line across its way; a gate as an icon at its place (gates stand in alcoves and side
@@ -234,11 +286,8 @@ static void door(const PortAutomapThing *t, const PortAutomapThing *things, int 
     if (open) {
         m->flags |= PORT_AUTOMAP_MARK_DONE;
     }
-    if (t->kind == KIND_GROUP_GATE) {
-        snprintf(m->text, sizeof m->text, "Gate\nOpens and shuts others with it%s", open ? "\nOpen" : "");
-    } else if (t->lock == LOCK_UNLOCKED) {
-        snprintf(m->text, sizeof m->text, "%s%s", what,
-            !open ? "" : chest && t->link >= 0 && !item_there(things, n, t->link) ? "\nEmpty" : "\nOpen");
+    if (t->lock == LOCK_UNLOCKED) {
+        snprintf(m->text, sizeof m->text, "%s", what);
     } else if (t->lock == LOCK_FROM_FRONT || t->lock == LOCK_FROM_BACK) {
         snprintf(m->text, sizeof m->text, "Locked %s\nOpens from one side only (its %s)", noun,
             t->lock == LOCK_FROM_FRONT ? "front" : "back");
@@ -246,9 +295,19 @@ static void door(const PortAutomapThing *t, const PortAutomapThing *things, int 
         snprintf(m->text, sizeof m->text, "Locked %s\nOpened from elsewhere", noun);
     } else if (t->lock >= 0xfe || t->lock + KEY_ITEM_BASE > 313) {
         snprintf(m->text, sizeof m->text, "Locked %s\nNo key opens it", noun);
+    } else if (chest && !(cheats & (AMAP_CHEAT_ITEMS | AMAP_CHEAT_HINTS))) {
+        snprintf(m->text, sizeof m->text, "Locked %s\nA key opens it", noun);
     } else {
-        snprintf(m->text, sizeof m->text, "Locked %s\nKey: %s", noun,
+        snprintf(m->text, sizeof m->text, t->kind == KIND_GATE ? "Locked %s\nNeeds %s" : "Locked %s\nKey: %s", noun,
             name_or(names->item, t->lock + KEY_ITEM_BASE, "Item %d", buf, sizeof buf));
+    }
+    if (sw && t->link != LOCK_UNLOCKED && group_members(things, n, t->link) > 0) {
+        add_line(m, "Opens and shuts others with it");
+    } else if (!sw && !is_door && !chest && !(t->lock >= LOCK_GROUP_FIRST && t->lock <= LOCK_GROUP_LAST)) {
+        add_line(m, gate_how(t)); /* (not one a switch works: the switch is how) */
+    }
+    if (open) {
+        add_line(m, sw ? "On" : chest && t->link >= 0 && !item_there(things, n, t->link) ? "Empty" : "Open");
     }
 }
 
@@ -308,7 +367,7 @@ static void add_line(PortAutomapMarker *m, const char *line) {
  * From the survey of every overlay in the decomp (src/maps/NNN_x: area NNN / 10), told only as what the code does:
  * the objects an area's script opens, unlocks, hides or starts (an object a script takes out or puts in later is
  * found from the game's memory instead: PortAutomapThing.absent), and the map blocks a script swaps. */
-enum { BY_SCRIPT_OPENS, BY_SCRIPT_UNLOCKS, BY_SCRIPT_HIDES, BY_SCRIPT_STARTS };
+enum { BY_SCRIPT_OPENS, BY_SCRIPT_UNLOCKS, BY_SCRIPT_HIDES, BY_SCRIPT_STARTS, BY_SCRIPT_WATCHES };
 static const struct {
     unsigned char area, index, what;
 } by_script[] = {
@@ -321,12 +380,18 @@ static const struct {
     { 28, 1, BY_SCRIPT_OPENS }, { 28, 2, BY_SCRIPT_OPENS }, { 28, 3, BY_SCRIPT_OPENS }, { 28, 26, BY_SCRIPT_OPENS },
     { 30, 1, BY_SCRIPT_HIDES }, { 30, 2, BY_SCRIPT_HIDES }, { 30, 3, BY_SCRIPT_HIDES }, { 30, 4, BY_SCRIPT_HIDES },
     { 30, 5, BY_SCRIPT_HIDES }, { 30, 6, BY_SCRIPT_HIDES },
+    /* the ones whose working a script answers (it reads their state: 062 map.c:63-84, 092 map.c:156-186, 202 map.c:22-111,
+     * 212 map.c:82-158, 242 map.c:111-114) */
+    { 6, 1, BY_SCRIPT_WATCHES }, { 6, 20, BY_SCRIPT_WATCHES }, { 9, 14, BY_SCRIPT_WATCHES }, { 9, 17, BY_SCRIPT_WATCHES },
+    { 20, 33, BY_SCRIPT_WATCHES }, { 21, 2, BY_SCRIPT_WATCHES }, { 21, 3, BY_SCRIPT_WATCHES },
+    { 21, 46, BY_SCRIPT_WATCHES }, { 24, 4, BY_SCRIPT_WATCHES },
 };
 static const char *const by_script_text[] = {
     "The area's script opens it (no key)",
     "The area's script unlocks it (no key)",
     "The area's script hides or shows it",
     "It does nothing until the area's script starts it",
+    "The area's script answers when it is worked",
 };
 /* the map blocks a script swaps (272: records 38 and 330, src/maps/272_poisonous_cavern/map.c) */
 static const struct {
@@ -457,6 +522,104 @@ static const char *script_line(int area, int index) {
         if (by_script[i].area == area && by_script[i].index == index) {
             return by_script_text[by_script[i].what];
         }
+    }
+    return NULL;
+}
+
+/* ---- Items not lying plainly on the ground (docs/AUTOMAP.md "Hidden items") ------------------------------------
+ * The owner's rule: without the items cheat the map shows only what the player can see lying there and pick up. The
+ * data says most of it: a ground item hidden (state 4: not drawn) or moved by an overlay (state 5: drawn, but
+ * ground_item_find_in_reach takes states 1 and 2 only), one of an item type with no pick-up reach (ItemType.pickup_radius
+ * 0: never offered), and one a shut item gate (a chest, params.b[4]) hides. What the data does not say is in the
+ * overlays' code alone: the items a person hands over in a scene and the ones an overlay keeps out of reach (its restore
+ * hook hides or moves them, so a browsed area, read off the disc, would show them resting). Transcribed from the survey
+ * of every overlay's table C references (src/maps/NNN_x), as by_script and key_slots are:
+ *   022 hand_over_item.c: item 5 (or 6, once 5 is collected) rides creature 48's hand and is picked up for the player
+ *   092 offer_item.c: item 5 (restore hides it) is put before the player and picked up for him
+ *   112 step_creature.c: item 7 (restore hides it) is handed over by the creature of type 5
+ *   212 map.c, slide_ground_item.c: items 28 and 29 (restore hides them) are carried by objects 46 and 2 (state 5)
+ *   262 map_hand_over_item: item 5 rides creature 48's hand; restore hides 7-10 until a key slot's scene drops them
+ *       again as a creature's drop (map_redrop_ground_item)
+ *   272 restore: items 10 and 11 (state 5) lie in the crystal coffin until the key slot's scene (flag 14), whose
+ *       map_hand_over_item hands one over; then the other loads as any item. Item 28 (state 4, then 5) is the
+ *       take-equipment scene's
+ *   282 doors.c: item 2 (restore hides it) drops out of object 26 as it opens (map_open_object_drop_item) */
+enum { HELD_SCENE, HELD_SCRIPT, HELD_INSIDE };
+static const struct {
+    unsigned char area, item, why;
+    signed char until_slot;   /* an ordinary item once this key slot (key_slots) has its item, -1 never */
+    signed char until_object; /* HELD_INSIDE: the object it is in; an ordinary item once that stands open */
+} held_items[] = {
+    { 2, 5, HELD_SCENE, -1, -1 }, { 2, 6, HELD_SCENE, -1, -1 },
+    { 9, 5, HELD_SCENE, -1, -1 },
+    { 11, 7, HELD_SCENE, -1, -1 },
+    { 21, 28, HELD_SCRIPT, -1, -1 }, { 21, 29, HELD_SCRIPT, -1, -1 },
+    { 26, 5, HELD_SCENE, -1, -1 }, { 26, 7, HELD_SCRIPT, -1, -1 }, { 26, 8, HELD_SCRIPT, -1, -1 },
+    { 26, 9, HELD_SCRIPT, -1, -1 }, { 26, 10, HELD_SCRIPT, -1, -1 },
+    { 27, 10, HELD_SCENE, 0, -1 }, { 27, 11, HELD_SCENE, 0, -1 }, { 27, 28, HELD_SCRIPT, -1, -1 },
+    { 28, 2, HELD_INSIDE, -1, 26 },
+};
+
+static int thing_open(int state) {
+    return state == DOOR_OPENING || state == DOOR_OPEN || state == DOOR_HELD_OPEN;
+}
+
+/* the object `index` of the things: it, or NULL */
+static const PortAutomapThing *object_at(const PortAutomapThing *things, int n, int index) {
+    int k;
+
+    for (k = 0; k < n; k++) {
+        if (things[k].source == PORT_AUTOMAP_THING_OBJECT && things[k].index == index) {
+            return &things[k];
+        }
+    }
+    return NULL;
+}
+
+int amap_item_held(int area, int item) {
+    size_t i;
+
+    for (i = 0; i < sizeof held_items / sizeof held_items[0]; i++) {
+        if (held_items[i].area == area && held_items[i].item == item) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* why ground item `t` (of area `here`, among the things) is not one lying plainly there to pick up, or NULL */
+static const char *item_hidden(const PortAutomapThing *t, const PortAutomapThing *things, int n, int here) {
+    int k, h;
+
+    if (t->index < 32) {
+        for (k = 0; k < n; k++) { /* (in a chest: an item gate's, while it is shut) */
+            if (things[k].source == PORT_AUTOMAP_THING_OBJECT && things[k].kind == KIND_ITEM_GATE &&
+                things[k].link == t->index && !thing_open(things[k].state)) {
+                return "Inside a chest";
+            }
+        }
+        h = amap_item_held(here, t->index);
+        if (h >= 0) {
+            const PortAutomapThing *o = held_items[h].until_object >= 0
+                                            ? object_at(things, n, held_items[h].until_object) : NULL;
+            int freed = (held_items[h].until_slot >= 0 && slot_done(things, n, held_items[h].until_slot) > 0) ||
+                        (o != NULL && thing_open(o->state));
+
+            if (!freed) {
+                return held_items[h].why == HELD_SCENE    ? "Handed over in a scene, not lying here to take"
+                       : held_items[h].why == HELD_INSIDE ? "Inside something the area's script opens"
+                                                          : "Held by the area's script, not lying here to take";
+            }
+        }
+    }
+    if (t->state == ITEM_HIDDEN) {
+        return "Hidden: not lying here to take";
+    }
+    if (t->state == ITEM_SCRIPTED) {
+        return "Moved by the area's script: not one to pick up";
+    }
+    if (t->no_pickup) {
+        return "Not one to pick up";
     }
     return NULL;
 }
@@ -592,7 +755,7 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             case KIND_GATE:
             case KIND_ITEM_GATE:
             case KIND_GROUP_GATE:
-                door(t, things, n, names, m);
+                door(t, things, n, names, cheats, m);
                 if (note == AMAP_NOTE_SECRET_DOOR && (t->kind == KIND_DOOR || t->kind == KIND_MODEL_DOOR)) {
                     /* a secret door (the owner's notes): a wall to the eye until it is found (opened, or its doorway
                      * walked through); before that only with the secrets cheat, faint */
@@ -668,19 +831,20 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             }
             if (cheats & AMAP_CHEAT_SECRETS) {
                 add_line(m, script_line(here, t->index));
-                if (m->kind == PORT_AUTOMAP_MARK_DOOR || m->kind == PORT_AUTOMAP_MARK_LOCKED_DOOR) {
+                if (m->kind == PORT_AUTOMAP_MARK_DOOR || m->kind == PORT_AUTOMAP_MARK_LOCKED_DOOR ||
+                    m->kind == PORT_AUTOMAP_MARK_MECHANISM) {
                     if (t->kind == KIND_GROUP_GATE && t->link >= LOCK_GROUP_FIRST && t->link <= LOCK_GROUP_LAST) {
                         int k = group_members(things, n, t->link);
 
                         m->group = t->link;
                         m->flags |= PORT_AUTOMAP_MARK_OPENER;
-                        snprintf(buf, sizeof buf, "Opens %d door%s and gate%s with it (linked)", k, k == 1 ? "" : "s",
+                        snprintf(buf, sizeof buf, "Works %d door%s and mechanism%s with it (linked)", k, k == 1 ? "" : "s",
                             k == 1 ? "" : "s");
                         add_line(m, buf);
                     } else if ((t->kind == KIND_DOOR || t->kind == KIND_GATE) && t->lock >= LOCK_GROUP_FIRST &&
                                t->lock <= LOCK_GROUP_LAST) {
                         m->group = t->lock;
-                        add_line(m, "A group gate opens it (linked)");
+                        add_line(m, "A switch works it (linked)");
                     }
                 }
             }
@@ -702,22 +866,29 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
                 }
             }
             break;
-        case PORT_AUTOMAP_THING_ITEM:
+        case PORT_AUTOMAP_THING_ITEM: {
+            const char *why;
+
             if (t->index < 32 && slot_item(here, t->index)) {
                 continue; /* (the item a key slot shows once it is put in: its own marker says so) */
             }
-            if (t->state == ITEM_HIDDEN) {
+            if (t->state != ITEM_RESTING && t->state != ITEM_FALLING && t->state != ITEM_SCRIPTED &&
+                t->state != ITEM_HIDDEN) {
+                continue;
+            }
+            /* only what lies plainly on the ground shows without the items cheat (docs/AUTOMAP.md "Hidden items") */
+            why = item_hidden(t, things, n, here);
+            if (why != NULL) {
                 if (!(cheats & AMAP_CHEAT_ITEMS) && !guided) {
                     continue;
                 }
                 m->flags |= PORT_AUTOMAP_MARK_FAINT | PORT_AUTOMAP_MARK_CHEAT;
-            } else if (t->state != ITEM_RESTING && t->state != ITEM_FALLING && t->state != ITEM_SCRIPTED) {
-                continue;
             }
             m->kind = PORT_AUTOMAP_MARK_ITEM;
-            snprintf(m->text, sizeof m->text, "%s%s", name_or(names->item, t->kind, "Item %d", buf, sizeof buf),
-                t->state == ITEM_HIDDEN ? "\nHidden until its gate opens" : "");
+            snprintf(m->text, sizeof m->text, "%s", name_or(names->item, t->kind, "Item %d", buf, sizeof buf));
+            add_line(m, why);
             break;
+        }
         case PORT_AUTOMAP_THING_CREATURE: {
             if (t->index >= SEQUENCE_DOOR_FIRST) {
                 sequence_door(t, things, n, here, names, m);
@@ -1034,49 +1205,6 @@ static int nearest_floor(const PortAutomapPlan *p, float x, int y, float z, floa
     return found;
 }
 
-/* a gate raised off every floor: none in its cell or the cells around it within MECHANISM_CLIMB of its height (a lamp
- * hanging from the ceiling): not a way through but something a key works. The game opens it as any gate (object_try_key
- * unlocks it, player_examine plays its animation), if the player can reach it: area 6's hanging lamps (type 114) and
- * area 44's five, first taken for these, have use radius 0 and are props (amap_object_fixed: no marker) */
-#define MECHANISM_CLIMB 1536
-/* params.door.mode from here: opened by a script, by itself, or held open (world_ids.h) */
-#define MODE_FIRST_SPECIAL 0xf8
-static int raised(const PortAutomapPlan *p, float x, int y, float z) {
-    long c0 = amap_plan_cell(p, x, z);
-    int di, dj, d;
-
-    if (c0 < 0) {
-        return 0;
-    }
-    for (dj = -1; dj <= 1; dj++) {
-        for (di = -1; di <= 1; di++) {
-            long i2 = c0 % p->width + di, j2 = c0 / p->width + dj;
-
-            if (i2 >= 0 && j2 >= 0 && i2 < p->width && j2 < p->height &&
-                floor_near(p, j2 * p->width + i2, y, &d) >= 0 && d < MECHANISM_CLIMB) {
-                return 0;
-            }
-        }
-    }
-    return 1;
-}
-
-/* a raised gate's label: "Mechanism" for "Locked gate" / "Gate", "Needs" for "Key:" (the rest kept) */
-static void mechanism(PortAutomapMarker *m) {
-    char text[sizeof m->text];
-    const char *rest = strchr(m->text, '\n'), *key = strstr(m->text, "Key: ");
-
-    if (strncmp(m->text, "Locked gate", 11) != 0 && strncmp(m->text, "Gate", 4) != 0) {
-        return;
-    }
-    if (key != NULL && rest != NULL && key == rest + 1) {
-        snprintf(text, sizeof text, "Mechanism\nNeeds %s", key + 5);
-    } else {
-        snprintf(text, sizeof text, "Mechanism%s", rest != NULL ? rest : "");
-    }
-    snprintf(m->text, sizeof m->text, "%s", text);
-}
-
 int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *things, const PortAutomapPlan *plan) {
     int i, turned = 0;
 
@@ -1089,12 +1217,6 @@ int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *thi
         AmapDoorSpan span;
         float x, z;
         int y;
-
-        if (m->source == PORT_AUTOMAP_THING_OBJECT && (t->kind == KIND_GATE || t->kind == KIND_ITEM_GATE) &&
-            (m->kind == PORT_AUTOMAP_MARK_DOOR || m->kind == PORT_AUTOMAP_MARK_LOCKED_DOOR) &&
-            t->mode < MODE_FIRST_SPECIAL && raised(plan, (float)t->x, t->y, (float)t->z)) {
-            mechanism(m);
-        }
 
         if (m->source == PORT_AUTOMAP_THING_CREATURE && m->length > 0.0f) {
             /* a door of table A: across its doorway as the objects' doors (or off the floor, at the nearest) */

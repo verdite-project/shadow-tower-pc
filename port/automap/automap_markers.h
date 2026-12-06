@@ -67,6 +67,11 @@ int amap_key_slot(int area, int source, int index);
  * carts on their rails (objects 89, 90, 99, 111, type 200: its params all zero, so "lock 0", the FIERY KEY) */
 int amap_object_fixed(const PortAutomapThing *t, const PortAutomapThing *things, int n, int area);
 
+/* whether ground item `item` (table C, 0-31) of `area` is one an overlay holds out of the player's reach: handed over
+ * in a scene, hidden or moved by its script, or inside an object it opens (docs/AUTOMAP.md "Hidden items"; the table
+ * is transcribed from the overlays' survey): its index in the table, -1 none */
+int amap_item_held(int area, int item);
+
 /* the markers of `n` things of area `here` into out (at most max): their count. Creatures only with the creatures
  * cheat (people, who talk, always while they are there); items hidden until their gate opens only with the items
  * cheat; objects a script took out only with the secrets cheat (cheats: AMAP_CHEAT_*) */

@@ -172,6 +172,11 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         t->type = e->type;
         t->radius = vis_table_b.types[e->type].radius;
         t->no_use = vis_table_b.types[e->type].use_radius == 0;
+        t->use_radius = vis_table_b.types[e->type].use_radius;
+        t->type_flags = vis_table_b.types[e->type].flags;
+        if (kind <= OBJECT_KIND_GROUP_GATE) {
+            t->swing = e->params.door.swing_step;
+        }
         slot_fields(t, area, 1);
     }
     /* table C: the ground items (0-31 the area's, 32-63 drops); NONE and PICKED_UP are not on the ground */
@@ -193,6 +198,7 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         t->z = g->position.vz;
         t->yaw = g->rotation.vy & 0xfff;
         t->state = g->state;
+        t->no_pickup = g->item < 314 && vis_table_c.types[g->item].pickup_radius == 0;
     }
     /* table A: the creatures (0xff in spawn_chance: a free entry; GONE: killed for good) */
     for (i = 0; i < 64 && n < max; i++) {
@@ -317,6 +323,14 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         t->no_use = t->type < 300   ? vis_table_b.types[t->type].use_radius == 0
                     : t->type < 332 ? (types[(t->type - 300) * 24 + 6] | types[(t->type - 300) * 24 + 7]) == 0
                                     : 0;
+        t->use_radius = t->type < 300   ? vis_table_b.types[t->type].use_radius
+                        : t->type < 332 ? (types[(t->type - 300) * 24 + 6] | types[(t->type - 300) * 24 + 7] << 8)
+                                        : 0;
+        t->type_flags = t->type < 300 ? vis_table_b.types[t->type].flags
+                        : t->type < 332 ? types[(t->type - 300) * 24 + 3] : 0;
+        if (kind >= 0 && kind <= OBJECT_KIND_GROUP_GATE) {
+            t->swing = rec[16];
+        }
         t->x = rec[0] * 4096 + (s16)(rec[8] | rec[9] << 8);
         t->y = rec[1] * 4096 + (s16)(rec[10] | rec[11] << 8);
         t->z = rec[2] * 4096 + (s16)(rec[12] | rec[13] << 8);
@@ -523,6 +537,7 @@ int st_automap_browse_things(int area, PortAutomapThing *out, int max) {
         t->z = (items[6] << 12) + (s16)(items[12] | items[13] << 8);
         t->yaw = (items[16] | items[17] << 8) & 0xfff;
         t->state = GROUND_ITEM_RESTING;
+        t->no_pickup = vis_table_c.types[id].pickup_radius == 0;
     }
     return kept;
 }

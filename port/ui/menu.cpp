@@ -327,7 +327,7 @@ const Row map_rows[] = {
      RowKind::toggle},
     {"automap_cheat_secrets", "Secrets",
      "What the areas' scripts change: doors they open, things they hide or take out (faint), map blocks they swap, "
-     "and the doors a group gate opens (linked).",
+     "and the doors a switch opens (linked).",
      RowKind::toggle},
     {"automap_cheat_hints", "Hints",
      "The guide's hand-written hints for puzzles, locks and secrets: a small ? on the marker, the hint on hover.",

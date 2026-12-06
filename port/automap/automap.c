@@ -539,7 +539,30 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
                 area, t->index, t->type, t->kind, t->mode, key, t->radius,
                 r != 0 ? "no floor near its height" : sp.shut ? "in a gap between floors" : "on a floor",
                 first_text_line(marks[i].text));
-            mechanisms += strncmp(marks[i].text, "Mechanism", 9) == 0;
+            mechanisms += marks[i].kind == PORT_AUTOMAP_MARK_MECHANISM;
+            {
+                /* the gate table (the owner's tally): every fact of its record, its place and its whole label */
+                char label[256];
+                size_t q = 0;
+                const char *c = marks[i].text;
+                const char *an = st_names_area(area);
+
+                for (; *c && q + 4 < sizeof label; c++) {
+                    if (*c == '\n') {
+                        label[q++] = ' ';
+                        label[q++] = '/';
+                        label[q++] = ' ';
+                    } else {
+                        label[q++] = *c;
+                    }
+                }
+                label[q] = 0;
+                port_log("[automap] gate table|%02d|%s|%d|%d|%d|0x%02x|%d|%d|%d|%d|%d|0x%02x|%d|%d|%d|%d|%d|%.0f|%.0f|"
+                         "%s|%s\n",
+                    area, an != NULL ? an : "", t->index, t->type, t->kind, t->mode, t->lock, t->link, t->radius,
+                    t->use_radius, t->swing, t->type_flags, t->yaw, t->x, t->y, t->z, t->state, (double)marks[i].x,
+                    (double)marks[i].z, r != 0 ? "off" : sp.shut ? "gap" : "floor", label);
+            }
         }
         if (marks[i].length <= 0.0f) {
             continue;
@@ -668,6 +691,38 @@ static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan)
         port_log("[automap] area %02d: %d props nothing works (doors or gates of use radius 0)\n", area, fixed);
     }
     bad |= door_audit(area, list, marks, count, plan);
+    {
+        /* the hidden items (docs/AUTOMAP.md "Hidden items"): the area's ground items as a browse finds them (resting
+         * off the disc unless picked up), without the items cheat and with it; each one only the cheat shows, and why */
+        static PortAutomapThing seen[PORT_AUTOMAP_THINGS];
+        static PortAutomapMarker plain[PORT_AUTOMAP_THINGS], all[PORT_AUTOMAP_THINGS];
+        int bn = st_automap_browse_things(area, seen, PORT_AUTOMAP_THINGS), np, na, a, p, held = 0, items = 0;
+
+        if (bn > 0) {
+            np = amap_markers_build(seen, bn, area, &game_names, 0, plain, PORT_AUTOMAP_THINGS);
+            na = amap_markers_build(seen, bn, area, &game_names, AMAP_CHEAT_ITEMS, all, PORT_AUTOMAP_THINGS);
+            for (a = 0; a < na; a++) {
+                int shown = 0;
+
+                if (all[a].kind != PORT_AUTOMAP_MARK_ITEM) {
+                    continue;
+                }
+                for (p = 0; p < np; p++) {
+                    shown |= plain[p].thing == all[a].thing;
+                }
+                if (shown) {
+                    items++;
+                } else {
+                    const char *why = strchr(all[a].text, '\n');
+
+                    held++;
+                    port_log("[automap] area %02d: item #%d (%s) is not shown without the items cheat: %s\n", area,
+                        seen[all[a].thing].index, first_text_line(all[a].text), why != NULL ? why + 1 : "?");
+                }
+            }
+            port_log("[automap] area %02d items: %d on the ground, %d more with the items cheat\n", area, items, held);
+        }
+    }
     for (i = 0; i < count; i++) {
         const char *name;
 

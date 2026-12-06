@@ -108,8 +108,9 @@ static void test_objects(void) {
     m = one(object(0, 3, 0), 0, 0, &n);
     CHECK(strcmp(m.text, "Locked door\nKey: Item 275") == 0, "a key without a name: %s", m.text);
     m = one(object(50, 251, 0), 0, 0, &n);
-    CHECK(m.kind == PORT_AUTOMAP_MARK_LOCKED_DOOR && strstr(m.text, "Locked gate\nOpens from one side only (its front)"),
-        "a gate opening from its front: %s", m.text);
+    CHECK(m.kind == PORT_AUTOMAP_MARK_MECHANISM &&
+              strstr(m.text, "Locked mechanism\nOpens from one side only (its front)"),
+        "a kind 50 opening from its front: %s", m.text);
     m = one(object(0, 0xf1, 0), 0, 0, &n);
     CHECK(strcmp(m.text, "Locked door\nOpened from elsewhere") == 0, "a group lock: %s", m.text);
     m = one(object(0, 254, 0), 0, 0, &n);
@@ -329,9 +330,10 @@ static void test_cheats(void) {
 
     n = amap_markers_build(list, 6, 3, &names, AMAP_CHEAT_SECRETS, m, 8);
     CHECK(n == 5 && m[0].group == 0xf1 && (m[0].flags & PORT_AUTOMAP_MARK_OPENER) &&
-              has_line(m[0].text, "Opens 2 doors and gates with it (linked)"),
+              has_line(m[0].text, "Works 2 doors and mechanisms with it (linked)") &&
+              strncmp(m[0].text, "Switch\nOpens and shuts others with it", 37) == 0,
         "secrets: the group gate opens two: %s", m[0].text);
-    CHECK(m[1].group == 0xf1 && has_line(m[1].text, "A group gate opens it (linked)") && m[2].group == 0xf1,
+    CHECK(m[1].group == 0xf1 && has_line(m[1].text, "A switch works it (linked)") && m[2].group == 0xf1,
         "secrets: its door and gate linked: %s", m[1].text);
     CHECK(m[3].group == 0xf2, "a door of a group with no gate here: its group");
     CHECK(!strstr(m[4].text, "Hides"), "secrets alone: not what a gate hides");
@@ -428,7 +430,21 @@ static void test_scenery_gates(void) {
     t.mode = 0x1c;
     t.state = 0;
     m = one(t, 0, 0, &n);
-    CHECK(n == 1 && strcmp(m.text, "Gate") == 0, "a gate that opens: %d", n);
+    CHECK(n == 1 && m.kind == PORT_AUTOMAP_MARK_MECHANISM &&
+              strcmp(m.text, "Mechanism\nExamine it: it opens, and shuts once you leave") == 0,
+        "a kind 50 that opens: a mechanism: %d %s", n, m.text);
+    t.mode = 0xfc;
+    m = one(t, 0, 0, &n);
+    CHECK(strcmp(m.text, "Mechanism\nExamine it: it opens and stays open") == 0, "mode 252: stays open: %s", m.text);
+    t.mode = 250;
+    m = one(t, 0, 0, &n);
+    CHECK(strcmp(m.text, "Mechanism\nIt moves by itself when you come near, once") == 0, "mode 250: %s", m.text);
+    t.mode = 249;
+    m = one(t, 0, 0, &n);
+    CHECK(strcmp(m.text, "Mechanism\nIt moves by itself when you come near") == 0, "mode 249: %s", m.text);
+    t.mode = 0xf8;
+    m = one(t, 0, 0, &n);
+    CHECK(strcmp(m.text, "Mechanism\nThe area's script works it") == 0, "mode 0xf8: %s", m.text);
     CHECK(amap_object_marked(50, 0xf8) && amap_object_marked(50, 249) && amap_object_marked(52, 0xfe) &&
               amap_object_marked(0, 0xfe) && amap_object_marked(224, 0) && !amap_object_marked(236, 0) &&
               !amap_object_marked(254, 0), "the other kinds and modes");
@@ -558,9 +574,9 @@ static void test_sequence_door(void) {
     free(p.seen);
 }
 
-/* M7: a gate locked with a key, that the player can reach (its type's use radius not 0), raised off every floor is a
- * mechanism the key works; the same gate standing on a floor stays a gate (area 6's hanging lamps, first taken for
- * this, are props nothing works: test_props) */
+/* a kind 50 never opens a way (objects_update swaps blocks for kinds 0 and 1 only; its body radius holds the player
+ * whatever its state): a mechanism whether raised off every floor or standing on one (area 6's hanging lamps, first
+ * taken for raised mechanisms, are props nothing works: test_props); one locked with a key "Needs" it */
 static void test_mechanism(void) {
     PortAutomapPlan p;
     PortAutomapThing t = object(50, 2, 0);
@@ -573,17 +589,19 @@ static void test_mechanism(void) {
     t.y = -2048;
     n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
     amap_markers_fit(m, n, &t, &p);
-    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_LOCKED_DOOR && strcmp(m[0].text, "Mechanism\nNeeds TEST KEY") == 0,
-        "a raised gate: %s", m[0].text);
+    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_MECHANISM &&
+              strcmp(m[0].text, "Locked mechanism\nNeeds TEST KEY\nExamine it: it opens, and shuts once you leave") == 0,
+        "a raised kind 50: %s", m[0].text);
     t.y = 0;
     n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
     amap_markers_fit(m, n, &t, &p);
-    CHECK(strcmp(m[0].text, "Locked gate\nKey: TEST KEY") == 0, "a gate on the floor: %s", m[0].text);
-    t.y = -2048;
+    CHECK(strncmp(m[0].text, "Locked mechanism\nNeeds TEST KEY", 31) == 0, "one on the floor: the same: %s", m[0].text);
     t.lock = 255;
+    t.state = 255;
     n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
-    amap_markers_fit(m, n, &t, &p);
-    CHECK(strcmp(m[0].text, "Mechanism") == 0, "unlocked: %s", m[0].text);
+    CHECK(m[0].kind == PORT_AUTOMAP_MARK_MECHANISM && (m[0].flags & PORT_AUTOMAP_MARK_DONE) &&
+              strcmp(m[0].text, "Mechanism\nExamine it: it opens, and shuts once you leave\nOpen") == 0,
+        "unlocked, open: %s", m[0].text);
     free(p.layers);
     free(p.seen);
 }
@@ -606,7 +624,7 @@ static void test_props(void) {
     CHECK(amap_object_fixed(&t[0], t, 1, 28), "the cart is a prop");
     t[0].no_use = 0;
     n = amap_markers_build(t, 1, 28, &names, 0, m, 2);
-    CHECK(n == 1 && strcmp(m[0].text, "Locked gate\nKey: TEST KEY") == 0, "within reach: a locked gate (%s)",
+    CHECK(n == 1 && strncmp(m[0].text, "Locked mechanism\nNeeds TEST KEY", 31) == 0, "within reach: locked (%s)",
         n ? m[0].text : "");
     t[0].no_use = 1;
     t[0].mode = 249;
@@ -673,8 +691,9 @@ static void test_key_slots(void) {
         "used: %s", m[0].text);
     CHECK(strcmp(m[1].text, "Mechanism\nOpen") == 0 && (m[1].flags & PORT_AUTOMAP_MARK_DONE), "opened: %s", m[1].text);
     n = amap_markers_build(t, 3, 26, &names, AMAP_CHEAT_CREATURES, m, 4);
-    CHECK(n == 2 && m[0].kind == PORT_AUTOMAP_MARK_ENEMY && m[1].kind == PORT_AUTOMAP_MARK_DOOR,
-        "in another area: a creature and a gate as before");
+    CHECK(n == 2 && m[0].kind == PORT_AUTOMAP_MARK_ENEMY && m[1].kind == PORT_AUTOMAP_MARK_MECHANISM &&
+              strncmp(m[1].text, "Mechanism\n", 10) == 0,
+        "in another area: a creature and a plain mechanism");
 }
 
 /* M7: an item gate (kind 51) is a chest (area 6's objects 19 and 20, type 126): "Chest", "Open", "Empty" once open with
@@ -699,8 +718,12 @@ static void test_chest(void) {
     t[0] = object(51, 2, 0);
     t[0].link = 3;
     n = amap_markers_build(t, 1, 1, &names, 0, m, 2);
-    CHECK(m[0].kind == PORT_AUTOMAP_MARK_LOCKED_DOOR && strcmp(m[0].text, "Locked chest\nKey: TEST KEY") == 0,
-        "a locked chest: %s", m[0].text);
+    CHECK(m[0].kind == PORT_AUTOMAP_MARK_LOCKED_DOOR && strcmp(m[0].text, "Locked chest\nA key opens it") == 0,
+        "a locked chest, no cheat: not its key (what opens it tells what is in it): %s", m[0].text);
+    n = amap_markers_build(t, 1, 1, &names, AMAP_CHEAT_ITEMS, m, 2);
+    CHECK(strncmp(m[0].text, "Locked chest\nKey: TEST KEY", 26) == 0, "... its key with the items cheat: %s", m[0].text);
+    n = amap_markers_build(t, 1, 1, &names, AMAP_CHEAT_HINTS, m, 2);
+    CHECK(strcmp(m[0].text, "Locked chest\nKey: TEST KEY") == 0, "... and with the hints cheat: %s", m[0].text);
     t[0] = object(51, 255, 0); /* a shut chest with nothing in it (area 6's object 19): the items cheat says so */
     t[0].link = 3;
     n = amap_markers_build(t, 1, 1, &names, 0, m, 2);
@@ -742,8 +765,8 @@ static void test_notes(void) {
     CHECK(amap_markers_build(&t, 1, 3, &names, AMAP_CHEAT_SECRETS | AMAP_CHEAT_IDS, m, 2) == 0,
         "... not with the cheats either");
     t.index = 19;
-    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 1 && strcmp(m[0].text, "Gate") == 0,
-        "another gate stays a gate: %s", m[0].text);
+    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 1 && strncmp(m[0].text, "Mechanism\n", 10) == 0,
+        "another kind 50 stays marked: %s", m[0].text);
     t = object(0, 255, 0);
     t.index = 21;
     CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 0, "a secret door not found: no marker");
@@ -777,7 +800,103 @@ static void test_notes(void) {
     CHECK(amap_guide_note(6, PORT_AUTOMAP_THING_OBJECT, 13) == AMAP_NOTE_NONE, "no note for area 6's #13");
 }
 
+/* the owner's rule (docs/AUTOMAP.md "Hidden items"): without the items cheat only items lying plainly on the ground
+ * show: not one in a shut chest (whatever its state: a browsed area reads it resting), hidden (4), moved by a script
+ * (5), of a type with no pick-up reach, or held by an overlay (handed over in a scene: area 27's items 10 and 11 in
+ * the crystal coffin until the key slot's scene; area 28's item 2 inside object 26 until it opens); with it, all,
+ * faint, saying why */
+static void test_hidden_items(void) {
+    PortAutomapThing t[3];
+    PortAutomapMarker m[4];
+    int n;
+
+    t[0] = object(51, 255, 0); /* a shut chest holding item 3, read off the disc: resting */
+    t[0].index = 8;
+    t[0].link = 3;
+    t[1] = thing(PORT_AUTOMAP_THING_ITEM, 100, 2);
+    t[1].index = 3;
+    n = amap_markers_build(t, 2, 1, &names, 0, m, 4);
+    CHECK(n == 1 && strcmp(m[0].text, "Chest") == 0, "a chest's item, resting: not shown without the cheat (%d)", n);
+    n = amap_markers_build(t, 2, 1, &names, AMAP_CHEAT_ITEMS, m, 4);
+    CHECK(n == 2 && (m[1].flags & PORT_AUTOMAP_MARK_FAINT) && strcmp(m[1].text, "TEST SWORD\nInside a chest") == 0,
+        "with the items cheat: faint, in a chest: %s", m[1].text);
+    t[0].state = 255; /* (open) */
+    n = amap_markers_build(t, 2, 1, &names, 0, m, 4);
+    CHECK(n == 2 && strcmp(m[1].text, "TEST SWORD") == 0 && !(m[1].flags & PORT_AUTOMAP_MARK_FAINT),
+        "the chest open: its item lies there: %s", m[1].text);
+
+    t[0] = thing(PORT_AUTOMAP_THING_ITEM, 100, 5); /* moved by a script (state 5): never picked up */
+    n = amap_markers_build(t, 1, 1, &names, 0, m, 4);
+    CHECK(n == 0, "a scripted item: not without the cheat");
+    n = amap_markers_build(t, 1, 1, &names, AMAP_CHEAT_ITEMS, m, 4);
+    CHECK(n == 1 && has_line(m[0].text, "Moved by the area's script: not one to pick up"), "with it: %s", m[0].text);
+    n = amap_markers_build(t, 1, 1, &names, AMAP_CHEAT_HINTS, m, 4);
+    CHECK(n == 0, "the hints cheat alone shows only a hinted one");
+    t[0].state = 2;
+    t[0].no_pickup = 1;
+    CHECK(amap_markers_build(t, 1, 1, &names, 0, m, 4) == 0, "an item of no pick-up reach: not without the cheat");
+    t[0].no_pickup = 0;
+    CHECK(amap_markers_build(t, 1, 1, &names, 0, m, 4) == 1, "an ordinary item on the ground: shown");
+    t[0].index = 40; /* (a drop, lying there) */
+    CHECK(amap_markers_build(t, 1, 2, &names, 0, m, 4) == 1, "a creature's drop on the ground: shown");
+
+    /* area 27: the coffin's items 10 and 11 (resting, as read off the disc) until the key slot has its item */
+    CHECK(amap_item_held(27, 10) >= 0 && amap_item_held(27, 11) >= 0 && amap_item_held(28, 2) >= 0 &&
+              amap_item_held(2, 5) >= 0 && amap_item_held(27, 12) < 0 && amap_item_held(12, 10) < 0,
+        "the held items' table");
+    t[0] = thing(PORT_AUTOMAP_THING_CREATURE, 0xffff, 1); /* the slot, creature #48 */
+    t[0].index = 48;
+    t[0].slot = amap_key_slot(27, PORT_AUTOMAP_THING_CREATURE, 48) + 1;
+    t[1] = thing(PORT_AUTOMAP_THING_ITEM, 100, 2);
+    t[1].index = 10;
+    n = amap_markers_build(t, 2, 27, &names, 0, m, 4);
+    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_KEY_SLOT, "area 27's item 10 in the coffin: not shown (%d)", n);
+    n = amap_markers_build(t, 2, 27, &names, AMAP_CHEAT_ITEMS, m, 4);
+    CHECK(n == 2 && has_line(m[1].text, "Handed over in a scene, not lying here to take"), "with the cheat: %s",
+        m[1].text);
+    n = amap_markers_build(t, 2, 12, &names, 0, m, 4);
+    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_ITEM, "the same entry in another area: an item");
+    t[0].slot_done = 1;
+    n = amap_markers_build(t, 2, 27, &names, 0, m, 4);
+    CHECK(n == 2 && strcmp(m[1].text, "TEST SWORD") == 0, "the scene done: the one left lies there: %s", m[1].text);
+
+    /* area 28: item 2 inside object 26 until it opens */
+    t[0] = object(50, 255, 0);
+    t[0].index = 26;
+    t[0].mode = 0xfc;
+    t[1] = thing(PORT_AUTOMAP_THING_ITEM, 100, 2);
+    t[1].index = 2;
+    n = amap_markers_build(t, 2, 28, &names, 0, m, 4);
+    CHECK(n == 1, "area 28's item 2 inside object 26: not shown (%d)", n);
+    t[0].state = 255;
+    n = amap_markers_build(t, 2, 28, &names, 0, m, 4);
+    CHECK(n == 2 && strcmp(m[1].text, "TEST SWORD") == 0, "object 26 open: item 2 lies there");
+}
+
+/* a switch (kind 52) locked with a key (area 21's two, key 276): "Locked switch / Key: <item>"; one with no door or
+ * mechanism of its group: no line about others; on once it is worked */
+static void test_switch(void) {
+    PortAutomapThing t[2];
+    PortAutomapMarker m[2];
+    int n;
+
+    t[0] = object(52, 4, 0);
+    t[0].link = 0xf1;
+    t[1] = object(50, 0xf1, 0);
+    n = amap_markers_build(t, 2, 21, &names, 0, m, 2);
+    CHECK(n == 2 && m[0].kind == PORT_AUTOMAP_MARK_LOCKED_DOOR &&
+              strcmp(m[0].text, "Locked switch\nKey: Item 276\nOpens and shuts others with it") == 0,
+        "a locked switch: %s", m[0].text);
+    t[0].lock = 255;
+    t[0].state = 255;
+    n = amap_markers_build(t, 1, 21, &names, 0, m, 2);
+    CHECK(n == 1 && strcmp(m[0].text, "Switch\nOn") == 0 && (m[0].flags & PORT_AUTOMAP_MARK_DONE),
+        "a switch with nothing of its group here, worked: %s", m[0].text);
+}
+
 int test_markers_run(void) {
+    test_hidden_items();
+    test_switch();
     test_notes();
     test_versions();
     test_chest();

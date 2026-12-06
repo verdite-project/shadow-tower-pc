@@ -299,14 +299,15 @@ markers and their labels, then places them on the plan.
 |---|---|---|
 | door (a line across its way) | table B kinds 0 and 1, `params.door.lock` 255 | "Door", "Open" while it stands open (state 1, 2 or 255) |
 | locked door (red) | the same, any other lock | "Locked door" and "Key: <item lock + 272>", "Opens from one side only (its front / back)" (251 / 252), "Opened from elsewhere" (the group locks 0xf0-0xf3), "No key opens it" (254) |
-| gate (a barred square) | kind 50, but not the modes that only animate (below); kind 52 | as a door, "Gate" ("Mechanism" when raised off every floor, below); kind 52 "Opens and shuts others with it" |
-| chest (the gate's icon) | kind 51 (OBJECT_KIND_ITEM_GATE: opening it shows the ground item it hides) | "Chest", "Open", "Empty" once open with its item taken; "Locked chest" and its key as a door's; "Hides <item>" with the `items` cheat, or "Empty" for a shut one with nothing in it |
+| mechanism (a wheel, hollow once open) | kind 50, but not the modes that only animate (below) | "Mechanism" (since the gate tally: it was "Gate"), how it is worked: "Examine it: it opens and stays open" (mode 252), "Examine it: it opens, and shuts once you leave" (other modes), "It moves by itself when you come near" (249; ", once": 250), "The area's script works it" (0xf8), "Out of reach: something else works it" (use radius 0); locked: "Locked mechanism", "Needs <item>" or the lock's line as a door's; "Open" while open |
+| switch (a barred square) | kind 52 (OBJECT_KIND_GROUP_GATE) | "Switch" (it was "Gate"), "Opens and shuts others with it" when a door or mechanism here has its group as its lock, "On" once worked; locked with a key: "Locked switch", "Key: <item>" (area 21's two: it was "Gate") |
+| chest (the switch's icon) | kind 51 (OBJECT_KIND_ITEM_GATE: opening it shows the ground item it hides) | "Chest", "Open", "Empty" once open with its item taken; "Locked chest", "A key opens it" (the key's name only with the `items` or `hints` cheat: what opens a chest tells what is in it); "Hides <item>" with the `items` cheat, or "Empty" for a shut one with nothing in it |
 | door of table A (a line) | creature table A's entries 56-63 (below) | "Door", "To <area>", "The event button opens it and takes you through" |
 | way out (a white diamond) | warps 237 (the event button) and 239 (walked into): `params.b[0]`; passages 224 (`objects_update`: entering the object's cell loads `params.b[5]`) | "To <the area's name>" (`st_names_area`), how it is used; on the full map the name is written beside it. A passage to its own area: "A passage within this area" |
 | save point (cyan) | kind 14 | "Save point" |
 | healing point (a green cross) | kind 226 | "Healing point" |
 | message stone | kind 225 | "Message stone" |
-| item (gold) | table C, states falling, resting and scripted | its name (`st_names_item`); hidden ones (state 4, until their gate opens) faint, with the `items` cheat only |
+| item (gold) | table C, lying plainly on the ground (falling or resting, one the player can pick up: "Hidden items" below) | its name (`st_names_item`); the rest (in a chest, hidden, moved by a script, handed over in a scene) faint, with the `items` cheat only, and why |
 | person (pink) | table A, `CREATURE_FLAG_TALKS`, there now (active or dying) | the creature's name (`st_names_creature`), "Someone to talk to" |
 | creature (red) | table A, there now: with the `creatures` cheat only | its name (since M6 with the cheat even before its kind is in the creature book, `game_progress.creature_kind_bits[0]`: then "Not in your creature book yet"); its HP |
 | creature, may appear (a faint red ring) | table A, waiting to spawn (state 0): with the `creatures` cheat only, at its home (`creature_return_home`: its home record's cell and offset) | its name, "Not here now: it may appear here" |
@@ -314,7 +315,7 @@ markers and their labels, then places them on the plan.
 | deadly drop (a yellow warning triangle) | a block whose floors the plan gives the deadly kind (area 6's block 68, below), once any of them is seen: one marker a block, at its seen deadly cell nearest their middle; on another level dimmed less than other markers | "Deadly drop", "Instant death: the spikes below", "(the area's script kills whoever lands in it)"; the hatched cells themselves label too |
 | secret door (a door, faint) | a door the owner's notes name a secret door (below), not found: with the `secrets` cheat only | "Secret door", "Looks like the wall: not found yet"; once found or open, an ordinary door |
 | key slot (a red keyhole plate, hollow once used) | a key slot (below): table A or B entries of `amap_key_slots` | "Key slot", "Needs <item>" (the game's item name, as a locked door's key); "<item> put in" once its story flag is set; the `secrets` cheat: what it works, linked to what it opens |
-| mechanism (a wheel, hollow once open) | what a key slot opens (area 27's crystal coffin, object 15) | "Mechanism", "The key slot beside it opens it"; "Open" once the slot has its item (or the game holds it open) |
+| mechanism, a key slot's | what a key slot opens (area 27's crystal coffin, object 15) | "Mechanism", "The key slot beside it opens it"; "Open" once the slot has its item (or the game holds it open) |
 
 - **The object's kind** is its type record's (`vis_table_b.types[type].kind`), as `player_examine` reads it.
   `objects_load` leaves the entry's own kind at NONE for the kinds it hands to the area's `load_object` hook, a
@@ -327,14 +328,23 @@ markers and their labels, then places them on the plan.
   (objects 0-10: type 32, modes 0xfe and 0xfd): no marker (`amap_object_marked`, both the live and the disc readers),
   not even under the secrets cheat, since nothing in the game opens or uses them. 219 objects over 16 areas
   (the census below). Mode 0xf8 (state 11, opened by an area's script: state 12) is a gate.
-- **Kind 50 is the game's catch-all (M7).** Every object the player examines to play its opening animation is kind
-  50 (`player_examine`, `objects_update`): real gates, and props such as area 6's body that falls to the side
-  (object 14, type 116, mode 0xfc). The decomp has no other split: the type record (`AreaObjectType`: kind, flags,
-  radius, use radius, height, depth bias, shadow, push side) is the same for both, and the type numbers (the models)
-  are not named. So the map keeps "Gate" for every kind 50 the data cannot tell apart (no per-type exception); the
-  census lists every one with its type record for checking. Kinds that are split: 51 chests, 52 group gates, the
-  modes that only animate (scenery), the ones of use radius 0 nothing opens (props, below) and the raised plain
-  gates (mechanisms).
+- **Kind 50 is a mechanism, never a way through (the gate tally).** Every object the player examines to play its
+  opening animation is kind 50 (`player_examine`: state 0 to 1, `objects_update` plays it), or it starts by itself
+  near the player (modes 249, 250) or by the area's script (0xf8). It never opens a way: `objects_update` swaps map
+  blocks for kinds 0 and 1 alone, and the player is held off an object by its type's body radius whatever its state
+  (`object_find_in_reach`, `collision_query`), so an open kind 50 lets no one through that a shut one stops (most have
+  radius 0 and stop no one). So the map calls every one a "Mechanism" (the wheel icon) and says how it is worked, from
+  its mode and use radius; the type numbers (the models) are not named, so nothing more is told by type. The tally of
+  every one on the disc, with what each area's script does with it, is the owner's (`GATES.md`, local). Kinds that are
+  split: 51 chests, 52 switches (below), the modes that only animate (scenery), the ones of use radius 0 nothing opens
+  (props, below).
+- **Switches (the gate tally).** A kind 52 (`OBJECT_KIND_GROUP_GATE`) is examined to switch it: shut to open
+  (state 0 to 1) and, examined again, back (held open to closing, unless mode 252), and as it opens or shuts it opens or
+  shuts every door and kind 50 whose lock is its group (`params.b[3]`, `objects_update`): area 3's four open its doors,
+  area 6's #6 its #7, area 21's two its #3 (the area's script then raises the bridge). `object_try_key` takes kind 52
+  too: area 21's two are locked with key 276 (the area's `item_used` hook runs its scene), labelled "Locked switch /
+  Key: <item>" (they were "Gate" with no lock). Area 20's #33 and area 32's #3 open nothing of a group; area 20's
+  script reads #33 (`src/maps/202_burning_cavern/map.c`).
 - **Props nothing works (M7).** A door or gate (kinds 0, 1, 50, 51) whose type record's use radius
   (`AreaObjectType.use_radius`) is 0 is never found by `object_find_usable` (`src/game/object/object.c`), the only
   search both `player_examine` (`src/game/item/item.c`) and a key's Use (`item_use`, keys 272-280,
@@ -353,15 +363,9 @@ markers and their labels, then places them on the plan.
     M7 first took for mechanisms the FIERY KEY works (below).
 
   The census lists each as "a prop nothing works": 18 over areas 6, 28 and 44 on the retail disc.
-- **Mechanisms (M7).** A plain gate (mode under 0xf8: opened by examining it, shut again when the player leaves) the
-  player can reach (use radius not 0) raised off every floor (none within 1536 of its height in its cell or the cells
-  around it) is not a way through but a thing the key works. Labelled "Mechanism / Needs KEY" (still the locked door's
-  icon). The game opens it as any gate: `object_try_key` unlocks it (the key is kept: only keys 276 and 278 are used
-  up, and only 276 calls the area's `item_used` hook), then `player_examine` plays its opening animation with the
-  gate's sounds, and it shuts again once the player is 8192 away. Gates opened by a script, by themselves or held open
-  (modes 0xf8-0xfc) stay gates however high they are (a raised one may be a real way, a drawbridge). The raised gates
-  M7 first found (area 6's lamps, area 44's five) are props of use radius 0 (above): on the retail disc no gate is such
-  a mechanism, and the only mechanism is area 27's coffin (the key slot's).
+- **Raised mechanisms (M7, folded in by the gate tally).** M7 called a plain gate raised off every floor a
+  "Mechanism" (area 6's hanging lamps and area 44's five, which are props: above). Since every kind 50 is a mechanism
+  the raised test (`raised`, `mechanism` in `amap_markers_fit`) is gone; the label is the same raised or not.
 - **Key slots (M7).** Some things are opened or worked by an item the player uses (the pause menu's Use) at a slot in
   the wall, not by a key in a lock. Area 27's crystal coffin (object 15, kind 50, type 167, mode 0xff, radius 0:
   `player_examine` never finds it, and nothing but the area's script opens it) was a "Gate". The slot is table A's
@@ -476,6 +480,31 @@ when the plan has a floor at its place: it stands open); `--automap-hover X,Z|KI
 on a world point or on
 the N-th marker of a kind, and logs the label shown.
 
+## Hidden items
+
+The owner's rule: without the `items` cheat the map shows only an item lying plainly on the ground, one the player can
+see there and pick up. With the `items` cheat (or the `hints` cheat for an item with a hint) every one shows as before,
+faint, with a line saying why it was left out. `item_hidden` (`port/automap/automap_markers.c`) leaves out:
+
+- an item in a shut chest: the ground item a kind 51 hides (`params.b[4]`) while the chest is not open, whatever its
+  state ("Inside a chest"). Live the game hides it itself (`objects_update`: `ground_item_set_hidden`), but a browsed
+  area, read off the disc, has it resting; once the chest stands open it lies there;
+- an item hidden (state 4, not drawn: "Hidden") or moved by an overlay (state 5: drawn, but `ground_item_find_in_reach`
+  takes states 1 and 2 only: "Moved by the area's script");
+- an item of a type with no pick-up reach (`ItemType.pickup_radius` 0: `PortAutomapThing.no_pickup`); none on the
+  retail disc;
+- an item an overlay holds, which the data does not say: the overlays' code alone hands it over in a scene or keeps
+  it out of reach (their restore hooks hide or move it, so a browse would show it resting). Transcribed from the survey
+  of every overlay's table C references (`held_items`, as `by_script` and `key_slots` are; `amap_item_held`): area 2's
+  items 5 and 6, 9's 5, 11's 7 and 26's 5 (a person hands them over), 27's 10 and 11 (in the crystal coffin: the key
+  slot's scene hands one over; once its flag is set the other lies there), 21's 28 and 29, 26's 7-10, 27's 28 (the
+  scripts' own), and 28's 2 (inside object 26: it drops out as that opens).
+
+A chest itself shows once seen (the fog), and "Locked chest / A key opens it" names no key without the `items` or
+`hints` cheat. A creature's drops not dropped yet show only with the `items` cheat, as before; a drop on the ground is an
+ordinary item. The census lists, for every area as a browse finds it, each item only the cheat shows and why, and its
+count ("area NN items: N on the ground, M more with the items cheat"): 42 over 17 areas on the retail disc, a new game.
+
 ## The cheats
 
 Six settings (`automap_cheat_*`, the F1 menu's Map tab under "Cheats", `settings.ini`), all off by default, meant to
@@ -486,7 +515,7 @@ takes them). The map only reads the game: no cheat changes what the game does.
 | Cheat | Shows |
 |---|---|
 | `reveal` | the whole map of every area, explored or not, with every marker; the Tower view names every area and opens any (M3-M5) |
-| `items` | items hidden until their gate opens (faint); on an item gate, "Hides <item>" (`params.b[4]`, its table C entry); on a creature, "May drop <item> (N%)" for each of its three drops not collected yet (`creature_roll_drops`, `item_is_uncollected`) |
+| `items` | the items not lying plainly on the ground ("Hidden items": faint, and why); on a chest, "Hides <item>" (`params.b[4]`, its table C entry) and a locked one's key; on a creature, "May drop <item> (N%)" for each of its three drops not collected yet (`creature_roll_drops`, `item_is_uncollected`) |
 | `creatures` | the creatures there now, named even before the creature book has them; the ones waiting to spawn as faint rings at their home |
 | `secrets` | what the areas' scripts change (below), what a key slot works (linked by a dashed line to what it opens), and the lock groups: a group gate (kind 52) is linked on the map by a dashed line to each door and gate of its group (kinds 0 and 50 whose lock is its `params.b[3]`, as `objects_update` opens them), and its label says how many it opens |
 | `hints` | the guide's hand-written hints ("The guide: hints"): a small blue "?" on the marker and the hint in its label. A creature or hidden item with a hint is shown with this cheat alone |
@@ -780,7 +809,16 @@ higher, coloured as follows:
   door once found or open; the shipped table well formed, with area 6's #14), the hazard markers
   (`test_hazards`), the fog's walked-through-a-gap test (`amap_fog_walked_near`), and the props (`test_props`: a
   gate of use radius 0 has no marker even with every cheat; one in reach, one that opens by itself or by the script,
-  area 28's #26 and a group's member stay gates).
+  area 28's #26 and a group's member stay marked).
+- `st_automap_test` (the gate tally): every kind 50 is a mechanism, its line by mode (`test_scenery_gates`,
+  `test_mechanism`); a locked switch names its key and an unworked one with no group says nothing of others
+  (`test_switch`); the hidden items (`test_hidden_items`): a chest's item resting off the disc not shown until the
+  chest opens, a scripted one and one of no pick-up reach only with the cheat, the held items' table, area 27's coffin
+  items until the key slot has its item, area 28's item 2 until object 26 opens; a locked chest's key only with the
+  `items` or `hints` cheat (`test_chest`).
+- `automap_dump` also checks (the gate tally): area 28's #47 a mechanism, area 6's #7 a locked one, area 3's #4 a
+  switch and area 21's #2 a locked switch; areas 12, 27 and 28's item counts with and without the cheat, and five of
+  the items only the cheat shows (area 27's coffin items, a chest's, area 28's item 2, area 21's held key).
 - `automap_shot_native` and `automap_shot_oracle` take the full map and the minimap in area 12, at 1280x720 over
   the native renderer and at 800x600 over the oracle (the oracle's full map one level up, `--automap-level 1`).
 - `automap_off`: without `--automap` no plan is built and the map never opens.

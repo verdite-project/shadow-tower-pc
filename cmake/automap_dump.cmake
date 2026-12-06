@@ -45,9 +45,29 @@ foreach(want "live area 12 markers: " "ways between areas: 0 with no way back"
         "area 28: 4 props nothing works (doors or gates of use radius 0)"
         "area 08: gate object #21 (type 17, kind 51, mode 0xfc, key 278, radius 512): on a floor: Locked chest"
         "area 06: gate object #20 (type 126, kind 51, mode 0xfc, lock 255, radius 1024): on a floor: Chest"
-        "area 06: 256 floor cells deadly (the area's script kills the player there)")
+        "area 06: 256 floor cells deadly (the area's script kills the player there)"
+        "area 28: gate object #47 (type 197, kind 50, mode 0xfc, lock 255, radius 0): on a floor: Mechanism"
+        "area 06: gate object #7 (type 117, kind 50, mode 0xfc, lock 240, radius 0): on a floor: Locked mechanism"
+        "area 03: gate object #4 (type 85, kind 52, mode 0x00, lock 255, radius 256): on a floor: Switch"
+        "area 21: gate object #2 (type 149, kind 52, mode 0xfc, key 276, radius 1200): on a floor: Locked switch"
+        "area 12 items: 10 on the ground, 0 more with the items cheat"
+        "area 27 items: 8 on the ground, 3 more with the items cheat"
+        "area 28 items: 3 on the ground, 5 more with the items cheat")
     string(FIND "${out}" "${want}" at)
     if(at LESS 0)
+        message(FATAL_ERROR "automap_dump: no \"${want}\" in the log:\n${out}")
+    endif()
+endforeach()
+# the hidden items (docs/AUTOMAP.md "Hidden items"): without the items cheat no item in a shut chest, none a person
+# hands over in a scene (area 27's two in the crystal coffin), none an overlay holds (the names are the game's: matched
+# as any)
+foreach(want "area 27: item #10 [(][^)]*[)] is not shown without the items cheat: Handed over in a scene"
+        "area 27: item #11 [(][^)]*[)] is not shown without the items cheat: Handed over in a scene"
+        "area 08: item #12 [(][^)]*[)] is not shown without the items cheat: Inside a chest"
+        "area 28: item #2 [(][^)]*[)] is not shown without the items cheat: Inside something the area's script opens"
+        "area 21: item #28 [(][^)]*[)] is not shown without the items cheat: Held by the area's script")
+    string(REGEX MATCH "${want}" hit "${out}")
+    if(NOT hit)
         message(FATAL_ERROR "automap_dump: no \"${want}\" in the log:\n${out}")
     endif()
 endforeach()
