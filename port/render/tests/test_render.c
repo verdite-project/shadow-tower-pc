@@ -1045,8 +1045,10 @@ static void test_texture_filters(void) {
  * 4's painted writing) or a box's front, `behind` units behind the wall's plane: the GTE pose's wobble puts a decal
  * a unit or so behind the wall it lies on, and a closed door a unit behind its doorway's faces. A flat part is
  * pulled toward the eye and drawn; a solid part's face lying in the wall (within 3 units) is pulled and drawn too,
- * the rest of a solid part keeps its depth; a part well behind the wall stays hidden. Returns the pixels the
- * object changed in the picture (0: hidden). */
+ * the rest of a solid part keeps its depth; a part well behind the wall stays hidden. decal-embed: `ot_base` is the
+ * object's OT depth bias (area 27's writing has -5, 160 units of camera z, and lies 120 units inside the wall it
+ * shows on): a flat part embedded behind the wall by less than its bias is drawn over the wall, as retail's OT draws
+ * it. Returns the pixels the object changed in the picture (0: hidden). */
 static unsigned char decal_base[320 * 240 * 4];
 
 static void decal_quad_ft4(RWorldFT4 *f, int tpage, int clut, int code) {
@@ -1062,7 +1064,7 @@ static void decal_quad_ft4(RWorldFT4 *f, int tpage, int clut, int code) {
     f->i3 = 24;
 }
 
-static int decal_scene(int object, int flat, int behind) {
+static int decal_scene(int object, int flat, int behind, int ot_base) {
     static RDrawList list;
     static RDrawOut out;
     static const float black[3] = { 0, 0, 0 };
@@ -1134,6 +1136,7 @@ static int decal_scene(int object, int flat, int behind) {
         m->ofx = 160 << 16;
         m->ofy = 120 << 16;
         m->far_z = 0x7fff;
+        m->ot_base = ot_base;
         for (i = 0; i < 3; i++) {
             m->rt[i][i] = 4096;
             m->bk[i] = 4096;
@@ -1200,7 +1203,7 @@ static int decal_scene(int object, int flat, int behind) {
 }
 
 static void test_decal_depth(void) {
-    int wall, lit, flat_behind, flat_front, box_flush, box_behind, flat_far, i;
+    int wall, lit, flat_behind, flat_front, box_flush, box_behind, flat_far, embed, embed_deep, embed_nobias, embed_solid, i;
     VramRect r;
 
     r.x = 0;
@@ -1208,15 +1211,15 @@ static void test_decal_depth(void) {
     r.w = 1024;
     r.h = 512;
     render_backend_gl.upload_vram(vram_store, &r, 1);
-    CHECK(decal_scene(0, 0, 0) == 0, "decal: the wall alone drawn and read back");
+    CHECK(decal_scene(0, 0, 0, 0) == 0, "decal: the wall alone drawn and read back");
     for (wall = 0, i = 0; i < 320 * 240; i++) {
         wall += decal_base[i * 4] + decal_base[i * 4 + 1] + decal_base[i * 4 + 2] > 0;
     }
-    flat_front = decal_scene(1, 1, -2); /* (in front of the wall: drawn with or without the pull) */
-    flat_behind = decal_scene(1, 1, 1); /* a decal a unit behind its wall, as the GTE's pose puts area 4's writing */
-    box_flush = decal_scene(1, 0, 1);   /* a solid object's face a unit behind: in the wall, as a door in its doorway */
-    box_behind = decal_scene(1, 0, 8);  /* a solid object 8 units behind: hidden, as a solid in a wall is */
-    flat_far = decal_scene(1, 1, 60);   /* a flat object 60 units behind the wall: still hidden (no show-through) */
+    flat_front = decal_scene(1, 1, -2, 0); /* (in front of the wall: drawn with or without the pull) */
+    flat_behind = decal_scene(1, 1, 1, 0); /* a decal a unit behind its wall, as the GTE's pose puts area 4's writing */
+    box_flush = decal_scene(1, 0, 1, 0);   /* a solid object's face a unit behind: in the wall, as a door in its doorway */
+    box_behind = decal_scene(1, 0, 8, 0);  /* a solid object 8 units behind: hidden, as a solid in a wall is */
+    flat_far = decal_scene(1, 1, 60, 0);   /* a flat object 60 units behind the wall: still hidden (no show-through) */
     lit = flat_front;
     printf("decal: wall %d pixels; the object changes %d in front, %d a unit behind (flat), %d a unit behind (solid), "
            "%d 8 behind (solid), %d 60 behind (flat)\n", wall, flat_front, flat_behind, box_flush, box_behind, flat_far);
@@ -1228,6 +1231,20 @@ static void test_decal_depth(void) {
         box_flush, lit);
     CHECK(box_behind == 0, "decal: a solid part behind the wall stays hidden (%d pixels)", box_behind);
     CHECK(flat_far == 0, "decal: a flat part well behind the wall stays hidden (%d pixels)", flat_far);
+
+    /* decal-embed: the game's OT bias of -5 slots (160 units of camera z), as area 27's writing 120 units inside its
+     * wall; the object is 4% smaller on the screen there (3,120 against 2,998) */
+    embed = decal_scene(1, 1, 120, -5);
+    embed_deep = decal_scene(1, 1, 200, -5); /* deeper than the bias: hidden, as retail's OT would put it */
+    embed_nobias = decal_scene(1, 1, 120, 0); /* no bias: the game does not lift it, hidden */
+    embed_solid = decal_scene(1, 0, 120, -5); /* a solid part with the bias: only decals move, hidden */
+    printf("decal-embed: 120 behind with bias -5: %d (flat), %d (solid); 200 behind %d; 120 behind without bias %d\n", embed,
+        embed_solid, embed_deep, embed_nobias);
+    CHECK(embed >= lit * 8 / 10, "decal-embed: a decal 120 units inside its wall with OT bias -5 is drawn over it (%d of %d pixels)",
+        embed, lit);
+    CHECK(embed_deep == 0, "decal-embed: a decal deeper than its OT bias stays hidden (%d pixels)", embed_deep);
+    CHECK(embed_nobias == 0, "decal-embed: a decal inside its wall with no OT bias stays hidden (%d pixels)", embed_nobias);
+    CHECK(embed_solid == 0, "decal-embed: a solid part with an OT bias stays hidden (%d pixels)", embed_solid);
 }
 
 static int gl_tests(void) {

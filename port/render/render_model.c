@@ -14,7 +14,8 @@
  *   object and item parts: writing, markings laid on a wall or floor) are pulled a few units toward
  *   the eye (along the view ray: the picture does not move) so they do not fight the surface they
  *   lie on (part_is_decal), and so are single faces lying in a world face (face_on_surface: a closed
- *   door in its doorway). The hands are their own layer (depth cleared first).
+ *   door in its doorway); a decal the game lifts by an OT bias out of the wall it is set into comes out
+ *   in front of that wall (decal_embed_depth). The hands are their own layer (depth cleared first).
  *
  * - PS1 look (--ps1-look, and the comparison with the oracle): a replay of the part drawers in
  *   integer arithmetic on the vertices as the face loops read them (screen x/y, z, p): NCLIP, the
@@ -746,11 +747,109 @@ static void m_emit_part(const MFace *f, int n, const MVertex *const *v, const ui
     m_emit(f, n, v, uv, c, gouraud);
 }
 
+/* ---- decal-embed: a decal set into the wall it is drawn on, lifted by its OT depth bias ---------------- */
+
+/* Some decals are not in their wall's plane but inside the wall: area 27's red writing (object model 477, the
+ * same picture as area 4's) lies in the plane of the upper wall, 120 units behind the face of the lower wall
+ * that steps out under it, where it shows. Retail draws it there by the object's OT depth bias (`depth_bias` -5
+ * in its area record: world_draw_objects sets sp->ot 5 slots, 160 units of camera z, nearer): the wall's key is
+ * its farthest corner, the writing's its mean depth minus 160, so it always comes after the wall. The depth
+ * buffer knows no OT, the wall won, and the writing was gone (walltext-invisible). So a decal with a negative OT
+ * bias that lies behind an opaque world face of the picture, parallel to it (within about 6 degrees), seen
+ * through it (its corners' view rays meet the face's plane inside the face's box) and no deeper than the bias
+ * (each corner's camera z behind the face's plane along its view ray, 32 units a slot) is pulled toward the eye
+ * by that depth as well as the usual 4 + z/512: it lands just in front of the face, as a decal lying in it
+ * would. Only decals the game itself lifts move, and only out of a face they are embedded in by less than the
+ * game's own lift; a decal behind a face it does not run parallel to (a corner, a pillar's side) stays hidden.
+ * Returns the depth (camera z), 0 when the decal lies in no such face. */
+static double decal_embed_depth(const MVertex *v, int n, double bound) {
+    double pn[3] = { 0.0, 0.0, 0.0 }, far2 = 0.0, len = 0.0, best = 0.0;
+    int k, j, c, ib = 0;
+
+    if (n < 3 || surf_n == 0 || !(bound > 0.0)) {
+        return 0.0;
+    }
+    /* the part's plane in camera space: vertex 0, the one farthest from it, the one farthest off that line */
+    for (k = 1; k < n; k++) {
+        double dx = v[k].x - v[0].x, dy = v[k].y - v[0].y, dz = v[k].z - v[0].z, d2 = dx * dx + dy * dy + dz * dz;
+
+        if (d2 > far2) {
+            far2 = d2;
+            ib = k;
+        }
+    }
+    for (k = 1; k < n; k++) {
+        double ux = v[ib].x - v[0].x, uy = v[ib].y - v[0].y, uz = v[ib].z - v[0].z;
+        double wx = v[k].x - v[0].x, wy = v[k].y - v[0].y, wz = v[k].z - v[0].z;
+        double cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx, l2 = cx * cx + cy * cy + cz * cz;
+
+        if (l2 > len) {
+            len = l2;
+            pn[0] = cx;
+            pn[1] = cy;
+            pn[2] = cz;
+        }
+    }
+    if (!(far2 > 1.0) || !(len > far2)) {
+        return 0.0;
+    }
+    len = sqrt(len);
+    for (c = 0; c < 3; c++) {
+        pn[c] /= len;
+    }
+    for (k = 0; k < surf_n; k++) {
+        const Surface *s = &surf[k];
+        double dot = pn[0] * s->n[0] + pn[1] * s->n[1] + pn[2] * s->n[2], deepest = 0.0;
+        float lo[3] = { 0.0f, 0.0f, 0.0f }, hi[3] = { 0.0f, 0.0f, 0.0f };
+
+        if ((dot < 0.0 ? -dot : dot) < SURFACE_COS || (s->d < 1.0 && s->d > -1.0)) {
+            continue;
+        }
+        for (j = 0; j < n; j++) {
+            double nv = s->n[0] * v[j].x + s->n[1] * v[j].y + s->n[2] * v[j].z, t, q[3], deficit;
+
+            /* the corner's view ray meets the face's plane at t (t > 0: in front of the eye; t < 1: before the
+             * corner, which is behind the face) */
+            if (nv < 1e-9 && nv > -1e-9) {
+                break;
+            }
+            t = s->d / nv;
+            q[0] = v[j].x * t;
+            q[1] = v[j].y * t;
+            q[2] = v[j].z * t;
+            deficit = v[j].z - q[2];
+            if (!(t > 0.0) || q[2] < 16.0 || deficit > bound) {
+                break;
+            }
+            deepest = deficit > deepest ? deficit : deepest;
+            for (c = 0; c < 3; c++) {
+                float x = (float)q[c];
+
+                lo[c] = (j == 0 || x < lo[c]) ? x : lo[c];
+                hi[c] = (j == 0 || x > hi[c]) ? x : hi[c];
+            }
+        }
+        /* not seen through this face, deeper than the bias, or lying in it (the plain decal pull does) */
+        if (j < n || deepest <= SURFACE_DIST) {
+            continue;
+        }
+        for (c = 0; c < 3; c++) {
+            if (s->lo[c] > hi[c] + 1.0f || s->hi[c] < lo[c] - 1.0f) {
+                break;
+            }
+        }
+        if (c == 3 && deepest > best) {
+            best = deepest;
+        }
+    }
+    return best;
+}
+
 static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, double s, RDrawList *out) {
     const RModelPart *m = o->m;
     int n = m->n_vertices, k, j, semi = part_semi(m), div = m->drawer == R_MODEL_DIV;
     r_u32 abr = part_abr(m);
-    double pull = 0.0;
+    double pull = 0.0, embed;
     /* M2h: vertex-animated parts (the posed vertices change) lerp their vertices when the counts match */
     const RWorldVec *pv = pm != NULL && s < 1.0 && pm->n_vertices == m->n_vertices
                               ? (const RWorldVec *)(const void *)((const unsigned char *)pm + pm->vertices)
@@ -770,6 +869,26 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
     if (o->kind == R_KIND_SHADOW || part_is_decal(o)) {
         pull = 1.0;
     }
+    /* decal-embed: a decal the game lifts by its OT bias, set into a world face, comes out in front of it */
+    embed = 0.0;
+    if (pull != 0.0 && o->kind != R_KIND_SHADOW && m->ot_base < 0 && m->layer == R_LAYER_SCENE && !m->camera) {
+        for (k = 0; k < n; k++) {
+            const RWorldVec *v = part_vertex(o, (unsigned)k * 8u);
+            MVertex *c = &m_verts[k];
+            double vx = v->x, vy = v->y, vz = v->z;
+
+            if (pv != NULL) {
+                vx = pv[k].x + (vx - pv[k].x) * s;
+                vy = pv[k].y + (vy - pv[k].y) * s;
+                vz = pv[k].z + (vz - pv[k].z) * s;
+            }
+            c->x = (float)(pose->t[0] + (pose->m[0][0] * vx + pose->m[0][1] * vy + pose->m[0][2] * vz));
+            c->y = (float)(pose->t[1] + (pose->m[1][0] * vx + pose->m[1][1] * vy + pose->m[1][2] * vz));
+            c->z = (float)(pose->t[2] + (pose->m[2][0] * vx + pose->m[2][1] * vy + pose->m[2][2] * vz));
+        }
+        surfaces_collect(out);
+        embed = decal_embed_depth(m_verts, n, 32.0 * -m->ot_base);
+    }
     for (k = 0; k < n; k++) {
         const RWorldVec *v = part_vertex(o, (unsigned)k * 8u);
         MVertex *c = &m_verts[k];
@@ -784,7 +903,13 @@ static void modern_part(const Part *o, const RPose *pose, const RModelPart *pm, 
         y = pose->t[1] + (pose->m[1][0] * vx + pose->m[1][1] * vy + pose->m[1][2] * vz);
         z = pose->t[2] + (pose->m[2][0] * vx + pose->m[2][1] * vy + pose->m[2][2] * vz);
 
-        if (pull != 0.0) {
+        if (pull != 0.0 && embed > 0.0 && z > 64.0) {
+            double sc = (z - (4.0 + z / 512.0) - embed) / z;
+
+            x *= sc;
+            y *= sc;
+            z *= sc;
+        } else if (pull != 0.0) {
             pull_to_eye(&x, &y, &z);
         }
         c->x = (float)x;

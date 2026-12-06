@@ -8,7 +8,8 @@ is dumped. Two tests:
 
 - colour (decal-zfight): a colour only the decal has; a picture fails when the decal's pixels drop to under
   a quarter of what the pictures three before and three after show (the decal vanished for a picture or
-  two while the view moved a little: a depth fight), not when it leaves the screen;
+  two while the view moved a little: a depth fight), not when it leaves the screen; a spot can also ask
+  for the decal in a share of its pictures (decal-embed: a decal the wall hid in every picture);
 - cover (door-zfight): the spot is played twice, the models alone (--draw-only model) and the world with
   them; the share of the models' pixels the world leaves as they are is measured in every picture, and a
   picture fails when it drops more than 2% under both its neighbours' (world faces in the model's plane won
@@ -45,6 +46,17 @@ SPOTS = {
         "frames": 360,
         "colour": "red",  # the painted writing: red over grey-brown stone
         "from": 41,
+    },
+    # decal-embed: area 27's red writing (the same object model 477), 120 units inside the wall face it shows on and
+    # lifted by its OT depth bias (-5); the owner's view pitching down. Missing in every picture before the fix: the
+    # decal must be seen in most pictures, not only never lost
+    "walltext_area27": {
+        "save": "walltext-invisible-1205/quick1.stquick",
+        "input": "decal_area4_look.txt",
+        "frames": 360,
+        "colour": "bright_red",
+        "from": 41,
+        "seen": 0.5,
     },
     # a closed wooden door at a corridor's end: door model 131 (a creature) against its doorway's world faces; the
     # owner's view turning a little, then the player turning on the spot
@@ -88,6 +100,8 @@ def decal_pixels(path, colour):
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     if colour == "red":
         return int(((r > g + 20) & (r > b + 20)).sum())
+    if colour == "bright_red":  # (area 27's walls are a reddish brown: the writing is far redder)
+        return int(((r > 60) & (r * 10 > g * 17) & (r * 10 > b * 17)).sum())
     raise ValueError(colour)
 
 
@@ -163,6 +177,10 @@ def run_spot(name, spot, args, out):
     seen = sum(1 for c in counts[first:] if c > 0)
     if bad:
         print(f"{name}: FAIL: the decal vanished in {len(bad)} of {len(counts) - first} pictures: {' '.join(bad[:12])}")
+        return False
+    shown = sum(1 for c in counts[first:] if c >= 50)  # (a few stray pixels are not the decal)
+    if shown < spot.get("seen", 0.0) * (len(counts) - first):
+        print(f"{name}: FAIL: the decal shown (50 pixels or more) in only {shown} of {len(counts) - first} pictures")
         return False
     print(f"{name}: ok ({len(counts) - first} pictures, the decal in {seen}, never lost)")
     return True

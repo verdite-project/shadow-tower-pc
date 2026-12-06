@@ -187,6 +187,35 @@ camera-space faces of the world and of every model part compared for coplanar ov
 passed before and after (the door was in front there); turning on the spot, before the fix the corridor's
 door lost to its doorway in 2 of 319 pictures and the stairwell's in 5 of 224, after it in none.
 
+**Decals set into their wall (decal-embed, 2026-12-05).** Area 27's red writing (object model 477, the
+picture of area 4's writing, a flat decal) was missing altogether in the owner's quick save, at every
+angle; models alone (`--draw-only model`) showed it, and so did the oracle. It is not in its wall's plane:
+the wall steps out under the upper wall by about 128 units, and the writing lies in the upper wall's plane,
+120 units behind the face of the lower part, where it shows (camera space: wall faces 167 and 184 of the
+picture at plane distance 1,484, the writing's 14 corners all 119.9 to 120.4 units behind it). Retail draws it
+there by the object's OT depth bias: its area record's `depth_bias` is -5, so `world_draw_objects` sets
+`sp->ot` 5 slots nearer (`ot_base` -5 in the record: 160 units of camera z, 32 a slot), and the wall's key
+(its farthest corner) always comes before the writing's (its mean depth less 160). The depth buffer knows no
+OT: the plain decal pull (4 + z/512, 7 units there) left it 113 units behind the wall, which won. Area 12's
+writing (model 476) had the same trouble in part: its first glyphs were cut off behind the uneven rock face
+in front of them (the tour's arrival point 12:1, the player turning).
+
+The fix (`render_model.c`, `decal_embed_depth`): a decal (a flat area object or ground item part) with a
+negative `ot_base` that lies behind an opaque world face of the picture, parallel to it (within about 6
+degrees), seen through it (its corners' view rays meet the face's plane inside the face's box) and no deeper
+than its bias (each corner's camera z behind the face's plane along its view ray, at most 32 units a slot),
+is pulled toward the eye by that depth on top of the usual 4 + z/512: it lands just in front of the face, as a
+decal lying in it would, and the picture does not move. Only decals the game itself lifts move, only out of a
+face they are set into and by no more than the game's own lift; a decal behind a face it does not run parallel
+to (a corner, a pillar's side), a deeper one, an unbiased one and a solid part stay hidden (`st_render_test`).
+Shadows keep the plain pull (their -4/-5 slots lift them over the floor they lie on). The PS1 look replays the
+OT and is unchanged.
+
+The sweep (the tour's 65 arrival points, the player turning on the spot, every 4th picture at 960x540,
+before and after): every picture the same but area 12's writing, which is now whole, as in the oracle
+(`pictures/area12_*.png` in the bug folder). `zspot_test.py`'s `walltext_area27` (the owner's view
+pitching down) fails before the fix (the writing missing in 167 of 349 pictures) and passes after it.
+
 Camera-space parts (`camera` set: effects with no view matrix) always use the PS1-look replay; they
 only appear when effects are drawn.
 
@@ -276,11 +305,14 @@ area banner over black at 100), dies, and the title shows from 125. Both are in
 - `st_render_test` (no disc, GL): a wall block and an area object through the world and model
   emitters in modern with 4x MSAA: a flat object a unit behind the wall's plane is drawn over it
   (decal-zfight), so is a solid one whose front lies a unit behind it (door-zfight); a solid one 8
-  units behind and a flat one 60 units behind stay hidden.
+  units behind and a flat one 60 units behind stay hidden; with an OT bias of -5 a flat object 120 units
+  behind is drawn (decal-embed), one 200 behind, one without the bias and a solid one stay hidden.
 - Local, not in ctest (the quick saves are a player's): `tools/zspots/zspot_test.py --exe
   out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder holding zfight-decal-1205/ and
-  zfight-door-1205/>` (section 4): area 4's writing, and the two doors, each with the owner's view
-  turning a little (`door_look.txt`) and with the player turning on the spot (`door_turn.txt`).
+  zfight-door-1205/ and walltext-invisible-1205/>` (section 4): area 4's writing, and the two doors, each
+  with the owner's view turning a little (`door_look.txt`) and with the player turning on the spot
+  (`door_turn.txt`), and area 27's writing set into its wall (`walltext_area27`, which must also be seen
+  in half the pictures).
 
 ## 8. Performance
 
