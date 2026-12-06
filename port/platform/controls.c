@@ -25,6 +25,7 @@
 #include <port/controls.h>
 #include <port/host.h>
 #include <port/replay.h>
+#include <port/stats.h>
 
 #include "../render/render.h"
 
@@ -112,6 +113,7 @@ static const struct {
     [PORT_ACT_PAD_R1] = { "pad_r1", "R1 (a menu's next page)", GAME_NONE, PAD_R1, PAD_R1, "C" },
     [PORT_ACT_CANCEL] = { "cancel", "CIRCLE (cancel)", GAME_NONE, PAD_CIRCLE, PAD_CIRCLE, "Backspace" },
     [PORT_ACT_RELEASE_MOUSE] = { "release_mouse", "Let the mouse go / take it back", GAME_NONE, 0, 0, "F8" },
+    [PORT_ACT_STATS] = { "stats", "Stats panels in 4:3 (show / hide)", GAME_NONE, 0, 0, "I" },
 };
 
 #define DEFAULT_SENSITIVITY 1.0
@@ -440,6 +442,9 @@ static void press(int code) {
         wants_capture = !wants_capture;
         update_capture();
         port_log("[controls] mouse %s\n", wants_capture ? "taken back" : "let go");
+    }
+    if (bound_to(code, PORT_ACT_STATS) && !swallowed[code]) {
+        port_stats_toggle(); /* (the panels where the picture has no side margins: port/ui/stats_view.cpp) */
     }
 }
 

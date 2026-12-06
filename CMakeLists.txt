@@ -385,6 +385,8 @@ add_library(st_sdk STATIC
     game/st_teleport.c
     game/st_controls.c
     game/st_auto_key.c
+    game/st_stats.c
+    port/stats/stats_model.c
     game/render/st_render_world.c
     game/render/st_render_model.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
@@ -488,6 +490,7 @@ add_library(st_platform STATIC
     port/platform/keys.c
     port/platform/quicksave.c
     port/platform/gameplay.c
+    port/stats/stats_options.c
     port/platform/savestate.c
     port/platform/state_file.c
     port/platform/stubs.c
@@ -515,8 +518,8 @@ if(ST_SDL3)
     target_link_libraries(st_imgui PUBLIC SDL3::SDL3)
     set_target_properties(st_imgui PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
     target_compile_options(st_imgui PRIVATE -fno-exceptions -fno-rtti)
-    target_sources(st_platform PRIVATE port/ui/menu.cpp port/ui/menu_controls.cpp)
-    set_source_files_properties(port/ui/menu.cpp port/ui/menu_controls.cpp PROPERTIES
+    target_sources(st_platform PRIVATE port/ui/menu.cpp port/ui/menu_controls.cpp port/ui/stats_view.cpp)
+    set_source_files_properties(port/ui/menu.cpp port/ui/menu_controls.cpp port/ui/stats_view.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions;-fno-rtti;-std=c++17")
     target_link_libraries(st_platform PUBLIC st_imgui)
     if(WIN32)
@@ -597,6 +600,12 @@ add_executable(st_names_test port/platform/tests/test_names.c port/platform/name
 target_include_directories(st_names_test PRIVATE port/include)
 target_compile_options(st_names_test PRIVATE -Wall -Wextra)
 add_test(NAME st_names_test COMMAND st_names_test)
+# the extended stats' model (port/stats, docs/STATS.md): hand-worked figures for each formula, the slot rules, the
+# retail quirks; the equivalence with the game's own functions is the disc test stats_equiv below
+add_executable(st_stats_test port/stats/tests/test_stats_model.c port/stats/stats_model.c)
+target_include_directories(st_stats_test PRIVATE port/include port/stats)
+target_compile_options(st_stats_test PRIVATE -Wall -Wextra)
+add_test(NAME st_stats_test COMMAND st_stats_test)
 # the native renderer's core (port/render/tests): ordering, batching, VRAM dirty tiles, tick factors
 # without GL; then, on a hidden GL context, synthetic records drawn natively at 1x in the PS1 look
 # against the same primitives drawn by the oracle, per path (skipped, 77, where no GL context opens)
@@ -985,6 +994,30 @@ st_disc_test(kbm_headless
 st_disc_test(auto_key
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC}
         -DDIR=${CMAKE_BINARY_DIR}/test_auto_key -DSRC=${CMAKE_SOURCE_DIR} -P ${CMAKE_SOURCE_DIR}/cmake/auto_key_check.cmake)
+# the extended stats (docs/STATS.md): the model (port/stats/stats_model.c) against the game's own
+# player_sum_equipment_bonuses + player_compute_derived_stats on 3000 random equipment sets, every figure, the game's
+# memory put back after each; an item's duration (Evil Eye: its timer runs twice its peak, 600 ticks)
+st_disc_test(stats_equiv COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --max-vblanks 500 --stats-test 400:equiv:3000:7)
+set_tests_properties(stats_equiv PROPERTIES PASS_REGULAR_EXPRESSION "equiv: 3000 sets [^\n]*: 0 differ"
+    ENVIRONMENT "ST_DATA_DIR=${CMAKE_BINARY_DIR}/test_stats/data")
+st_disc_test(stats_duration COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --max-vblanks 2400 --stats-test 300:give:290,310:use:290)
+set_tests_properties(stats_duration PROPERTIES PASS_REGULAR_EXPRESSION
+    "timer 6 started \\(peak 300\\).*timer 6 ran out after 600 ticks, 1800 vblanks"
+    ENVIRONMENT "ST_DATA_DIR=${CMAKE_BINARY_DIR}/test_stats/data")
+# the equip screen's panels headless (tools/kbm/stats_equip_events.txt: the menu, EQUIP, the right hand's list
+# paged): the compare and the hidden effects of each candidate as logged, and their pictures in test_stats
+if(ST_SDL3)
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_stats)
+    st_disc_test(stats_panel COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --max-vblanks 1000 --renderer native --window 1280x720 --stats-test 300:give:23,301:give:7,302:give:8
+        --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/stats_equip_events.txt --stats-log --stats-shot 820,980
+        --ui-shot-dir ${CMAKE_BINARY_DIR}/test_stats)
+    set_tests_properties(stats_panel PROPERTIES PASS_REGULAR_EXPRESSION
+        "panel equip 7: [^|]+ \\| against [^|]+ \\| Max HP 754 \\+2 .*[A-Z]+ 72: adds nothing to a swing.*panel equip 23: [^|]+ .*[A-Z]+ atk 56 \\+56 .*Drains MP: 5%.*Repair: 1248 HP.*stats_000980.png"
+        ENVIRONMENT "ST_DATA_DIR=${CMAKE_BINARY_DIR}/test_stats/data")
+endif()
 # a save state round trip across the same events (saved before them; the loaded run replays them from its vblank)
 st_state_test(kbm 280 700 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt")
 st_state_test(kbm_highfps 280 700

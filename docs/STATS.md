@@ -1,0 +1,165 @@
+# Extended stats
+
+Panels beside the game's item screens with what the game works out but never shows: the figures an item would
+give you if you wore it, what its hidden bonuses do, and its durability and repair price. Everything is read from
+the game's memory and recomputed by a copy of the game's own formulas; nothing is written back, so the game plays
+exactly as on the PS1 (the state comparison with PCSX-Redux matches with the panels on).
+
+Status: work in progress on branch `feat/stats` (one draft pull request, milestones as commits).
+
+| Milestone | What | State |
+| --- | --- | --- |
+| S0 | decomp hooks, the game side, the model and its equivalence test, this document | done |
+| S1 | compare panel and Special box: equip item list first; shop, arrange, equip info, pick-up through the same code | equip list done and tested; the others wired, not yet tested on their screens |
+| S2 | Soul Pod helper with a live preview; extended status page | |
+| S3 | consumable, spell and key lines; ailment lines; the F1 "Guide" tab | |
+| S4 | creature book: weaknesses (Weak / Strong, numbers on hover), live vs book HP, hits to kill | |
+| S5 | polish: 4:3 placement, controller toggle, scaling, playtest fixes | |
+| fixes | optional gameplay fixes, default off: `fix_weapon_element`, `fix_focus_speed`, `fix_magic_attack_display` | planned (below) |
+
+## Settings
+
+| Key (settings.ini) | Default | Meaning |
+| --- | --- | --- |
+| `stats_overlay` | 1 | the panels at all |
+| `stats_compare` | 1 | the compare panel (the item against what you wear in its slot) |
+| `stats_special` | 1 | the Special box (hidden effects, durability, repair) |
+| `stats_spoilers` | 1 | 0: the item's own figures and the compare only; 1: + hidden effects and formulas; 2: + weaknesses of creatures not met yet (S4) |
+| `stats_side` | auto | auto: Compare in the right margin, Special in the left; `left` / `right`: both on that side |
+| `stats_scale` | 100 | text size in percent |
+
+`[controls]` gains `stats` (default `I`): in a picture with no side margins (4:3) the panels are hidden until this
+key shows them (over the right part of the page); it hides them again. In a wider picture they always show in the
+margins beside the 4:3 page.
+
+The F1 menu has them all under Gameplay, "Extended Stats" ([F1_MENU.md](F1_MENU.md)).
+
+Units: weight as the game shows it (the record's weight * 100 / 454, with tenths); times in seconds at the game's
+20 ticks a second.
+
+## How it works
+
+| Layer | File | What |
+| --- | --- | --- |
+| decomp hooks | decomp PR acranon/port-hooks-stats | `KF_PORT_HOOK(menu_focus, screen, id)` in the item screens' draw functions; `ground_item_held(c)` / `ground_item_released(take)` around `ground_item_pick_up`'s hold. Retail-empty: the 43 images are unchanged |
+| hook header | `port/include/port/stats.h` | the `PORT_FOCUS_*` names the decomp passes (only the port defines them: retail drops the arguments with the hook), the snapshot struct, the settings and test API |
+| game side | `game/st_stats.c` | the hooks record the focus and the vblank; `st_stats_read` copies the viewer, the equipment, the 314 item records and the spells' element power, read only, at the vblank; the `--stats-test` steps |
+| model | `port/stats/stats_model.c` | pure C, no game header: `stats_derive` mirrors `player_sum_equipment_bonuses` + `player_compute_derived_stats(0)` integer for integer; `stats_put` the equip screen's slot rules; damage, repair and weight helpers |
+| settings, tests | `port/stats/stats_options.c` | the `stats_*` keys (render.c's one settings writer keeps them, general keys before `[controls]`), `--stats-test`, `--stats-log`, the Stats key's toggle |
+| panels | `port/ui/stats_view.cpp` | ImGui in the F1 menu's frame, under its windows, in the automap labels' look |
+
+The focus is "fresh" while its screen drew it in the last 8 vblanks; a pick-up's item is held between the two
+pick-up hooks. The compare puts the focused item into its slot (`stats_put`: a two-hander empties the left hand, a
+shield in the left hand empties a two-hander, full plate empties gloves and boots, gloves or boots take full plate
+off, a new ring clears that hand's magic) and derives the figures with and without it.
+
+Which slot an item is compared in: on the equip screen, the slot being changed (`equip_menu_state.slot`); on the
+other screens, the first slot of its category (right hand for weapons, right ring, right bracelet).
+
+### What the panels show
+
+Compare: max HP and MP, the three weapon attacks (slash, smash, pierce), the element attack a swing really adds,
+defence and magic defence, the shield's figures while raised, the six element defences, the true spell levels
+of the equipped magic, weight against the limit (red over it, with what overweight costs), every attribute that
+changes, and the HP you would lose if the new maximum is lower than your HP.
+
+Special (spoiler level 1): each hidden bonus of the item in our words with its figure and the total of what you
+wear (regeneration per second below half, double damage chance, light, ailment shortening, HP or MP drain, seal),
+its element and what that element does from this slot (armour pieces and bracelets: element defence; a shield:
+defence while raised; a weapon: what a swing really gains; rings and amulets: nothing), the max HP and MP its
+attributes give, durability and the repair price in HP.
+
+The panels show true numbers and do not talk about retail bugs; where retail's own screens show a different
+figure (the status page's magic attack) the panels use the figure the damage code uses.
+
+## The game's formulas (decomp names)
+
+`player_sum_equipment_bonuses` (0x8003cb88): over the worn slots 0-3, 7-10, 13, 14, 16 (not the reserves 4 and
+17, the magic slots 6 and 12, the gloves' mirror 15, nor the quick items), the item's three bonuses (kind, amount;
+kind2/amount2 is a full byte each):
+
+| Kind | Effect | Sum cap | Viewer figure |
+| --- | --- | --- | --- |
+| 1 | HP regeneration | 100 | `hp_regen_interval` = 100 / sum: +1 HP every that many ticks while HP < half (player_update) |
+| 2 | MP regeneration | 100 | `mp_regen_interval` likewise |
+| 3 | double damage | 20 | `double_damage_chance` = 5 x sum percent, rolled per hit on a creature |
+| 4 | light | | amount 1 brighter, 2 darker; any darker piece wins |
+| 5 | ailment shortening | 100 | `status_time_scale` = 100 - sum * 80 / 100 percent of the ailments' time caps |
+| 6 / 7 | HP / MP drain | 100 | percent of the damage dealt |
+| 8 | seal | | `blocks_magic`: no casting unless item 296's timer runs |
+| 9..14 | element fire, cold, poison, acid, holy, dark (kind2 only) | | see below |
+
+`player_total_attributes` (0x80059dc0): totals = base + the 11 worn slots' attributes (at most 999); SLOW halves
+SPEED's base and bonus. 11 records in the order slot 0, 1, 2, 3, 7, 8, 9, 10, 13, 14, 16 carry each item's
+element. Element amounts: rings, bracelets and the amulet into `accessory_elements` (read by nothing but the
+unused `accessory_element_bonus`), helmet, armour, gloves, boots and bracelets into `armour_elements`.
+
+`player_compute_derived_stats` (0x8005a3a8), apply 0:
+
+| Figure | Formula |
+| --- | --- |
+| max HP | STR x 5 + SPD + DEF + BAL + SLA + SMH + PIR (totals, at least 0 each) |
+| max MP | SPR x 5 + FOC + HAM + PUR + PAR + MEL + SOL |
+| physical / magic base | max HP / 80, max MP / 80; halved while cursed; at least 1 |
+| weapon attack slash / smash / pierce | physical base + the equipment's SLA / SMH / PIR / 2 (0 with no weapon): your own points do not count |
+| weapon element attack | written in one slot only (the loop never advances its pointer): the dark level of a dark weapon (magic base + amount / 2 + a dark bracelet's amount / 4) lands in slot 0, which the damage code reads as fire; every other weapon gets 0 there; slots 1..5 keep what they held |
+| magic attack (status page) | magic base + the spell's element power + attribute [spell / 3 + 11] / 6; the damage code uses attribute [spell / 6 + 11] (PARTICLE for fire and cold, MELTING for poison and acid, SOUL for holy and dark) and the x3 |
+| defence | physical base + (DEF - the shield's DEF) / 4; the shield's DEF adds while it is raised |
+| magic defence | magic base + (HAM - the shield's HAM) / 4; likewise |
+| element defence | (PAR, PAR, MEL, MEL, SOL, SOL) / 4 + armour elements, all / 7; a raised shield adds its element amount / 2 |
+| impact resistance, status recovery | BAL / 16 + 50, PUR / 16 + 50 |
+| attack speed, magic speed | SPD / 8 + 100, FOC / 8 + 100: shown only; the swing code reads SPEED itself |
+| weight limit | max HP / 12 + 120; the weight sums the 11 worn slots (reserves weigh nothing) |
+
+Damage to a creature (`creature_take_damage`, `creature_calc_damage`): levels L[9] = slash, smash, pierce, fire,
+cold, poison, acid, holy, dark against the creature type's resistances R[9] (0 counts as 1);
+sum of L * 50000 / (R * (1000 - L)), x3 for spells (`effect_emit` passes crit 1), x power / 5120 (a swing's gauge),
+x3/2 while item 293's boost runs, x2 on the double damage roll, x2 for a dead-centre close swing. A spell's element level:
+its element power + magic base + PARTICLE / MELTING / SOUL / 6 (`effect_emit`). An arrow shot from a hand with a
+magic equipped takes the bow shot's own fixed physical levels with the x3 instead of the weapon attack (code
+reading of `effect_emit`: `level = magic / 6`, below 6 only with a magic in that hand; not measured yet).
+
+Gauges: casting needs the magic gauge full (`player_update`), so it is the spell cooldown. `player_update_cast`
+runs for both hands every tick and each run adds (FOC / (FOC + 1000) x 36 + 36) x 2 = 72 (the FOCUS part is
+always 0 in integer maths) after a 30-run delay that also counts down twice a tick: 15 ticks, then 5120 / 144 =
+36 ticks, about 2.5 s at any FOCUS. The weapon gauge's SPEED part (`player_hands.c` near line 834) is the same
+0: 96 per update, halved while the left hand's action runs.
+
+## Optional gameplay fixes (planned, default off)
+
+Owner's decision: separate switches, default off, documented with their own state-comparison exclusions; with
+defaults the comparison must still match. Not implemented yet; each needs a decomp change point (a value hook
+in the style of the input hooks) or a port override of one function:
+
+| Switch | Fixes | Where |
+| --- | --- | --- |
+| `fix_weapon_element` | each element of the weapon into its own slot of `weapon_element_attack` (fire weapons deal fire, dark weapons dark) | `player_compute_derived_stats` |
+| `fix_focus_speed` | FOCUS speeds the magic gauge and SPEED the weapon gauge (multiply before dividing). One switch for both: the same bug in the two gauge refills, and the owner named it for both | `player_update_cast`, `player_update_hand_action` |
+| `fix_magic_attack_display` | the status page's magic attack with the damage code's attribute and the x3 | `player_compute_derived_stats` (display only) |
+
+## Tests
+
+| Test | What |
+| --- | --- |
+| `st_stats_test` | the model on made-up items, every figure worked by hand: the sword, a dark weapon with a dark bracelet (its level in slot 0), the magic attack's attribute index past SOUL, SLOW and CURSED, the shield's raised-only figures, the 999 cap, the slot rules, weight, repair and damage |
+| `stats_equiv` (disc) | `--stats-test 400:equiv:3000:7`: 3000 random equipment sets (any item anywhere now and then, random base attributes, SLOW and CURSED, random leftovers in the slots the game leaves alone); for each the game's own `player_sum_equipment_bonuses` + `player_compute_derived_stats(0)` against the model, every viewer figure; the viewer and the scratchpad put back after each. 0 differ (also 2 x 5000 sets, seeds 1 and 12345) |
+| `stats_duration` (disc) | an item's timer measured: item 290's runs 600 ticks (twice its peak of 300), 1800 vblanks |
+| `stats_panel` (disc, SDL3) | `tools/kbm/stats_equip_events.txt` through the menu to the right hand's list, paging it with three items given; the panel lines logged (`--stats-log`) and pictures (`--stats-shot`) |
+
+`--stats-test` steps (each at its vblank, in play): `V:equiv:N[:SEED]`, `V:give:ID`, `V:equip:SLOT:ID` (as the
+equip screen puts it, then `player_recalc_stats`), `V:use:ID` (and when each status timer it started runs out),
+`V:report`. `--stats-log` logs the screens' focus, the pick-ups and each panel's lines when they change.
+`--stats-shot V[,...]` writes the window's picture with the panels as `DIR/stats_VVVVVV.png` (`--ui-shot-dir`).
+
+## Measurements (S0)
+
+| Question | Result |
+| --- | --- |
+| tick rate in play | 3 vblanks a tick, 20 ticks a second (headless, no load in the way) |
+| timers last twice their peak | yes: item 268 6000 ticks (peak 3000) = 5 min; item 290 600 (300) = 30 s; item 292 1200 (600) = 60 s; item 293 600 (300) = 30 s |
+| the model against the game | exact on 13,000 random sets |
+| arrow with a magic on the bow hand | code reading as above; not measured |
+| light kind 1 vs 2 | not looked at yet |
+| spell definition byte 1, `ItemType.unk0` | no reader in ST.EXE or the overlays' sources; `ItemType.flags` is copied into dropped and saved ground items (`item_flags`) and never read |
+| book table vs live creature records | S4 |
+| item 294's strong light suppressed | areas 14, 23, 25, 26 (`lighting.c`: `AREA_LINGERING_CURSE_LAYER`, `AREA_GATE_OF_THE_DEAD`, `AREA_DARK_CASTLE_LAYER`, `AREA_UNDEAD_LAYER`) |
