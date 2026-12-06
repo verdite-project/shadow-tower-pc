@@ -112,7 +112,7 @@ shows the cursor while open (hiding it again on close if it was hidden).
 | Option | Does |
 | --- | --- |
 | `--ui-open TAB` | the menu open at the start on TAB (display, graphics, framerate, audio, controls, tools) |
-| `--ui-shot TAB@VBLANK[,...]` | the menu opened on TAB at that vblank; the window's picture (the menu over the game, at the window's resolution) written 4 pictures later as `DIR/ui_TAB_VBLANK.png`; closed after the last |
+| `--ui-shot TAB@VBLANK[,...]` | the menu opened on TAB at that vblank; the window's picture (the menu over the game, at the window's resolution) written 4 pictures later as `DIR/ui_TAB_VBLANK.png`; closed after the last. `TAB:end@VBLANK`: the tab scrolled to its end (`DIR/ui_TAB_end_VBLANK.png`) |
 | `--ui-shot-dir DIR` | where (default `.`) |
 | `--automap-shot full@VBLANK\|mini@VBLANK[,...]` | the automap's full map or minimap, written as `DIR/amap_KIND_VBLANK.png` ([AUTOMAP.md](AUTOMAP.md)) |
 | `--ui-set VBLANK:KEY=VALUE[,...]` | a setting changed at that vblank exactly as the menu changes it (applied, the window, saved) |

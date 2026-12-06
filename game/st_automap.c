@@ -75,6 +75,14 @@ static int book_has(unsigned int kind) {
     return kind < 160 && (game_progress.creature_kind_bits[0][kind >> 5] & (1u << (kind & 31))) != 0;
 }
 
+/* a creature's drop as creature_roll_drops sees it: an item not collected yet (item_is_uncollected) */
+static unsigned short drop_of(unsigned int id) {
+    if (id == 0xffff || id >= 314 || (id < ITEM_CUNES && (vis_table_c.collected_bits[id / 32] & (1u << (id % 32))))) {
+        return 0xffff;
+    }
+    return (unsigned short)id;
+}
+
 int st_automap_read_things(PortAutomapThing *out, int max) {
     int i, n = 0;
 
@@ -98,6 +106,10 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         t->source = PORT_AUTOMAP_THING_OBJECT;
         t->index = (unsigned char)i;
         t->kind = (unsigned short)kind;
+        /* taken out by the area's script for now (its entry's kind NONE: objects_load sets it for every marked kind
+         * but the healing point, which it hands to the area's hook) */
+        t->absent = e->kind == OBJECT_KIND_NONE && kind != OBJECT_KIND_HEALING;
+        t->link = kind == OBJECT_KIND_GROUP_GATE ? e->params.b[3] : kind == OBJECT_KIND_ITEM_GATE ? e->params.b[4] : -1;
         t->x = e->position.vx;
         t->y = e->position.vy;
         t->z = e->position.vz;
@@ -121,6 +133,7 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         memset(t, 0, sizeof *t);
         t->source = PORT_AUTOMAP_THING_ITEM;
         t->index = (unsigned char)i;
+        t->link = -1;
         t->kind = g->item;
         t->x = g->position.vx;
         t->y = g->position.vy;
@@ -152,6 +165,24 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         t->hp = c->hp;
         t->max_hp = type->max_hp;
         t->known = book_has(type->kind);
+        t->link = -1;
+        t->drops[0] = drop_of(c->drop_item0);
+        t->drops[1] = drop_of(c->drop_item1);
+        t->drops[2] = drop_of(c->drop_item2);
+        t->drop_chances[0] = c->drop_chance0;
+        t->drop_chances[1] = c->drop_chance1;
+        t->drop_chances[2] = c->drop_chance2;
+        if (c->state == CREATURE_STATE_WAITING) {
+            /* not spawned: where it appears (creature_return_home: its home record's cell and its offset in it) */
+            t->absent = 1;
+            if (c->home_block < 512) {
+                const MapBlock *r = &vis_records[c->home_block];
+
+                t->x = (r->cell_x << 12) + c->home_offset_x;
+                t->y = (r->cell_y << 12) + c->home_offset_y;
+                t->z = (r->cell_z << 12) + c->home_offset_z;
+            }
+        }
     }
     return n;
 }
@@ -228,6 +259,8 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         t->y = rec[1] * 4096 + (s16)(rec[10] | rec[11] << 8);
         t->z = rec[2] * 4096 + (s16)(rec[12] | rec[13] << 8);
         t->yaw = (rec[6] | rec[7] << 8) & 0xfff;
+        /* (the record's params start at 16: a group gate's group is params.b[3], an item gate's item params.b[4]) */
+        t->link = kind == OBJECT_KIND_GROUP_GATE ? rec[19] : kind == OBJECT_KIND_ITEM_GATE ? rec[20] : -1;
         t->lock = kind == OBJECT_KIND_WARP || kind == OBJECT_KIND_WALK_IN_WARP ? rec[16]
                   : kind == OBJECT_KIND_SEQUENCE                              ? rec[21]
                                                                               : rec[23];
@@ -353,6 +386,7 @@ int st_automap_browse_things(int area, PortAutomapThing *out, int max) {
         memset(t, 0, sizeof *t);
         t->source = PORT_AUTOMAP_THING_ITEM;
         t->index = (unsigned char)r;
+        t->link = -1;
         t->kind = (unsigned short)id;
         t->x = (items[4] << 12) + (s16)(items[8] | items[9] << 8);
         t->y = (items[5] << 12) + (s16)(items[10] | items[11] << 8);

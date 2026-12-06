@@ -479,6 +479,7 @@ target_compile_options(st_render PRIVATE -Wall -Wextra -Wno-unused-parameter)
 add_library(st_platform STATIC
     port/automap/automap.c
     port/automap/automap_fog.c
+    port/automap/automap_guide.c
     port/automap/automap_markers.c
     port/automap/automap_plan.c
     port/automap/automap_tower.c
@@ -596,8 +597,9 @@ target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 # the on-screen line the save states' messages use (port/platform/osd.c)
 # the automap's floor plan builder on synthetic collision parts (docs/AUTOMAP.md, "Tests")
 add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/tests/test_fog.c
-    port/automap/tests/test_markers.c port/automap/tests/test_tower.c port/automap/automap_plan.c
-    port/automap/automap_fog.c port/automap/automap_markers.c port/automap/automap_tower.c)
+    port/automap/tests/test_markers.c port/automap/tests/test_tower.c port/automap/tests/test_guide.c
+    port/automap/automap_plan.c port/automap/automap_fog.c port/automap/automap_markers.c
+    port/automap/automap_tower.c port/automap/automap_guide.c)
 target_include_directories(st_automap_test PRIVATE port/include port/automap)
 target_compile_options(st_automap_test PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -905,7 +907,31 @@ if(ST_SDL3)
         --skip-frontend --teleport 12:1 --max-vblanks 1000 --window 800x600 --automap --automap-cheats
         --automap-hover creature --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/oracle)
     set_tests_properties(automap_hover_creature PROPERTIES PASS_REGULAR_EXPRESSION
-        "area 12 markers: [^|]* 3 creatures.*hover: Creature[|]HP [0-9]+ / [0-9]+[|]Not in your creature book yet")
+        "area 12 markers: [^|]* 29 creatures, 0 secrets.*hover: [A-Z][A-Z' ]+[|]Not here now: it may appear here[|]Not in your creature book yet[|][^|]*[(]creature #0 in area 12[)]"
+        FAIL_REGULAR_EXPRESSION "hover: Creature[|]")
+    # the cheats (M6): the ids cheat (with reveal) shows the door's table entry and nothing else
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/cheats)
+    st_disc_test(automap_hover_ids COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --renderer native --window 1280x720 --automap --automap-cheat reveal,ids
+        --automap-hover door --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/cheats)
+    set_tests_properties(automap_hover_ids PROPERTIES PASS_REGULAR_EXPRESSION
+        "area 12 markers: 1 doors .0 locked., 3 exits, 0 save points, 0 healing points, 1 message stones, [0-9]+ items, 0 people, 0 creatures, 0 secrets.*hover: Door[|][(]object #2 in area 12[)].*amap_full_000900.png")
+    # a hint from the test's hints file (tools/automap/test_hints.txt, not the shipped table) on that door; the ids
+    # cheat from the settings file, the hints cheat off there and on from the command line (it wins)
+    configure_file(tools/automap/cheat_settings.ini ${CMAKE_BINARY_DIR}/test_automap/cheat_settings.ini COPYONLY)
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/cheats/oracle)
+    st_disc_test(automap_hover_hint COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --window 800x600
+        --render-settings ${CMAKE_BINARY_DIR}/test_automap/cheat_settings.ini --automap-cheat reveal,hints
+        --automap-hints ${CMAKE_SOURCE_DIR}/tools/automap/test_hints.txt --automap-hover door --automap-shot full@900
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/cheats/oracle)
+    set_tests_properties(automap_hover_hint PROPERTIES PASS_REGULAR_EXPRESSION
+        "1 hints from .*hover: Door[|]TEST HINT: THE FIXTURE'S[|]SECOND LINE[|][(]object #2 in area 12[)].*amap_full_000900.png")
+    # the Map tab with its cheat rows
+    st_disc_test(automap_menu_cheats COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --max-vblanks 700 --renderer native --window 1280x960 --automap-cheat secrets,hints --ui-shot map@450,map:end@500
+        --ui-shot-dir ${CMAKE_BINARY_DIR}/test_automap/cheats)
+    set_tests_properties(automap_menu_cheats PROPERTIES PASS_REGULAR_EXPRESSION "ui_map_000450.png.*ui_map_end_000500.png")
     # the map browser (M5) from area 12 with the reveal cheat: its way into POISONOUS CAVERN (27) shows that area's
     # title and plan off the disc; area 12 built as a browsed area is the live plan cell for cell ("self"); the
     # shop beside the arrival point, with no cheat, shows its title only

@@ -222,9 +222,7 @@ either renderer and at the window's resolution.
   dimmed underneath, lower ones darker. Floors more than 1800 over the player count as above his head.
 - **The title** is the area's own name, from the game's text (`st_names_area`, [NAMES.md](NAMES.md)), or "Area N"
   when it has none. The stairwell (areas 0, 40 and 41) and the shops (44 to 47) show the title only: "No map here".
-- **Cheats.** `--automap-cheats` sets all the map's cheat flags (`reveal`, `items`, `creatures`, `secrets`, `hints`);
-  `--automap-cheat NAME[,...]` sets some. `reveal` shows the whole map and every marker through the fog (M3, M4),
-  `items` the items hidden until their gate opens, `creatures` the creatures (M4). `secrets` and `hints` come with M6.
+- **Cheats** (M6): six settings, all off by default, in place of an online guide: see "The cheats" below.
 - **Markers and hover labels** (M4): see "Markers" below.
 - **The ways' names** on the full map are kept clear of each other, of the other markers' icons and of the player's
   arrow: each is tried beside its way on the right, the left, above and below, then a line lower or higher, and
@@ -248,6 +246,12 @@ command line wins over the file.
 | `automap_minimap_zoom` | 1..8 | 3 | blocks from its centre to its edge |
 | `automap_minimap_opacity` | 20..100 | 85 | the minimap's opacity |
 | `automap_fog_reach` | 1..6 | 3 | how far around the player the fog clears, in blocks (4096 units, 16 m); `--automap-fog-reach N` |
+| `automap_cheat_reveal` | 0, 1 | 0 | the cheats ("The cheats"): the whole map |
+| `automap_cheat_items` | 0, 1 | 0 | hidden items, what an item gate hides, what creatures may drop |
+| `automap_cheat_creatures` | 0, 1 | 0 | the creatures, waiting ones too, named |
+| `automap_cheat_secrets` | 0, 1 | 0 | what the areas' scripts change, lock groups |
+| `automap_cheat_hints` | 0, 1 | 0 | the guide's hand-written hints |
+| `automap_cheat_ids` | 0, 1 | 0 | each marker's table entry on hover |
 
 The map action is `map` in `[controls]` ([CONTROLS.md](CONTROLS.md)). A controller button bound to any action there
 (`map = M, Pad y`) is no longer the game's own (`port_controls_pad_reserved`).
@@ -273,7 +277,9 @@ markers and their labels, then places them on the plan.
 | message stone | kind 225 | "Message stone" |
 | item (gold) | table C, states falling, resting and scripted | its name (`st_names_item`); hidden ones (state 4, until their gate opens) faint, with the `items` cheat only |
 | person (pink) | table A, `CREATURE_FLAG_TALKS`, there now (active or dying) | the creature's name (`st_names_creature`), "Someone to talk to" |
-| creature (red) | table A, there now: with the `creatures` cheat only | its name once its kind is in the creature book (`game_progress.creature_kind_bits[0]`), else "Creature"; its HP |
+| creature (red) | table A, there now: with the `creatures` cheat only | its name (since M6 with the cheat even before its kind is in the creature book, `game_progress.creature_kind_bits[0]`: then "Not in your creature book yet"); its HP |
+| creature, may appear (a faint red ring) | table A, waiting to spawn (state 0): with the `creatures` cheat only, at its home (`creature_return_home`: its home record's cell and offset) | its name, "Not here now: it may appear here" |
+| the map changes here (a purple bar) | a map block an area's script swaps (area 27's block 38): with the `secrets` cheat only | "The map changes here", "The area's script swaps this block for another" |
 
 - **The object's kind** is its type record's (`vis_table_b.types[type].kind`), as `player_examine` reads it.
   `objects_load` leaves the entry's own kind at NONE for the kinds it hands to the area's `load_object` hook, a
@@ -296,6 +302,74 @@ markers and their labels, then places them on the plan.
 **Tests' handles.** `--automap-markers-log` writes every marker (its kind, table entry, kind, yaw, place and label)
 whenever the area's census changes; `--automap-hover X,Z|KIND[:N]` puts the full map's mouse on a world point or on
 the N-th marker of a kind, and logs the label shown.
+
+## The cheats
+
+Six settings (`automap_cheat_*`, the F1 menu's Map tab under "Cheats", `settings.ini`), all off by default, meant to
+stand in for an online guide as KF4 holyland's do. `--automap-cheats` turns all six on for a run and
+`--automap-cheat NAME[,...]` some; both are settings, so the command line wins over the file (`port/render/render.c`
+takes them). The map only reads the game: no cheat changes what the game does.
+
+| Cheat | Shows |
+|---|---|
+| `reveal` | the whole map of every area, explored or not, with every marker; the Tower view names every area and opens any (M3-M5) |
+| `items` | items hidden until their gate opens (faint); on an item gate, "Hides <item>" (`params.b[4]`, its table C entry); on a creature, "May drop <item> (N%)" for each of its three drops not collected yet (`creature_roll_drops`, `item_is_uncollected`) |
+| `creatures` | the creatures there now, named even before the creature book has them; the ones waiting to spawn as faint rings at their home |
+| `secrets` | what the areas' scripts change (below), and the lock groups: a group gate (kind 52) is linked on the map by a dashed line to each door and gate of its group (kinds 0 and 50 whose lock is its `params.b[3]`, as `objects_update` opens them), and its label says how many it opens |
+| `hints` | the guide's hand-written hints ("The guide: hints"): a small blue "?" on the marker and the hint in its label. A creature or hidden item with a hint is shown with this cheat alone |
+| `ids` | each marker's table entry at the end of its label: "(object #N in area A)", "(item #N ...)", "(creature #N ...)", "(block #N ...)": what a hint is written for |
+
+**What the areas' scripts change** (the `secrets` cheat). From a survey of every overlay in the decomp
+(`src/maps/NNN_*`, area NNN / 10), told only as what the code does, never how to make it happen:
+
+- an object an overlay takes out for now or puts in later (its entry's kind set to NONE: area 17's #6, 30's #9,
+  33's #3, 41's #21) is found from the game's memory (`PortAutomapThing.absent`), not a table: without the cheat it is
+  not shown (before M6 it was, from its type), with it it is faint, "Not here now: the area's script takes it out, or
+  puts it here later";
+- the objects a script opens, unlocks, hides or starts get a line: area 24's #2 (unlocks), 24's #3, 27's #15, #16 and
+  #19, 28's #1, #2, #3 and #26 (opens), 26's #0 (starts), 9's #5-#8, 15's #5-#9 and 30's #1-#6 (hides or shows). The
+  table is `by_script` in `port/automap/automap_markers.c`;
+- the map blocks a script swaps: area 27's block 38 (`src/maps/272_poisonous_cavern/map.c:126-130`), a marker of its
+  own (`amap_markers_secrets`).
+
+Area 20's script, which takes objects out by their type when a switch turns, and area 10's, which changes four
+objects' types, are not in the table: the first is found as taken out when it happens, the second is not a lock.
+
+**The cheats off show nothing extra**: the markers and labels are those of M4 and M5 (the `automap_hover`,
+`automap_shot_*` and `automap_browse` tests run without them and see the same counts).
+
+## The guide: hints
+
+Hand-written hover hints for puzzles, locks and secrets, as KF4 holyland's `game/automap_guide.c` and KF3's
+`Automap.Guide.cs` have them: the owner writes them as he finds things out, and nothing in the guide comes from a
+walkthrough. The table ships empty (the project's rule: no game content beyond what the owner writes).
+
+A hint is keyed by the area and the table entry: an object (table B: doors, gates, ways out, save and healing points,
+message stones), a ground item (table C: the area's own are 0-31, the same on every visit; drops, 32-63, change) or a
+creature (table A). The entry's index is its place in the area's file, so it is the same on every visit.
+
+**To add a hint:**
+
+1. turn on the `ids` and `hints` cheats (the Map tab, or `--automap-cheat ids,hints`);
+2. open the full map (M) and point at the door, item or creature: its label ends "(object #N in area A)" (or
+   "item #N", "creature #N");
+3. add a line to the `hints` table in `port/automap/automap_guide.c`:
+
+   ```c
+   { 27, AMAP_OBJECT, 16, "What to do here" },   /* AMAP_ITEM, AMAP_CREATURE for the other tables */
+   ```
+
+   and build. A `\n` in the text starts a new line in the label.
+
+To try hints without building, write them in a text file, one per line, and run with `--automap-hints FILE`:
+
+```
+# AREA object|item|creature INDEX text ("\n" breaks the line)
+27 object 16 What to do here
+```
+
+The file's hints add to the table's (the table's win for the same entry). `tools/automap/test_hints.txt` is the
+`automap_hover_hint` test's file: a test fixture, not a hint for players.
 
 ## Browsing other areas
 
@@ -415,10 +489,11 @@ save state holds.
 | Option | Meaning |
 | --- | --- |
 | `--automap` | the automap on (the `automap` key) |
-| `--automap-cheats` | the map's cheat flags on (see "The view"); `reveal` shows the whole map through the fog |
-| `--automap-cheat NAME[,...]` | some of them: `reveal`, `items`, `creatures`, `secrets`, `hints` |
+| `--automap-cheats` | every cheat on for the run ("The cheats"): the six `automap_cheat_*` keys at 1 |
+| `--automap-cheat NAME[,...]` | some of them: `reveal`, `items`, `creatures`, `secrets`, `hints`, `ids` |
+| `--automap-hints FILE` | more of the guide's hints, from a text file ("The guide: hints") |
 | `--automap-markers-log` | every marker and its label in the log whenever the area's markers change ("Markers") |
-| `--automap-hover X,Z\|KIND[:N]` | the full map's mouse on a world point, or on the N-th marker of KIND (`door`, `locked`, `exit`, `save`, `healing`, `message`, `item`, `person`, `creature`; gates count as doors): its label is drawn and logged (`[automap] hover: ...`, lines split by `\|`) |
+| `--automap-hover X,Z\|KIND[:N]` | the full map's mouse on a world point, or on the N-th marker of KIND (`door`, `locked`, `exit`, `save`, `healing`, `message`, `item`, `person`, `creature`, `secret`; gates count as doors): its label is drawn and logged (`[automap] hover: ...`, lines split by `\|`) |
 | `--automap-fog-reach N` | the `automap_fog_reach` key: blocks around the player the fog clears (1..6) |
 | `--automap-shot full@VBLANK\|mini@VBLANK\|tower@VBLANK[,...]` | the full map opened (or the minimap waited for, or the full map opened on the Tower view) once in play from that vblank; the window's picture written 4 pictures later as `DIR/amap_KIND_VBLANK.png`. Headless too; needs `--automap` |
 | `--automap-browse STEPS[,...]` | for each full map or Tower picture in turn, its steps, `/` between them: an area's number clicks the way into it on the map shown (in the Tower view, its row), `back` and `home` the buttons, `tower` shows the Tower view, `point:N` puts the Tower view's mouse on area N's row (its line at the bottom logged: `[automap] tower: ...`), `self` builds the player's own area as a browsed one and compares it with the live plan (`[automap] browse self: ...`). Each browse is logged: `[automap] browse: area N (TITLE): plan W x H cells ...` |
@@ -464,8 +539,28 @@ higher, coloured as follows:
 - `automap_hover` (native, 1280x720): area 12 with the reveal cheat; its markers are counted as the disc has them
   and the mouse on its first way out shows "To <the area's own name>" (never "To Area N"). The picture is in
   `test_automap/hover`.
-- `automap_hover_creature` (oracle, 800x600): area 12 with every cheat; its three creatures are marked and one's
-  label is "Creature", its HP, and "Not in your creature book yet" (a new game's book is empty).
+- `automap_hover_creature` (oracle, 800x600): area 12 with every cheat; its 29 creatures are marked (3 there, the
+  rest waiting) and the first's label is its name (the creatures cheat names it), "Not here now: it may appear here",
+  "Not in your creature book yet" (a new game's book is empty) and "(creature #0 in area 12)"; never "Creature".
+- `st_automap_test` also runs the cheats' tests (`port/automap/tests/test_markers.c`, M6): with no cheat nothing extra
+  (no ids, hints, links or "Hides"), a hinted marker only flagged; each flag shows its own and nothing else: secrets
+  link a group gate to the two members of its group (a door and a gate) and give a door of another group its group,
+  items show the hidden item and what its gate hides, hints the hint on its entry only and not in another area, ids
+  each entry; a creature with a hint is shown with the hints cheat alone, its drop with the items cheat; an object a
+  script took out only with secrets, faint; area 28's door #1 "The area's script opens it"; area 27's block 38 a
+  secret marker in the block's middle, none elsewhere or for an unused record.
+- `st_automap_test` also runs the guide's tests (`port/automap/tests/test_guide.c`): the shipped table is well formed
+  (areas, tables, entries, none twice, each found); a hints file's hints are found by area, table and entry, with
+  `\n` as a break, comments and blank lines skipped and four bad lines (a table that is not one, too short, an area
+  or entry out of range) left out and reported; no file: -1; cleared: none.
+- `automap_hover_ids` (native, 1280x720, `reveal,ids`): area 12's census as without cheats, and the door's label is
+  "Door" and "(object #2 in area 12)". Picture in `test_automap/cheats`.
+- `automap_hover_hint` (oracle, 800x600): the ids cheat from a settings file that has the hints cheat off
+  (`tools/automap/cheat_settings.ini`), the hints cheat from the command line (it wins), and a hint for area 12's
+  object #2 from the test's hints file (`tools/automap/test_hints.txt`, not the shipped table): the door's label is
+  "Door", the hint's two lines and its id. Picture in `test_automap/cheats/oracle`.
+- `automap_menu_cheats` (native, 1280x960): the Map tab, and the same scrolled to its end (`--ui-shot map:end@V`) with
+  the cheat rows, two of them on from the command line.
 - `st_automap_test` (`port/automap/tests/test_plan.c`) builds plans from synthetic collision parts. It checks:
   - a room: the floor, the walls on its edges, the open cells;
   - a ramp under each of the four quarter turns: its high end where the turn puts it;
@@ -510,7 +605,8 @@ higher, coloured as follows:
 - `state_automap` and `state_automap_keys`: save state round trips. The first run has the map open (its pictures,
   every cheat, the key events); the second loads its first state without the map and reaches the same second
   state. The map and its keys change nothing in the game.
-- `menu_settings` also writes `automap`, `automap_minimap_corner` and `automap_fog_reach` as the Map tab does.
+- `menu_settings` also writes `automap`, `automap_minimap_corner`, `automap_fog_reach`, `automap_cheat_ids` and
+  `automap_cheat_secrets` as the Map tab does.
 - `state_automap` and the other state round trips compare states with `st_state_tool same`, which leaves out the
   `amap` section (a run with the map and one without hold the same game).
 - The state comparison with PCSX-Redux (`tools/state-compare`, every schedule, `--port-only`) runs with

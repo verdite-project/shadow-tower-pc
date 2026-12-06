@@ -96,6 +96,12 @@ typedef struct {
     unsigned int flags;     /* a creature's flags (CREATURE_FLAG_TALKS 0x2000000) */
     int hp, max_hp;         /* a creature's */
     int known;              /* a creature: its kind is in the creature book (game_progress.creature_kind_bits[0]) */
+    int link;               /* a group gate: the lock group it opens (params.b[3]); an item gate: the ground item (table C
+                               entry) it hides until it opens (params.b[4]); else -1 */
+    int absent;             /* an object: the area's script has taken it out for now (its entry's kind NONE, its type's
+                               kind still a marked one); a creature: waiting to spawn (CREATURE_STATE_WAITING) */
+    unsigned short drops[3]; /* a creature: the items it may drop, not collected yet (0xffff none) */
+    unsigned char drop_chances[3]; /* their percent chances */
 } PortAutomapThing;
 #define PORT_AUTOMAP_THINGS (240 + 64 + 64)
 /* (game side, host stack) the tables' live entries into out (at most max): their count. Call only when
@@ -137,8 +143,10 @@ typedef struct {
     int full_opacity;   /* automap_full_opacity: the full map's background, percent (40 to 100) */
     int pause;          /* automap_pause: the game holds still while the full map is open (as the F1 menu) */
     int fog_reach;      /* automap_fog_reach: blocks (4096 units) around the player the fog clears (1 to 6) */
-    /* the cheats (--automap-cheats, for tests; their keys come with what they show: M3, M4, M6) */
-    int reveal, items, creatures, secrets, hints;
+    /* the cheats (automap_cheat_*, the Map tab, --automap-cheats / --automap-cheat NAME; all off by default): the
+     * whole map; hidden items and what creatures drop; creatures (waiting ones too, named); the areas' secrets (what
+     * their scripts open, hide and move, lock groups); the guide's hand-written hints; the table entry ids on hover */
+    int reveal, items, creatures, secrets, hints, ids;
 } PortAutomapSettings;
 extern PortAutomapSettings port_automap;
 
@@ -146,6 +154,9 @@ extern PortAutomapSettings port_automap;
  * value it takes, 1 not an automap key */
 int port_automap_set_option(const char *key, const char *value);
 int port_automap_get_option(const char *key, char *out, int size);
+/* the cheats, in order: their names (--automap-cheat NAME) and settings keys (automap_cheat_NAME); NULL past the last */
+const char *port_automap_cheat_name(int i);
+const char *port_automap_cheat_key(int i);
 
 /* ---- The full map ------------------------------------------------------------------------------------------ */
 int port_automap_full_open(void);
@@ -177,11 +188,15 @@ enum {
     PORT_AUTOMAP_MARK_ITEM,        /* an item on the ground */
     PORT_AUTOMAP_MARK_PERSON,      /* someone to talk to */
     PORT_AUTOMAP_MARK_ENEMY,       /* a creature (the creatures cheat only) */
+    PORT_AUTOMAP_MARK_SECRET,      /* a part of the map an area's script changes (the secrets cheat only) */
     PORT_AUTOMAP_MARK_KINDS
 };
 #define PORT_AUTOMAP_MARK_DONE 1  /* a door standing open */
 #define PORT_AUTOMAP_MARK_CHEAT 4 /* shown only because of a cheat */
-#define PORT_AUTOMAP_MARK_FAINT 8 /* not there to see: an item hidden until its gate opens (the items cheat) */
+#define PORT_AUTOMAP_MARK_FAINT 8 /* not there to see: an item hidden until its gate opens (the items cheat), a creature
+                                     waiting to spawn (the creatures cheat), an object a script has taken out (secrets) */
+#define PORT_AUTOMAP_MARK_HINT 32 /* the guide has a hand-written hint for it (port/automap/automap_guide.c) */
+#define PORT_AUTOMAP_MARK_OPENER 64 /* a group gate: it opens the doors and gates of its group (secrets: linked) */
 
 typedef struct {
     int kind;    /* PORT_AUTOMAP_MARK_* */
@@ -191,7 +206,9 @@ typedef struct {
     float length; /* a door: its width */
     int area;    /* an exit: the area it leads to */
     int thing;   /* the index of its PortAutomapThing (tests) */
-    char text[192]; /* the hover label: what it is, then a line each for more */
+    int source, index; /* the table entry it is (PORT_AUTOMAP_THING_*, its index): the guide's key; -1 none */
+    int group;   /* a group gate: the lock group it opens; a door or gate of a lock group: its group; else -1 */
+    char text[320]; /* the hover label: what it is, then a line each for more */
 } PortAutomapMarker;
 /* the player's area's markers, the ones seen (all with the reveal cheat); their count */
 int port_automap_markers(const PortAutomapMarker **list);
@@ -240,7 +257,8 @@ typedef struct {
 int port_automap_tower(const PortAutomapTowerArea **list);
 
 /* ---- The host's side (port/automap/automap.c) ------------------------------------------------------------ */
-/* --automap (on for this run), --automap-cheats, --automap-dump DIR[@VBLANK]; 1 when taken */
+/* --automap-markers-log, --automap-hints FILE, --automap-dump DIR[@VBLANK]; 1 when taken (--automap,
+ * --automap-cheats and --automap-cheat are settings: port/render/render.c) */
 int port_automap_parse_option(int argc, char **argv, int *i);
 const char *port_automap_usage(void);
 /* each vblank, on the host's stack (host_vblank) */

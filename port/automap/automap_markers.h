@@ -19,14 +19,28 @@ typedef struct {
     const char *(*area)(int area);
     const char *(*item)(int item);
     const char *(*creature)(int kind);
+    /* the guide's hint for a table entry (amap_guide_hint; NULL: no guide) */
+    const char *(*hint)(int area, int source, int index);
 } AmapNames;
+
+/* the cheats a build shows (port_automap's flags; amap_cheats makes them) */
+#define AMAP_CHEAT_ITEMS 1     /* hidden items, what an item gate hides, what creatures may drop */
+#define AMAP_CHEAT_CREATURES 2 /* creatures there now and waiting to spawn (faint), named */
+#define AMAP_CHEAT_SECRETS 4   /* what the areas' scripts change, objects they took out (faint), lock groups */
+#define AMAP_CHEAT_HINTS 8     /* the guide's hints (and what they are for, cheat or not) */
+#define AMAP_CHEAT_IDS 16      /* "(object #N in area A)": the guide's key */
 
 #define AMAP_DOOR_WIDTH 1536.0f /* a door's width on the map: a corridor's */
 
-/* the markers of `n` things of area `here` into out (at most max): their count. Creatures only with creatures_cheat
- * (people, who talk, always while they are there); items hidden until their gate opens only with items_cheat */
-int amap_markers_build(const PortAutomapThing *things, int n, int here, const AmapNames *names, int items_cheat,
-    int creatures_cheat, PortAutomapMarker *out, int max);
+/* the markers of `n` things of area `here` into out (at most max): their count. Creatures only with the creatures
+ * cheat (people, who talk, always while they are there); items hidden until their gate opens only with the items
+ * cheat; objects a script took out only with the secrets cheat (cheats: AMAP_CHEAT_*) */
+int amap_markers_build(const PortAutomapThing *things, int n, int here, const AmapNames *names, int cheats,
+    PortAutomapMarker *out, int max);
+
+/* the secrets cheat's markers that are not table entries: the map blocks an area's script swaps (records: the area's
+ * 512 map blocks); their count */
+int amap_markers_secrets(int area, const unsigned char *records, int cheats, PortAutomapMarker *out, int max);
 
 /* places the markers on the plan: each gets the floor under it (y), and is kept only when the player has seen
  * a floor near it (or with reveal); the list is compacted, its new count returned */

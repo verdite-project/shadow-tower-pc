@@ -376,6 +376,8 @@ static const char *const option_names[] = {
     /* the automap's (port/automap/automap.c keeps them) */
     "automap", "automap_minimap", "automap_minimap_corner", "automap_minimap_size", "automap_minimap_zoom",
     "automap_minimap_opacity", "automap_full_opacity", "automap_pause", "automap_fog_reach",
+    "automap_cheat_reveal", "automap_cheat_items", "automap_cheat_creatures", "automap_cheat_secrets",
+    "automap_cheat_hints", "automap_cheat_ids",
 };
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
 static unsigned char option_changed[OPTION_COUNT];
@@ -638,6 +640,13 @@ int render_parse_option(int argc, char **argv, int *i) {
         cmdline_set("automap", "1"); /* (docs/AUTOMAP.md: a setting, so the command line wins over the file) */
         return 1;
     }
+    if (strcmp(arg, "--automap-cheats") == 0) {
+        /* every cheat (settings: the command line wins over the file) */
+        for (k = 0; port_automap_cheat_key((int)k) != NULL; k++) {
+            cmdline_set(port_automap_cheat_key((int)k), "1");
+        }
+        return 1;
+    }
     if (strcmp(arg, "--realtime") == 0) {
         render_settings.realtime = 1; /* (the headless timing harness; not a settings key) */
         return 1;
@@ -649,6 +658,25 @@ int render_parse_option(int argc, char **argv, int *i) {
         if (strcmp(arg, option_keys[k].option) == 0) {
             break;
         }
+    }
+    if (strcmp(arg, "--automap-cheat") == 0) {
+        char list[128], *name;
+
+        snprintf(list, sizeof list, "%s", next);
+        for (name = strtok(list, ","); name != NULL; name = strtok(NULL, ",")) {
+            int c;
+
+            for (c = 0; port_automap_cheat_name(c) != NULL && strcmp(port_automap_cheat_name(c), name) != 0; c++) {
+            }
+            if (port_automap_cheat_name(c) == NULL) {
+                fprintf(stderr, "--automap-cheat wants reveal, items, creatures, secrets, hints or ids[,...], not %s\n",
+                    name);
+                exit(1);
+            }
+            cmdline_set(port_automap_cheat_key(c), "1");
+        }
+        (*i)++;
+        return 1;
     }
     if (k < sizeof option_keys / sizeof option_keys[0]) {
         if (set_option(option_keys[k].key, next) != 0) {
@@ -820,7 +848,16 @@ static const char settings_template[] =
     "automap_minimap_zoom = 3\n"
     "automap_minimap_opacity = 85\n"
     "automap_full_opacity = 92\n"
-    "automap_pause = 1\n";
+    "automap_pause = 1\n"
+    "# the automap's cheats, in place of an online guide (all 0: off): the whole map through the fog; hidden items\n"
+    "# and what creatures may drop; the creatures, waiting ones too, named; what the areas' scripts change; the\n"
+    "# guide's hand-written hints; the table entries' ids on hover (to write a hint: docs/AUTOMAP.md)\n"
+    "automap_cheat_reveal = 0\n"
+    "automap_cheat_items = 0\n"
+    "automap_cheat_creatures = 0\n"
+    "automap_cheat_secrets = 0\n"
+    "automap_cheat_hints = 0\n"
+    "automap_cheat_ids = 0\n";
 
 static void read_settings(const char *path, int write_missing) {
     FILE *f = fopen(path, "r");

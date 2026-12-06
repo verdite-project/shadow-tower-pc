@@ -2,7 +2,9 @@
  * The automap's markers on synthetic things (port/automap/automap_markers.c, docs/AUTOMAP.md "Tests"): each kind's
  * marker and label, locks and keys by name, the warps' area names, the creatures only with their cheat and their
  * names only once in the creature book, hidden items only with the items cheat, and the placing on a plan (the floor
- * under a marker, the fog). Run from test_plan.c's main. The names are the test's own, not the game's.
+ * under a marker, the fog); the cheats (M6): each flag shows only its own, the guide's hints and the ids, the lock
+ * groups and the script's map blocks. Run from test_plan.c's main. The names and hints are the test's own, not the
+ * game's.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +36,18 @@ static const char *creature_name(int kind) {
     return kind == 5 ? "TEST BEAST" : kind == 6 ? "TEST KEEPER" : NULL;
 }
 
-static const AmapNames names = { area_name, item_name, creature_name };
+/* the test's guide: one hint for area 3's object #4 and one for its creature #9 */
+static const char *test_hint(int area, int source, int index) {
+    if (area == 3 && source == PORT_AUTOMAP_THING_OBJECT && index == 4) {
+        return "TEST HINT: PULL THE LEVER";
+    }
+    if (area == 3 && source == PORT_AUTOMAP_THING_CREATURE && index == 9) {
+        return "TEST HINT: ITS WEAK SIDE";
+    }
+    return NULL;
+}
+
+static const AmapNames names = { area_name, item_name, creature_name, test_hint };
 
 static PortAutomapThing object(int kind, int lock, int state) {
     PortAutomapThing t;
@@ -63,7 +76,8 @@ static PortAutomapMarker one(PortAutomapThing t, int items, int creatures, int *
     PortAutomapMarker m[2];
 
     memset(m, 0, sizeof m);
-    *count = amap_markers_build(&t, 1, 3, &names, items, creatures, m, 2);
+    *count = amap_markers_build(&t, 1, 3, &names, (items ? AMAP_CHEAT_ITEMS : 0) | (creatures ? AMAP_CHEAT_CREATURES : 0),
+        m, 2);
     return m[0];
 }
 
@@ -133,14 +147,18 @@ static void test_items_and_creatures(void) {
     one(t, 1, 0, &n);
     CHECK(n == 0, "a creature: only with the creatures cheat");
     m = one(t, 0, 1, &n);
-    CHECK(n == 1 && m.kind == PORT_AUTOMAP_MARK_ENEMY && strncmp(m.text, "Creature\nHP 30 / 40", 19) == 0,
-        "not in the book: no name: %s", m.text);
+    CHECK(n == 1 && m.kind == PORT_AUTOMAP_MARK_ENEMY &&
+              strcmp(m.text, "TEST BEAST\nHP 30 / 40\nNot in your creature book yet") == 0,
+        "not in the book: named with the cheat (M6), and not in the book: %s", m.text);
     t.known = 1;
     m = one(t, 0, 1, &n);
     CHECK(strcmp(m.text, "TEST BEAST\nHP 30 / 40") == 0, "in the book: its name: %s", m.text);
     t.state = 0;
-    one(t, 0, 1, &n);
-    CHECK(n == 0, "a creature waiting to spawn");
+    one(t, 0, 0, &n);
+    CHECK(n == 0, "a creature waiting to spawn: not without the cheat");
+    m = one(t, 0, 1, &n);
+    CHECK(n == 1 && (m.flags & PORT_AUTOMAP_MARK_FAINT) && strcmp(m.text, "TEST BEAST\nNot here now: it may appear here") == 0,
+        "waiting, with the creatures cheat: faint, where it may appear: %s", m.text);
     t.state = 3;
     one(t, 0, 1, &n);
     CHECK(n == 0, "a creature gone");
@@ -201,10 +219,138 @@ static void test_place(void) {
     free(p.seen);
 }
 
+static int has_line(const char *text, const char *line) {
+    const char *p = strstr(text, line);
+    size_t n = strlen(line);
+
+    return p != NULL && (p == text || p[-1] == '\n') && (p[n] == 0 || p[n] == '\n');
+}
+
+/* each cheat flag shows its own and nothing else; the hints; the ids */
+static void test_cheats(void) {
+    PortAutomapThing list[6];
+    PortAutomapMarker m[8];
+    const int all = AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES | AMAP_CHEAT_SECRETS | AMAP_CHEAT_HINTS | AMAP_CHEAT_IDS;
+    int n, k;
+
+    /* a group gate (#4, group 0xf1), two doors of its group (a door and a gate) and one of another, an item gate hiding
+     * table C entry 2, and that item, hidden */
+    list[0] = object(52, 255, 0);
+    list[0].index = 4;
+    list[0].link = 0xf1;
+    list[1] = object(0, 0xf1, 0);
+    list[1].index = 5;
+    list[2] = object(50, 0xf1, 0);
+    list[2].index = 6;
+    list[3] = object(0, 0xf2, 0);
+    list[3].index = 7;
+    list[4] = object(51, 255, 0);
+    list[4].index = 8;
+    list[4].link = 2;
+    list[5] = thing(PORT_AUTOMAP_THING_ITEM, 100, 4);
+    list[5].index = 2;
+
+    n = amap_markers_build(list, 6, 3, &names, 0, m, 8);
+    CHECK(n == 5, "no cheat: the hidden item left out: %d", n);
+    for (k = 0; k < n; k++) {
+        CHECK(m[k].group == -1 && !(m[k].flags & PORT_AUTOMAP_MARK_CHEAT) && !strstr(m[k].text, "(object #") &&
+                  !strstr(m[k].text, "TEST HINT") && !strstr(m[k].text, "Hides"),
+            "no cheat: nothing extra: %s", m[k].text);
+    }
+    CHECK(m[0].flags & PORT_AUTOMAP_MARK_HINT, "a hinted marker is flagged without the cheat (no line)");
+
+    n = amap_markers_build(list, 6, 3, &names, AMAP_CHEAT_SECRETS, m, 8);
+    CHECK(n == 5 && m[0].group == 0xf1 && (m[0].flags & PORT_AUTOMAP_MARK_OPENER) &&
+              has_line(m[0].text, "Opens 2 doors and gates with it (linked)"),
+        "secrets: the group gate opens two: %s", m[0].text);
+    CHECK(m[1].group == 0xf1 && has_line(m[1].text, "A group gate opens it (linked)") && m[2].group == 0xf1,
+        "secrets: its door and gate linked: %s", m[1].text);
+    CHECK(m[3].group == 0xf2, "a door of a group with no gate here: its group");
+    CHECK(!strstr(m[4].text, "Hides"), "secrets alone: not what a gate hides");
+
+    n = amap_markers_build(list, 6, 3, &names, AMAP_CHEAT_ITEMS, m, 8);
+    CHECK(n == 6 && has_line(m[4].text, "Hides TEST SWORD") && m[0].group == -1,
+        "items: the hidden item, and what its gate hides: %s", m[4].text);
+
+    n = amap_markers_build(list, 6, 3, &names, AMAP_CHEAT_HINTS, m, 8);
+    CHECK(n == 5 && has_line(m[0].text, "TEST HINT: PULL THE LEVER") && (m[0].flags & PORT_AUTOMAP_MARK_HINT) &&
+              !strstr(m[1].text, "TEST HINT"),
+        "hints: the hint on object #4 only: %s", m[0].text);
+    n = amap_markers_build(list, 6, 5, &names, AMAP_CHEAT_HINTS, m, 8);
+    CHECK(!strstr(m[0].text, "TEST HINT") && !(m[0].flags & PORT_AUTOMAP_MARK_HINT), "another area: not its hint");
+
+    n = amap_markers_build(list, 6, 3, &names, AMAP_CHEAT_IDS, m, 8);
+    CHECK(has_line(m[0].text, "(object #4 in area 3)") && has_line(m[3].text, "(object #7 in area 3)") &&
+              !strstr(m[0].text, "TEST HINT"),
+        "ids: each marker's entry: %s", m[0].text);
+
+    n = amap_markers_build(list, 6, 3, &names, all, m, 8);
+    CHECK(n == 6 && has_line(m[5].text, "(item #2 in area 3)"), "all: the item's id: %s", m[5].text);
+
+    /* a creature with a hint is shown with the hints cheat alone; its drops with the items cheat */
+    list[0] = thing(PORT_AUTOMAP_THING_CREATURE, 5, 1);
+    list[0].index = 9;
+    list[0].hp = list[0].max_hp = 10;
+    list[0].drops[0] = 100;
+    list[0].drop_chances[0] = 25;
+    list[0].drops[1] = list[0].drops[2] = 0xffff;
+    n = amap_markers_build(list, 1, 3, &names, 0, m, 8);
+    CHECK(n == 0, "a creature: not without a cheat");
+    n = amap_markers_build(list, 1, 3, &names, AMAP_CHEAT_HINTS, m, 8);
+    CHECK(n == 1 && has_line(m[0].text, "TEST HINT: ITS WEAK SIDE") && !strstr(m[0].text, "May drop"),
+        "a creature with a hint: shown with the hints cheat: %s", m[0].text);
+    n = amap_markers_build(list, 1, 3, &names, AMAP_CHEAT_CREATURES | AMAP_CHEAT_ITEMS, m, 8);
+    CHECK(n == 1 && has_line(m[0].text, "May drop TEST SWORD (25%)"), "its drop with the items cheat: %s", m[0].text);
+
+    /* an object the area's script has taken out: only with the secrets cheat, faint */
+    list[0] = object(237, 7, 0);
+    list[0].absent = 1;
+    n = amap_markers_build(list, 1, 3, &names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES, m, 8);
+    CHECK(n == 0, "a way out the script took out: not shown");
+    n = amap_markers_build(list, 1, 3, &names, AMAP_CHEAT_SECRETS, m, 8);
+    CHECK(n == 1 && (m[0].flags & PORT_AUTOMAP_MARK_FAINT) && strstr(m[0].text, "Not here now"),
+        "with secrets: faint: %s", m[0].text);
+    /* an object an area's script opens (area 28's #1, from the overlays' survey) */
+    list[0] = object(0, 254, 0);
+    list[0].index = 1;
+    n = amap_markers_build(list, 1, 28, &names, AMAP_CHEAT_SECRETS, m, 8);
+    CHECK(n == 1 && has_line(m[0].text, "The area's script opens it (no key)"), "a door a script opens: %s",
+        m[0].text);
+    n = amap_markers_build(list, 1, 28, &names, 0, m, 8);
+    CHECK(!strstr(m[0].text, "script"), "not without the cheat: %s", m[0].text);
+}
+
+/* the map blocks an area's script swaps: area 27's block 38, with the secrets cheat */
+static void test_secret_blocks(void) {
+    static unsigned char records[512 * 12];
+    PortAutomapMarker m[4];
+    int n;
+
+    memset(records, 0, sizeof records);
+    records[38 * 12 + 8] = 50; /* cell (50, 2, 60), y_offset 128 */
+    records[38 * 12 + 9] = 2;
+    records[38 * 12 + 10] = 60;
+    records[38 * 12 + 11] = 128;
+    n = amap_markers_secrets(27, records, 0, m, 4);
+    CHECK(n == 0, "not without the secrets cheat");
+    n = amap_markers_secrets(12, records, AMAP_CHEAT_SECRETS, m, 4);
+    CHECK(n == 0, "another area has none");
+    n = amap_markers_secrets(27, records, AMAP_CHEAT_SECRETS | AMAP_CHEAT_IDS, m, 4);
+    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_SECRET && m[0].x == 50 * 4096 + 2048 && m[0].z == 60 * 4096 + 2048 &&
+              m[0].y == 2 * 4096 && has_line(m[0].text, "(block #38 in area 27)"),
+        "area 27: block 38's middle: %d at %.0f %.0f %.0f: %s", n, (double)m[0].x, (double)m[0].y, (double)m[0].z,
+        m[0].text);
+    records[38 * 12 + 8] = 255;
+    n = amap_markers_secrets(27, records, AMAP_CHEAT_SECRETS, m, 4);
+    CHECK(n == 0, "an unused record: none");
+}
+
 int test_markers_run(void) {
     test_objects();
     test_items_and_creatures();
     test_place();
+    test_cheats();
+    test_secret_blocks();
     if (failures == 0) {
         printf("automap markers: all tests passed\n");
     }

@@ -93,6 +93,7 @@ struct Shot {
     char tab[32];
     unsigned int vblank;
     ShotKind kind;
+    bool end; // --ui-shot TAB:end@VBLANK: the tab scrolled to its end (the Map tab's cheats)
 };
 const int MAX_SHOTS = 16;
 Shot shots[MAX_SHOTS];
@@ -302,6 +303,30 @@ const Row map_rows[] = {
      RowKind::slider, nullptr, 0, 1, 8, 1, "%d"},
     {"automap_minimap_opacity", "Opacity", "How much of the game shows through the minimap (100: none).",
      RowKind::slider, nullptr, 0, 20, 100, 5, "%d%%"},
+    {nullptr, "Cheats", "", RowKind::heading},
+    {nullptr,
+     "In place of an online guide: they show what the game keeps from you. All off by default; on, they spoil the "
+     "exploring.",
+     "", RowKind::note},
+    {"automap_cheat_reveal", "Reveal Map", "The whole map of every area, explored or not, with everything on it.",
+     RowKind::toggle},
+    {"automap_cheat_items", "Items",
+     "Items hidden until their gate opens (faint), what each such gate hides, and what each creature may drop.",
+     RowKind::toggle},
+    {"automap_cheat_creatures", "Creatures",
+     "The creatures there now, named even before your creature book has them, and where waiting ones may appear "
+     "(faint).",
+     RowKind::toggle},
+    {"automap_cheat_secrets", "Secrets",
+     "What the areas' scripts change: doors they open, things they hide or take out (faint), map blocks they swap, "
+     "and the doors a group gate opens (linked).",
+     RowKind::toggle},
+    {"automap_cheat_hints", "Hints",
+     "The guide's hand-written hints for puzzles, locks and secrets: a small ? on the marker, the hint on hover.",
+     RowKind::toggle},
+    {"automap_cheat_ids", "Object Ids",
+     "Each marker's table entry on hover, \"(object #N in area A)\": what a hint is written for (docs/AUTOMAP.md).",
+     RowKind::toggle},
 };
 
 void tools_tab();
@@ -471,6 +496,12 @@ void draw_row(const Row &row) {
         ImGui::PopStyleColor();
         return;
     }
+    if (row.kind == RowKind::note) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colour_dim);
+        ImGui::TextWrapped("%s", row.label);
+        ImGui::PopStyleColor();
+        return;
+    }
     const char *blocked = row_blocked(row);
     value_of(row.key, value, sizeof value);
     std::snprintf(id, sizeof id, "##%s", row.key);
@@ -546,6 +577,7 @@ void draw_row(const Row &row) {
         break;
     }
     case RowKind::heading:
+    case RowKind::note:
         break;
     }
     ImGui::EndDisabled();
@@ -824,6 +856,9 @@ void draw_menu(int w, int h) {
                     if (tabs[i].draw != nullptr) {
                         tabs[i].draw();
                     }
+                    if (shot_opened && shot_next < shot_count && shots[shot_next].end) {
+                        ImGui::SetScrollY(ImGui::GetScrollMaxY());
+                    }
                 }
                 ImGui::EndChild();
                 ImGui::EndTabItem();
@@ -897,8 +932,8 @@ void shot_write(unsigned int fbo, int w, int h) {
         std::memcpy(b, row, (size_t)w * 4);
     }
     char path[1100];
-    std::snprintf(path, sizeof path, "%s/%s_%s_%06u.png", shot_dir, shots[shot_next].kind == SHOT_MENU ? "ui" : "amap",
-                  shots[shot_next].tab, shots[shot_next].vblank);
+    std::snprintf(path, sizeof path, "%s/%s_%s%s_%06u.png", shot_dir, shots[shot_next].kind == SHOT_MENU ? "ui" : "amap",
+                  shots[shot_next].tab, shots[shot_next].end ? "_end" : "", shots[shot_next].vblank);
     if (render_write_png(path, rgba, w, h) == 0) {
         port_log("[menu] vblank %u: %dx%d, %s\n", port_vblank_count, w, h, path);
     } else {
@@ -973,6 +1008,11 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
                 std::exit(1);
             }
             *at = 0;
+            char *end = std::strstr(item, ":end");
+            shots[shot_count].end = end != nullptr && end[4] == 0;
+            if (shots[shot_count].end) {
+                *end = 0;
+            }
             if (tab_index(item) < 0) {
                 std::fprintf(stderr, "--ui-shot: no tab %s (display, graphics, framerate, audio, controls, map, tools)\n",
                              item);
@@ -1043,7 +1083,8 @@ extern "C" const char *menu_usage(void) {
            "  --ui-open TAB     open the menu at the start on TAB (display, graphics, framerate, audio, controls,\n"
            "                    map, tools)\n"
            "  --ui-shot TAB@VBLANK[,...]  open the menu on TAB at that vblank and write the window's picture, the menu\n"
-           "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too)\n"
+           "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too;\n"
+           "                    TAB:end@VBLANK: the tab scrolled to its end, DIR/ui_TAB_end_VBLANK.png)\n"
            "  --ui-shot-dir DIR where --ui-shot writes (default .)\n"
            "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n"
            "  --automap-shot full@VBLANK|mini@VBLANK|tower@VBLANK[,...]  with --automap: open the full map (or wait\n"

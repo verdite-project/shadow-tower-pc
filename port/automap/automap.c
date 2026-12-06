@@ -37,6 +37,7 @@
 #include "../platform/data_dir.h"
 #include "../render/render_png.h"
 #include "automap_fog.h"
+#include "automap_guide.h"
 #include "automap_markers.h"
 #include "automap_plan.h"
 #include "automap_tower.h"
@@ -101,16 +102,45 @@ static const char *marker_area_name(int area) {
     return real_area(area) ? st_names_area(area) : NULL; /* (NULL: "Area N") */
 }
 
-static const AmapNames game_names = { marker_area_name, st_names_item, st_names_creature };
+static const AmapNames game_names = { marker_area_name, st_names_item, st_names_creature, amap_guide_hint };
+
+/* the cheats the markers show now (AMAP_CHEAT_*) */
+static int cheats_now(void) {
+    return (port_automap.items ? AMAP_CHEAT_ITEMS : 0) | (port_automap.creatures ? AMAP_CHEAT_CREATURES : 0) |
+           (port_automap.secrets ? AMAP_CHEAT_SECRETS : 0) | (port_automap.hints ? AMAP_CHEAT_HINTS : 0) |
+           (port_automap.ids ? AMAP_CHEAT_IDS : 0);
+}
+
+/* the cheats: their names (--automap-cheat NAME) and settings keys (automap_cheat_NAME), in order */
+static const struct {
+    const char *name, *key;
+    int *flag;
+} cheats[] = {
+    { "reveal", "automap_cheat_reveal", &port_automap.reveal },
+    { "items", "automap_cheat_items", &port_automap.items },
+    { "creatures", "automap_cheat_creatures", &port_automap.creatures },
+    { "secrets", "automap_cheat_secrets", &port_automap.secrets },
+    { "hints", "automap_cheat_hints", &port_automap.hints },
+    { "ids", "automap_cheat_ids", &port_automap.ids },
+};
+
+const char *port_automap_cheat_name(int i) {
+    return i >= 0 && i < (int)(sizeof cheats / sizeof cheats[0]) ? cheats[i].name : NULL;
+}
+
+const char *port_automap_cheat_key(int i) {
+    return i >= 0 && i < (int)(sizeof cheats / sizeof cheats[0]) ? cheats[i].key : NULL;
+}
+
+static void hints_warn(const char *line) {
+    port_log("[automap] --automap-hints: not a hint: %s\n", line);
+}
 
 int port_automap_parse_option(int argc, char **argv, int *i) {
     const char *arg = argv[*i];
 
-    if (strcmp(arg, "--automap-cheats") == 0) {
-        port_automap.reveal = port_automap.items = port_automap.creatures = port_automap.secrets =
-            port_automap.hints = 1;
-        return 1;
-    }
+    /* (--automap, --automap-cheats and --automap-cheat are settings: port/render/render.c takes them, so the command
+     * line wins over the settings file) */
     if (strcmp(arg, "--automap-markers-log") == 0) {
         markers_log = 1;
         return 1;
@@ -118,24 +148,14 @@ int port_automap_parse_option(int argc, char **argv, int *i) {
     if (*i + 1 >= argc) {
         return 0;
     }
-    if (strcmp(arg, "--automap-cheat") == 0) {
-        char list[128], *name;
+    if (strcmp(arg, "--automap-hints") == 0) {
+        int n = amap_guide_load(argv[++*i], hints_warn);
 
-        snprintf(list, sizeof list, "%s", argv[++*i]);
-        for (name = strtok(list, ","); name != NULL; name = strtok(NULL, ",")) {
-            int *flag = strcmp(name, "reveal") == 0  ? &port_automap.reveal
-                        : strcmp(name, "items") == 0 ? &port_automap.items
-                        : strcmp(name, "creatures") == 0 ? &port_automap.creatures
-                        : strcmp(name, "secrets") == 0   ? &port_automap.secrets
-                        : strcmp(name, "hints") == 0     ? &port_automap.hints
-                                                         : NULL;
-
-            if (flag == NULL) {
-                fprintf(stderr, "--automap-cheat wants reveal, items, creatures, secrets or hints[,...], not %s\n", name);
-                exit(1);
-            }
-            *flag = 1;
+        if (n < 0) {
+            fprintf(stderr, "--automap-hints %s: cannot read it\n", argv[*i]);
+            exit(1);
         }
+        port_log("[automap] %d hints from %s\n", n, argv[*i]);
         return 1;
     }
     if (strcmp(arg, "--automap-dump") == 0) {
@@ -156,9 +176,11 @@ int port_automap_parse_option(int argc, char **argv, int *i) {
 const char *port_automap_usage(void) {
     return "the automap (docs/AUTOMAP.md):\n"
            "  --automap         the automap on for this run (the settings file's automap = 1)\n"
-           "  --automap-cheats  every cheat on (tests); the reveal cheat shows the whole map through the fog\n"
+           "  --automap-cheats  every cheat on (the settings' automap_cheat_* keys): reveal, items, creatures,\n"
+           "                    secrets, hints, ids\n"
            "  --automap-fog-reach N  blocks (16 m) around you the fog of war clears, 1..6 (default 3)\n"
-           "  --automap-cheat NAME[,...]  one cheat on: reveal, items, creatures, secrets, hints\n"
+           "  --automap-cheat NAME[,...]  some cheats on: reveal, items, creatures, secrets, hints, ids\n"
+           "  --automap-hints FILE  more guide hints from a text file (\"AREA object|item|creature INDEX text\")\n"
            "  --automap-markers-log  every marker's label in the log whenever the markers change (tests)\n"
            "  --automap-dump DIR  once in play, every area's floor plan from the disc as DIR/area_NN.png and\n"
            "                    DIR/area_NN.txt, then exit\n";
@@ -184,6 +206,12 @@ static const struct {
     { "automap_full_opacity", &port_automap.full_opacity, 40, 100 },
     { "automap_pause", &port_automap.pause, 0, 1 },
     { "automap_fog_reach", &port_automap.fog_reach, 1, 6 },
+    { "automap_cheat_reveal", &port_automap.reveal, 0, 1 },
+    { "automap_cheat_items", &port_automap.items, 0, 1 },
+    { "automap_cheat_creatures", &port_automap.creatures, 0, 1 },
+    { "automap_cheat_secrets", &port_automap.secrets, 0, 1 },
+    { "automap_cheat_hints", &port_automap.hints, 0, 1 },
+    { "automap_cheat_ids", &port_automap.ids, 0, 1 },
 };
 
 int port_automap_set_option(const char *key, const char *value) {
@@ -271,7 +299,7 @@ int port_automap_markers(const PortAutomapMarker **list) {
 /* a count of each kind of marker: "3 doors (1 locked), 2 exits, ..." */
 static void census(char *out, size_t size, const PortAutomapMarker *list, int n) {
     static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = { "doors", "locked", "exits", "save points", "healing points",
-        "message stones", "items", "people", "creatures" };
+        "message stones", "items", "people", "creatures", "secrets" };
     int count[PORT_AUTOMAP_MARK_KINDS] = { 0 }, i, k;
     size_t at;
 
@@ -305,8 +333,9 @@ static void update_markers(const PortAutomapGame *g) {
     int n = st_automap_read_things(things, PORT_AUTOMAP_THINGS);
     char line[256];
 
-    marker_count = amap_markers_build(things, n, g->area, &game_names, port_automap.items, port_automap.creatures, markers,
-        PORT_AUTOMAP_THINGS);
+    marker_count = amap_markers_build(things, n, g->area, &game_names, cheats_now(), markers, PORT_AUTOMAP_THINGS);
+    marker_count += amap_markers_secrets(g->area, g->records, cheats_now(), markers + marker_count,
+        PORT_AUTOMAP_THINGS - marker_count);
     marker_count = amap_markers_place(markers, marker_count, port_automap_plan(), port_automap.reveal);
     for (int i = 0; i < marker_count; i++) { /* (a way into another area: the full map can show it, M5) */
         if (markers[i].kind == PORT_AUTOMAP_MARK_EXIT && markers[i].area != g->area && markers[i].area >= 0 &&
@@ -328,13 +357,15 @@ static void update_markers(const PortAutomapGame *g) {
         for (i = 0; markers_log && i < marker_count; i++) {
             char text[256];
 
-            const PortAutomapThing *t = &things[markers[i].thing];
+            const PortAutomapThing *t = markers[i].thing >= 0 ? &things[markers[i].thing] : NULL;
 
             label_line(text, sizeof text, markers[i].text);
             port_log("[automap]   marker %d (%s %d, kind %d, yaw %d) at %.0f %.0f %.0f: %s\n", markers[i].kind,
-                t->source == PORT_AUTOMAP_THING_OBJECT ? "object" : t->source == PORT_AUTOMAP_THING_ITEM ? "item"
-                                                                                                          : "creature",
-                t->index, t->kind, t->yaw, (double)markers[i].x, (double)markers[i].y, (double)markers[i].z, text);
+                t == NULL ? "block" : t->source == PORT_AUTOMAP_THING_OBJECT ? "object"
+                                    : t->source == PORT_AUTOMAP_THING_ITEM   ? "item"
+                                                                             : "creature",
+                t != NULL ? t->index : -1, t != NULL ? t->kind : -1, t != NULL ? t->yaw : 0, (double)markers[i].x,
+                (double)markers[i].y, (double)markers[i].z, text);
         }
     }
 }
@@ -428,7 +459,8 @@ static int disc_census(int area, char *line, size_t size) {
         snprintf(line, size, "cannot read its objects");
         return -1;
     }
-    count = amap_markers_build(list, n, area, &game_names, 1, 1, marks, PORT_AUTOMAP_THINGS);
+    count = amap_markers_build(list, n, area, &game_names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES, marks,
+        PORT_AUTOMAP_THINGS);
     census(line, size, marks, count);
     if (count != n) {
         port_log("[automap] area %02d: %d marked objects, %d markers\n", area, n, count);
@@ -547,7 +579,8 @@ static int check_live(const PortAutomapGame *g) {
                 same += disc[d].index == things[k].index && disc[d].kind == things[k].kind;
             }
         }
-        k = amap_markers_build(things, n, g->area, &game_names, 1, 1, markers, PORT_AUTOMAP_THINGS);
+        k = amap_markers_build(things, n, g->area, &game_names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES, markers,
+            PORT_AUTOMAP_THINGS);
         census(line, sizeof line, markers, k);
         port_log("[automap] live area %02d markers: %s; %d objects, %d on the disc, %d the same\n", g->area, line,
             objects, nd, same);
@@ -941,8 +974,10 @@ static int browse_build(const BrowseStop *s) {
         return 0;
     }
     n = st_automap_browse_things(s->area, browse_list, PORT_AUTOMAP_THINGS);
-    count = amap_markers_build(browse_list, n < 0 ? 0 : n, s->area, &game_names, port_automap.items, 0, browse_marks,
+    count = amap_markers_build(browse_list, n < 0 ? 0 : n, s->area, &game_names, cheats_now(), browse_marks,
         PORT_AUTOMAP_THINGS);
+    count += amap_markers_secrets(s->area, browse_records, cheats_now(), browse_marks + count,
+        PORT_AUTOMAP_THINGS - count);
     /* the markers the player has seen (all with the reveal cheat); a way into another area can be clicked */
     memcpy(browse_placed, browse_marks, sizeof browse_marks[0] * (size_t)count);
     browse_mark_count = amap_markers_place(browse_marks, count, &browse_plan_, port_automap.reveal);
@@ -1163,7 +1198,7 @@ static void tower_read_links(void) {
             if (n < 0) {
                 continue;
             }
-            count = amap_markers_build(list, n, area, &game_names, 1, 0, marks, PORT_AUTOMAP_THINGS);
+            count = amap_markers_build(list, n, area, &game_names, AMAP_CHEAT_ITEMS, marks, PORT_AUTOMAP_THINGS);
             tower_link_count[area] = amap_links_add(tower_links[area], 0, PORT_AUTOMAP_TOWER_LINKS, marks, count, area);
         }
     }

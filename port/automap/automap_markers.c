@@ -1,7 +1,9 @@
 /*
  * The automap's markers (port/automap/automap_markers.h, docs/AUTOMAP.md "Markers"): doors and gates (locked or
  * not, as the game holds them now), warps (labelled with the area they lead to), save points, healing points,
- * message stones, items on the ground, people and, with the creatures cheat, creatures.
+ * message stones, items on the ground, people and, with the creatures cheat, creatures. With the other cheats (M6): what
+ * the areas' scripts change and the lock groups (secrets), hidden items and drops (items), the guide's hints (hints) and
+ * the table entries' ids (ids).
  *
  * Pure code: the kinds and states below are the decomp's (include/game/world/world_ids.h), copied as numbers.
  */
@@ -41,6 +43,7 @@
 #define ITEM_HIDDEN 4
 #define ITEM_SCRIPTED 5
 /* Creature.state, flags */
+#define CREATURE_WAITING 0
 #define CREATURE_ACTIVE 1
 #define CREATURE_ACTIVE_NEAR 2
 #define CREATURE_DYING 5
@@ -92,13 +95,114 @@ static void door(const PortAutomapThing *t, const AmapNames *names, PortAutomapM
     }
 }
 
-int amap_markers_build(const PortAutomapThing *things, int n, int here, const AmapNames *names, int items_cheat,
-    int creatures_cheat, PortAutomapMarker *out, int max) {
+/* "line" added to a label on a line of its own */
+static void add_line(PortAutomapMarker *m, const char *line) {
+    size_t at = strlen(m->text);
+
+    if (line == NULL || line[0] == 0 || at + 2 >= sizeof m->text) {
+        return;
+    }
+    snprintf(m->text + at, sizeof m->text - at, "%s%s", at > 0 ? "\n" : "", line);
+}
+
+/* ---- What the areas' scripts do (the secrets cheat) ------------------------------------------------------------
+ * From the survey of every overlay in the decomp (src/maps/NNN_x: area NNN / 10), told only as what the code does:
+ * the objects an area's script opens, unlocks, hides or starts (an object a script takes out or puts in later is
+ * found from the game's memory instead: PortAutomapThing.absent), and the map blocks a script swaps. */
+enum { BY_SCRIPT_OPENS, BY_SCRIPT_UNLOCKS, BY_SCRIPT_HIDES, BY_SCRIPT_STARTS };
+static const struct {
+    unsigned char area, index, what;
+} by_script[] = {
+    { 9, 5, BY_SCRIPT_HIDES }, { 9, 6, BY_SCRIPT_HIDES }, { 9, 7, BY_SCRIPT_HIDES }, { 9, 8, BY_SCRIPT_HIDES },
+    { 15, 5, BY_SCRIPT_HIDES }, { 15, 6, BY_SCRIPT_HIDES }, { 15, 7, BY_SCRIPT_HIDES }, { 15, 8, BY_SCRIPT_HIDES },
+    { 15, 9, BY_SCRIPT_HIDES },
+    { 24, 2, BY_SCRIPT_UNLOCKS }, { 24, 3, BY_SCRIPT_OPENS },
+    { 26, 0, BY_SCRIPT_STARTS },
+    { 27, 15, BY_SCRIPT_OPENS }, { 27, 16, BY_SCRIPT_OPENS }, { 27, 19, BY_SCRIPT_OPENS },
+    { 28, 1, BY_SCRIPT_OPENS }, { 28, 2, BY_SCRIPT_OPENS }, { 28, 3, BY_SCRIPT_OPENS }, { 28, 26, BY_SCRIPT_OPENS },
+    { 30, 1, BY_SCRIPT_HIDES }, { 30, 2, BY_SCRIPT_HIDES }, { 30, 3, BY_SCRIPT_HIDES }, { 30, 4, BY_SCRIPT_HIDES },
+    { 30, 5, BY_SCRIPT_HIDES }, { 30, 6, BY_SCRIPT_HIDES },
+};
+static const char *const by_script_text[] = {
+    "The area's script opens it (no key)",
+    "The area's script unlocks it (no key)",
+    "The area's script hides or shows it",
+    "It does nothing until the area's script starts it",
+};
+/* the map blocks a script swaps (272: records 38 and 330, src/maps/272_poisonous_cavern/map.c) */
+static const struct {
+    unsigned char area;
+    unsigned short block;
+} script_blocks[] = {
+    { 27, 38 },
+};
+
+static const char *script_line(int area, int index) {
+    size_t i;
+
+    for (i = 0; i < sizeof by_script / sizeof by_script[0]; i++) {
+        if (by_script[i].area == area && by_script[i].index == index) {
+            return by_script_text[by_script[i].what];
+        }
+    }
+    return NULL;
+}
+
+int amap_markers_secrets(int area, const unsigned char *records, int cheats, PortAutomapMarker *out, int max) {
+    size_t i;
+    int count = 0;
+
+    if (!(cheats & AMAP_CHEAT_SECRETS) || records == NULL) {
+        return 0;
+    }
+    for (i = 0; i < sizeof script_blocks / sizeof script_blocks[0] && count < max; i++) {
+        const unsigned char *r = records + script_blocks[i].block * 12;
+        PortAutomapMarker *m;
+
+        if (script_blocks[i].area != area || r[8] == 255) {
+            continue;
+        }
+        m = &out[count++];
+        memset(m, 0, sizeof *m);
+        m->kind = PORT_AUTOMAP_MARK_SECRET;
+        m->flags = PORT_AUTOMAP_MARK_CHEAT;
+        m->area = m->group = m->source = m->index = m->thing = -1;
+        /* the block's middle (collision_source_positions: cell << 12, y from cell_y and y_offset) */
+        m->x = (float)((r[8] << 12) + 2048);
+        m->y = (float)((r[9] << 12) + ((r[11] - 128) << 7));
+        m->z = (float)((r[10] << 12) + 2048);
+        snprintf(m->text, sizeof m->text, "The map changes here\nThe area's script swaps this block for another");
+        if (cheats & AMAP_CHEAT_IDS) {
+            char line[48];
+
+            snprintf(line, sizeof line, "(block #%d in area %d)", script_blocks[i].block, area);
+            add_line(m, line);
+        }
+    }
+    return count;
+}
+
+/* a lock group's doors and gates as a group gate opens them (objects_update: kinds 0 and 50, the lock its group) */
+static int group_members(const PortAutomapThing *things, int n, int group) {
+    int i, k = 0;
+
+    for (i = 0; i < n; i++) {
+        k += things[i].source == PORT_AUTOMAP_THING_OBJECT && (things[i].kind == KIND_DOOR || things[i].kind == KIND_GATE) &&
+             things[i].lock == group;
+    }
+    return k;
+}
+
+int amap_markers_build(const PortAutomapThing *things, int n, int here, const AmapNames *names, int cheats,
+    PortAutomapMarker *out, int max) {
     int i, count = 0;
 
     for (i = 0; i < n && count < max; i++) {
         const PortAutomapThing *t = &things[i];
         PortAutomapMarker *m = &out[count];
+        const char *hint = names->hint != NULL ? names->hint(here, t->source, t->index) : NULL;
+        /* the hints cheat shows what the guide has a hint for, even where only a cheat would */
+        int guided = hint != NULL && (cheats & AMAP_CHEAT_HINTS);
         char buf[64];
 
         memset(m, 0, sizeof *m);
@@ -107,6 +211,9 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         m->z = (float)t->z;
         m->thing = i;
         m->area = -1;
+        m->group = -1;
+        m->source = t->source;
+        m->index = t->index;
         switch (t->source) {
         case PORT_AUTOMAP_THING_OBJECT:
             switch (t->kind) {
@@ -156,10 +263,50 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             default:
                 continue;
             }
+            /* taken out by the area's script for now: only with the secrets cheat, faint */
+            if (t->absent) {
+                if (!(cheats & AMAP_CHEAT_SECRETS) && !guided) {
+                    continue;
+                }
+                m->flags |= PORT_AUTOMAP_MARK_FAINT | PORT_AUTOMAP_MARK_CHEAT;
+                add_line(m, "Not here now: the area's script takes it out, or puts it here later");
+            }
+            if (cheats & AMAP_CHEAT_SECRETS) {
+                add_line(m, script_line(here, t->index));
+                if (m->kind == PORT_AUTOMAP_MARK_DOOR || m->kind == PORT_AUTOMAP_MARK_LOCKED_DOOR) {
+                    if (t->kind == KIND_GROUP_GATE && t->link >= LOCK_GROUP_FIRST && t->link <= LOCK_GROUP_LAST) {
+                        int k = group_members(things, n, t->link);
+
+                        m->group = t->link;
+                        m->flags |= PORT_AUTOMAP_MARK_OPENER;
+                        snprintf(buf, sizeof buf, "Opens %d door%s and gate%s with it (linked)", k, k == 1 ? "" : "s",
+                            k == 1 ? "" : "s");
+                        add_line(m, buf);
+                    } else if ((t->kind == KIND_DOOR || t->kind == KIND_GATE) && t->lock >= LOCK_GROUP_FIRST &&
+                               t->lock <= LOCK_GROUP_LAST) {
+                        m->group = t->lock;
+                        add_line(m, "A group gate opens it (linked)");
+                    }
+                }
+            }
+            if (t->kind == KIND_ITEM_GATE && (cheats & AMAP_CHEAT_ITEMS) && t->link >= 0) {
+                int k;
+
+                for (k = 0; k < n; k++) {
+                    if (things[k].source == PORT_AUTOMAP_THING_ITEM && things[k].index == t->link) {
+                        char line[96];
+
+                        snprintf(line, sizeof line, "Hides %s",
+                            name_or(names->item, things[k].kind, "Item %d", buf, sizeof buf));
+                        add_line(m, line);
+                        break;
+                    }
+                }
+            }
             break;
         case PORT_AUTOMAP_THING_ITEM:
             if (t->state == ITEM_HIDDEN) {
-                if (!items_cheat) {
+                if (!(cheats & AMAP_CHEAT_ITEMS) && !guided) {
                     continue;
                 }
                 m->flags |= PORT_AUTOMAP_MARK_FAINT | PORT_AUTOMAP_MARK_CHEAT;
@@ -172,31 +319,71 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             break;
         case PORT_AUTOMAP_THING_CREATURE: {
             int talks = (t->flags & CREATURE_TALKS) != 0;
-            int here = t->state == CREATURE_ACTIVE || t->state == CREATURE_ACTIVE_NEAR || t->state == CREATURE_DYING;
+            int there = t->state == CREATURE_ACTIVE || t->state == CREATURE_ACTIVE_NEAR || t->state == CREATURE_DYING;
+            int waiting = t->state == CREATURE_WAITING;
+            int cheat = (cheats & AMAP_CHEAT_CREATURES) || guided;
+            const char *name;
 
-            if (!here || (!talks && !creatures_cheat)) {
+            /* there now: people always, creatures with the cheat; waiting to spawn: with the cheat, faint */
+            if (!(there && (talks || cheat)) && !(waiting && cheat)) {
                 continue;
             }
             m->kind = talks ? PORT_AUTOMAP_MARK_PERSON : PORT_AUTOMAP_MARK_ENEMY;
-            if (!talks) {
+            if (!talks || waiting) {
                 m->flags |= PORT_AUTOMAP_MARK_CHEAT;
             }
+            if (waiting) {
+                m->flags |= PORT_AUTOMAP_MARK_FAINT;
+            }
             if (talks) {
-                snprintf(m->text, sizeof m->text, "%s\nSomeone to talk to",
-                    t->kind != 0xffff ? name_or(names->creature, t->kind, "Person", buf, sizeof buf) : "Person");
+                name = t->kind != 0xffff ? name_or(names->creature, t->kind, "Person", buf, sizeof buf) : "Person";
+                snprintf(m->text, sizeof m->text, "%s\n%s", name, waiting ? "Not here now" : "Someone to talk to");
             } else {
-                /* the name only once the creature book has it (the plan's N2) */
-                const char *name = t->known && t->kind != 0xffff ? name_or(names->creature, t->kind, "Creature", buf,
-                                                                       sizeof buf)
-                                                                 : "Creature";
+                /* the name once the creature book has it (the plan's N2), or with the creatures cheat anyway */
+                name = (t->known || (cheats & AMAP_CHEAT_CREATURES)) && t->kind != 0xffff
+                           ? name_or(names->creature, t->kind, "Creature", buf, sizeof buf)
+                           : "Creature";
+                if (waiting) {
+                    snprintf(m->text, sizeof m->text, "%s\nNot here now: it may appear here", name);
+                } else {
+                    snprintf(m->text, sizeof m->text, "%s\nHP %d / %d", name, t->hp, t->max_hp);
+                }
+                if (!t->known) {
+                    add_line(m, "Not in your creature book yet");
+                }
+                if (cheats & AMAP_CHEAT_ITEMS) {
+                    int d;
 
-                snprintf(m->text, sizeof m->text, "%s\nHP %d / %d%s", name, t->hp, t->max_hp,
-                    t->known ? "" : "\nNot in your creature book yet");
+                    for (d = 0; d < 3; d++) {
+                        if (t->drops[d] != 0xffff && t->drop_chances[d] > 0) {
+                            char line[96];
+
+                            snprintf(line, sizeof line, "May drop %s (%d%%)",
+                                name_or(names->item, t->drops[d], "Item %d", buf, sizeof buf), t->drop_chances[d]);
+                            add_line(m, line);
+                        }
+                    }
+                }
             }
             break;
         }
         default:
             continue;
+        }
+        if (hint != NULL) {
+            m->flags |= PORT_AUTOMAP_MARK_HINT;
+            if (cheats & AMAP_CHEAT_HINTS) {
+                add_line(m, hint);
+            }
+        }
+        if (cheats & AMAP_CHEAT_IDS) {
+            char line[48];
+
+            snprintf(line, sizeof line, "(%s #%d in area %d)",
+                t->source == PORT_AUTOMAP_THING_OBJECT ? "object" : t->source == PORT_AUTOMAP_THING_ITEM ? "item"
+                                                                                                          : "creature",
+                t->index, here);
+            add_line(m, line);
         }
         count++;
     }

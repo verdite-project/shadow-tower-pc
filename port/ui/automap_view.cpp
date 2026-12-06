@@ -66,6 +66,7 @@ struct Palette {
     ImU32 door = col(190, 120, 50), locked = col(210, 60, 50), outline = col(0, 0, 0, 0.8f);
     ImU32 save = col(80, 220, 230), exit = col(250, 250, 255), item = col(250, 220, 90), enemy = col(235, 50, 50);
     ImU32 person = col(255, 60, 170), healing = col(90, 220, 110), stone = col(170, 170, 175);
+    ImU32 secret = col(170, 90, 220), hint = col(60, 160, 255); // (holyland's)
 };
 const Palette palette;
 
@@ -735,16 +736,71 @@ void draw_icon(ImDrawList *dl, const View &v, const PortAutomapMarker &m, float 
         dl->AddCircle(p, r * 0.5f, palette.outline, 10, 1.0f);
         break;
     case PORT_AUTOMAP_MARK_PERSON:
+        if (m.flags & PORT_AUTOMAP_MARK_FAINT) {
+            // not here now (the creatures cheat): a faint ring, the person's colour
+            dl->AddCircleFilled(p, r * 0.8f, fade(palette.person, 0.2f), 16);
+            dl->AddCircle(p, r * 0.8f, fade(palette.person, 0.75f), 16, std::fmax(1.0f, r * 0.14f));
+            break;
+        }
         dl->AddCircleFilled(p, r * 0.8f, palette.person, 16);
         dl->AddCircle(p, r * 0.8f, col(255, 255, 255), 16, std::fmax(1.5f, r * 0.18f));
         dl->AddCircle(p, r * 0.8f + std::fmax(1.5f, r * 0.18f) * 0.5f + 0.5f, palette.outline, 16, 1.0f);
         break;
     case PORT_AUTOMAP_MARK_ENEMY:
+        if (m.flags & PORT_AUTOMAP_MARK_FAINT) {
+            // waiting to spawn (the creatures cheat): a faint ring, the creature's colour
+            dl->AddCircleFilled(p, r * 0.6f, fade(palette.enemy, 0.2f), 12);
+            dl->AddCircle(p, r * 0.6f, fade(palette.enemy, 0.75f), 12, std::fmax(1.0f, r * 0.12f));
+            break;
+        }
         dl->AddCircleFilled(p, r * 0.6f, palette.enemy, 12);
         dl->AddCircle(p, r * 0.6f, palette.outline, 12, 1.0f);
         break;
+    case PORT_AUTOMAP_MARK_SECRET: {
+        // a part of the map a script changes (the secrets cheat): a purple bar (holyland's hidden wall)
+        float k = r * 0.9f;
+        dl->AddRectFilled(ImVec2(p.x - k, p.y - k * 0.4f), ImVec2(p.x + k, p.y + k * 0.4f), palette.secret);
+        dl->AddRect(ImVec2(p.x - k, p.y - k * 0.4f), ImVec2(p.x + k, p.y + k * 0.4f), palette.outline, 0.0f, 0, 1.0f);
+        break;
+    }
     default:
         break;
+    }
+    // the hints cheat: a small "?" where the guide has a hint (holyland's)
+    if (port_automap.hints && (m.flags & PORT_AUTOMAP_MARK_HINT)) {
+        ImVec2 bp(p.x + r * 0.95f, p.y - r * 0.95f);
+        float br = std::fmax(4.0f, r * 0.5f);
+        dl->AddCircleFilled(bp, br, palette.hint, 12);
+        float ts = br * 1.6f;
+        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, "?");
+        dl->AddText(ImGui::GetFont(), ts, ImVec2(bp.x - ext.x * 0.5f, bp.y - ext.y * 0.5f), col(255, 255, 255), "?");
+    }
+}
+
+// the secrets cheat: a dashed line from each group gate to the doors and gates of its group
+void draw_links(ImDrawList *dl, const View &v, float r) {
+    for (int i = 0; i < shown_count; i++) {
+        const PortAutomapMarker &g = shown_list[i];
+        if (!(g.flags & PORT_AUTOMAP_MARK_OPENER) || g.group < 0) {
+            continue;
+        }
+        ImVec2 a = v.at(g.x, g.z);
+        for (int k = 0; k < shown_count; k++) {
+            const PortAutomapMarker &d = shown_list[k];
+            if (k == i || d.group != g.group || (d.flags & PORT_AUTOMAP_MARK_OPENER)) {
+                continue;
+            }
+            ImVec2 b = v.at(d.x, d.z);
+            float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+            float dash = std::fmax(4.0f, r * 0.8f);
+            int n = (int)(len / dash);
+            for (int s = 0; s < n && s < 400; s += 2) {
+                float t0 = (float)s / (float)n, t1 = (float)(s + 1) / (float)n;
+                dl->AddLine(ImVec2(a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0),
+                            ImVec2(a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1), fade(palette.secret, 0.9f),
+                            std::fmax(1.5f, r * 0.18f));
+            }
+        }
     }
 }
 
@@ -778,6 +834,9 @@ void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec
                   float ts, ImVec2 avoid = ImVec2(0, 0), float avoid_r = 0.0f) {
     const PortAutomapMarker *list = shown_list;
     int count = shown_count;
+    if (port_automap.secrets) {
+        draw_links(dl, v, r);
+    }
     for (int pass = 0; pass < 3; pass++) {
         for (int i = 0; i < count; i++) {
             const PortAutomapMarker &m = list[i];
@@ -794,10 +853,14 @@ void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec
             }
             int start = dl->VtxBuffer.Size;
             draw_icon(dl, v, m, r);
-            if (!on_level_shown(p, m)) {
+            // on another level, or an object a script has taken out for now (the secrets cheat): faint
+            bool taken_out = (m.flags & PORT_AUTOMAP_MARK_FAINT) && m.kind != PORT_AUTOMAP_MARK_ITEM &&
+                             m.kind != PORT_AUTOMAP_MARK_ENEMY && m.kind != PORT_AUTOMAP_MARK_PERSON;
+            float dim = (on_level_shown(p, m) ? 1.0f : 0.4f) * (taken_out ? 0.45f : 1.0f);
+            if (dim < 1.0f) {
                 for (int k = start; k < dl->VtxBuffer.Size; k++) {
                     ImU32 &c = dl->VtxBuffer[k].col;
-                    c = (c & 0x00FFFFFFu) | ((ImU32)((float)(c >> 24) * 0.4f) << 24);
+                    c = (c & 0x00FFFFFFu) | ((ImU32)((float)(c >> 24) * dim) << 24);
                 }
             }
         }
@@ -1004,10 +1067,12 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
         {PORT_AUTOMAP_MARK_ITEM, PORT_AUTOMAP_MARK_FAINT, "Item, hidden (cheat)", false, -1},
         {PORT_AUTOMAP_MARK_PERSON, 0, "Person", false, -1},
         {PORT_AUTOMAP_MARK_ENEMY, 0, "Creature (cheat)", false, -1},
+        {PORT_AUTOMAP_MARK_ENEMY, PORT_AUTOMAP_MARK_FAINT, "Creature, may appear (cheat)", false, -1},
+        {PORT_AUTOMAP_MARK_SECRET, 0, "The map changes here (cheat)", false, -1},
     };
     for (const Mark &mk : marks) {
         if (!mk.always && !any_marker(mk.kind, mk.flags, mk.line) &&
-            !(mk.kind == PORT_AUTOMAP_MARK_ENEMY && port_automap.creatures)) {
+            !(mk.kind == PORT_AUTOMAP_MARK_ENEMY && mk.flags == 0 && port_automap.creatures)) {
             continue;
         }
         PortAutomapMarker m;
@@ -1021,6 +1086,26 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
         m.length = mk.line == 0 ? 0.0f : AMAP_LEGEND_DOOR;
         draw_icon(dl, v, m, box * 0.55f);
         text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, mk.label);
+        y += ts * 1.35f;
+    }
+    if (port_automap.secrets && (any_marker(PORT_AUTOMAP_MARK_DOOR, PORT_AUTOMAP_MARK_OPENER) ||
+                                 any_marker(PORT_AUTOMAP_MARK_LOCKED_DOOR, PORT_AUTOMAP_MARK_OPENER))) {
+        float my = y + ts * 0.1f + box * 0.5f;
+        for (int s = 0; s < 3; s++) {
+            float x0 = at.x + box * (float)s / 2.5f;
+            dl->AddLine(ImVec2(x0, my), ImVec2(x0 + box * 0.22f, my), palette.secret, 2.0f);
+        }
+        text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, "Opened by a group gate (cheat)");
+        y += ts * 1.35f;
+    }
+    if (port_automap.hints) {
+        float br = box * 0.4f;
+        ImVec2 bp(at.x + box * 0.5f, y + ts * 0.1f + box * 0.5f);
+        dl->AddCircleFilled(bp, br, palette.hint, 12);
+        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(br * 1.6f, FLT_MAX, 0.0f, "?");
+        dl->AddText(ImGui::GetFont(), br * 1.6f, ImVec2(bp.x - ext.x * 0.5f, bp.y - ext.y * 0.5f), col(255, 255, 255),
+                    "?");
+        text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, "A hint (point at it)");
         y += ts * 1.35f;
     }
     y += ts * 0.8f;
@@ -1618,7 +1703,7 @@ void automap_view_set_test_level(int level) {
 
 bool automap_view_set_test_hover(const char *what) {
     static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = {"door", "locked", "exit", "save", "healing", "message", "item",
-                                                         "person", "creature"};
+                                                         "person", "creature", "secret"};
     char name[32];
     int nth = 0;
     if (std::sscanf(what, "%f,%f", &test_hover_x, &test_hover_z) == 2) {

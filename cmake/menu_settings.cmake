@@ -12,12 +12,13 @@ file(MAKE_DIRECTORY ${DIR})
 set(ini ${DIR}/menu_settings.ini)
 configure_file(${SRC} ${ini} COPYONLY)
 execute_process(COMMAND ${EXE} --disc ${DISC} --headless --no-audio --skip-frontend --max-vblanks 400
-        --render-settings ${ini} --ui-set 100:msaa=8,120:filter=3point,140:volume=40,160:renderer=native,180:aspect=16:9,200:automap=1,220:automap_minimap_corner=3,240:automap_fog_reach=5
+        --render-settings ${ini} --ui-set 100:msaa=8,120:filter=3point,140:volume=40,160:renderer=native,180:aspect=16:9,200:automap=1,220:automap_minimap_corner=3,240:automap_fog_reach=5,260:automap_cheat_ids=1,280:automap_cheat_secrets=1
     RESULT_VARIABLE r OUTPUT_FILE ${DIR}/menu_settings_1.log ERROR_FILE ${DIR}/menu_settings_1.log)
 file(READ ${ini} text)
 foreach(want "# the menu's test file" "msaa = 8  # a comment after the value" "filter = 3point\n" "renderer = native\n"
         "not_a_key = 1" "draw_distance = 2" "volume = 40\n" "aspect = 16:9\n"
-        "automap = 1\n" "automap_minimap_corner = 3\n" "automap_fog_reach = 5\n")
+        "automap = 1\n" "automap_minimap_corner = 3\n" "automap_fog_reach = 5\n"
+        "automap_cheat_ids = 1\n" "automap_cheat_secrets = 1\n")
     string(FIND "${text}" "${want}" at)
     if(at LESS 0)
         message(FATAL_ERROR "menu_settings: '${want}' is not in the written file:\n${text}")
