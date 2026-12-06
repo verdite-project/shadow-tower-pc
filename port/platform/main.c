@@ -257,6 +257,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     port_controls_init(); /* (the settings file's [controls] section: after the renderer's options name it) */
+    render_settings_print();
     if (platform_init(port_options.headless ? PLATFORM_HEADLESS : 0) != 0) {
         return 1;
     }

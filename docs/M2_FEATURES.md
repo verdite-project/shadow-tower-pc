@@ -175,6 +175,15 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
   it, and writes it with every key at its default (commented) when it is missing. `key = value`
   lines; `#` starts a comment, also after a value; unknown keys and bad values are logged and
   ignored.
+- **The settings file's layout**: the general keys first (the renderer's, the menu's, every key without a section;
+  a `[render]` section is read as them too), then each section (`[controls]`, [CONTROLS.md](CONTROLS.md)). Both
+  savers, the F1 menu's (`render_settings_save`) and the controls' (`port_controls_save`), rewrite the whole file
+  through one writer (`render.c`, `settings_write`) that keeps it: a changed key's lines take the new value where they
+  are, a changed key the file lacks goes at the end of the general part under the default file's comment for it, the
+  other lines, comments and unknown keys stay. Earlier builds appended the menu's new keys at the end of the file,
+  inside `[controls]`, where the reader skipped them (the settings came back at their defaults at the next start):
+  the reader now takes a key in `[controls]` that is not a controls key as a general key, and the next save moves it
+  back before the section. `--print-settings 1` prints every value read (the tests).
 - **Headless runs** (the tests, the comparisons) read no settings file unless `--render-settings FILE`
   names one, so a player's settings never change a test. `--render-settings none` turns the file off
   with a window too.

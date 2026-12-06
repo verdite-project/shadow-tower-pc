@@ -69,8 +69,9 @@ live; none needs a restart.
 
 Load State, Quick Load and Teleport close the menu (the player then sees where they went); the saves leave it open.
 A change is written into the settings file at once (`render_settings_save`): only the keys the menu changed, each on
-its own line where the file has it (its comment after the value kept), the others appended; every other line stays as
-it was. The footer says "Saved to ...". Headless runs have no settings file unless `--render-settings FILE` names one,
+its own line where the file has it (its comment after the value kept), the others added at the end of the general part
+(before `[controls]`, under the default file's comment for the key); every other line stays as it was. The file's
+layout is [M2_FEATURES.md](M2_FEATURES.md)'s "The settings file's layout". The footer says "Saved to ...". Headless runs have no settings file unless `--render-settings FILE` names one,
 so a change there is applied and not saved.
 
 ## 3. Files
@@ -120,8 +121,11 @@ into the presented framebuffer only, after `render_present` / `present_gl_draw`:
 `--render-compare` read the renderer's own targets or VRAM and never contain it.
 
 ctest: `menu_shot_native` (two tabs over play at 1280x720, native), `menu_shot_oracle` (800x600, the oracle),
-`menu_settings` (`cmake/menu_settings.cmake`: `--ui-set` over a copy of `tools/state_tests/menu_settings.ini`; values
-on their lines, comments and unknown keys kept, new keys appended, read back by a second run), `state_menu_native` and
+`menu_settings` (`cmake/menu_settings.cmake`: a copy of `tools/state_tests/menu_settings.ini`, which has general keys
+after its `[controls]` section as earlier builds wrote them, read as it is (`--print-settings 1`), then `--ui-set` over it
+(each family of general keys, then `controls.forward` and `controls.mouse_sensitivity` as the Controls tab sets them):
+values on their lines, comments and unknown keys kept, new keys added, every general key once and before the one
+`[controls]`; a new run reads every value back), `state_menu_native` and
 `state_menu_oracle` (the menu open twice between two save states; a run that loads the first state without the menu
 reaches the same second state: the menu changes nothing in the game).
 
