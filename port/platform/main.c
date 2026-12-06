@@ -10,10 +10,12 @@
 #include <port/asan.h>
 #include <port/controls.h>
 #include <port/disc.h>
+#include <port/gameplay.h>
 #include <port/host.h>
 #include <port/images.h>
 #include <port/memory.h>
 #include <port/menu.h>
+#include <port/names.h>
 #include <port/platform.h>
 #include <port/programs.h>
 #include <port/replay.h>
@@ -47,6 +49,8 @@ static void usage(void) {
         "  --headless        no window and no real-time pacing (tests; implied by the comparison)\n"
         "  --dump-frames DIR write each frame shown as DIR/frame_NNNNNN.png (the display area)\n"
         "  --dump-every N    only every Nth frame shown (default 1)\n"
+        "  --dump-names FILE write the game's area, world, creature and item names (decoded from\n"
+        "                    the disc's STAT.T) to FILE as text, then exit without running the game\n"
 #ifdef PORT_STATE_COMPARE
         "comparison with the retail game (tools/state-compare; built with ST_STATE_COMPARE):\n"
         "  --input FILE      replay pad 1 from a PCSX-Redux drive script\n"
@@ -73,6 +77,7 @@ static void usage(void) {
     fputs(audio_usage(), stderr);
     fputs(port_state_usage(), stderr);
     fputs(port_quick_usage(), stderr);
+    fputs(port_auto_key_usage(), stderr);
     fputs(port_keys_usage(), stderr);
     fputs(port_controls_usage(), stderr);
     fputs(render_usage(), stderr);
@@ -128,6 +133,8 @@ static void port_programs_run_entry(void) {
 }
 
 int main(int argc, char **argv) {
+    const char *dump_names = NULL;
+
     audio_scan_args(argc, argv); /* --headless (port/platform) also means no audio device */
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -194,6 +201,8 @@ int main(int argc, char **argv) {
             port_options.dump_frames = argv[++i];
         } else if (strcmp(arg, "--dump-every") == 0 && i + 1 < argc) {
             port_options.dump_every = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(arg, "--dump-names") == 0 && i + 1 < argc) {
+            dump_names = argv[++i];
         } else if (strcmp(arg, "--card") == 0 && i + 1 < argc) {
             port_options.card_path = argv[++i];
         } else if (strcmp(arg, "--rand-seed") == 0 && i + 1 < argc) {
@@ -209,6 +218,8 @@ int main(int argc, char **argv) {
             /* port/platform/controls.c: --kbm-events, --kbm-log, --mouse-* */
         } else if (port_quick_parse_option(argc, argv, &i)) {
             /* port/platform/quicksave.c: --quick-save-at, --quick-load, --teleport */
+        } else if (port_auto_key_parse_option(argc, argv, &i)) {
+            /* port/platform/gameplay.c: --auto-key-test */
         } else if (port_state_parse_option(argc, argv, &i)) {
             /* port/platform/savestate.c: --load-state, --save-state-at, --build-id */
         } else if (audio_parse_option(argc, argv, &i)) {
@@ -236,6 +247,14 @@ int main(int argc, char **argv) {
 #endif
     if (port_disc_open(port_options.disc) != 0) {
         return 1;
+    }
+    /* the names list (port/platform/names.c): read off the disc, no game run */
+    if (dump_names != NULL) {
+        if (st_names_load() != 0 || st_names_dump(dump_names) != 0) {
+            return 1;
+        }
+        fprintf(stderr, "[names] %s: %d unknown glyph codes\n", dump_names, st_names_unknown_glyphs());
+        return st_names_unknown_glyphs() == 0 && st_names_check_tables(NULL, 0) == 0 ? 0 : 1;
     }
 #ifdef PORT_STATE_COMPARE
     port_census_init(); /* ST_DRAW_CENSUS (tools/draw-census) */

@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include <port/controls.h>
+#include <port/gameplay.h>
 #include <port/host.h>
 #include <port/platform.h>
 #include <port/savestate.h>
@@ -101,6 +102,7 @@ RenderSettings render_settings = {
     VIGNETTE_DEFAULT, /* vignette */
     FILM_GRAIN_DEFAULT, /* film_grain */
     1,             /* message_dim: modern */
+    1,             /* auto_key: on */
 };
 
 static const RenderBackend *backend;
@@ -356,6 +358,8 @@ static int set_option(const char *key, const char *value) {
         return percent(value, &render_settings.film_grain);
     } else if (strcmp(key, "message_dim") == 0) {
         return on_off(value, &render_settings.message_dim);
+    } else if (strcmp(key, "auto_key") == 0) {
+        return on_off(value, &render_settings.auto_key);
     } else {
         return -1;
     }
@@ -371,7 +375,7 @@ static const char *const option_names[] = {
     "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
     "display_hz", "volume", "menu_pause", "show_fps", "ui_scale", "texture_aa", "sharpness",
     "smooth_shading", "texture_deband", "dither", "fog_shape", "darkness", "ssao", "vignette", "film_grain",
-    "message_dim",
+    "message_dim", "auto_key",
 };
 static int print_settings; /* --print-settings 1 (render_settings_print) */
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
@@ -396,6 +400,11 @@ int render_set_option(const char *key, const char *value) {
     }
     option_changed[i] = 1;
     return 0;
+}
+
+/* the auto key's switch (game/st_auto_key.c); the PS1 look leaves it alone: it is gameplay, not the picture */
+int port_auto_key_enabled(void) {
+    return render_settings.auto_key;
 }
 
 static const char *filter_name(int f) {
@@ -486,6 +495,8 @@ int render_get_option(const char *key, char *out, int size) {
         snprintf(out, (size_t)size, "%d", s->film_grain);
     } else if (strcmp(key, "message_dim") == 0) {
         snprintf(out, (size_t)size, "%d", s->message_dim);
+    } else if (strcmp(key, "auto_key") == 0) {
+        snprintf(out, (size_t)size, "%d", s->auto_key);
     } else {
         if (size > 0) {
             out[0] = 0;
@@ -522,6 +533,7 @@ static const struct {
     { "--smooth-shading", "smooth_shading" }, { "--texture-deband", "texture_deband" }, { "--dither", "dither" },
     { "--fog-shape", "fog_shape" }, { "--darkness", "darkness" }, { "--ssao", "ssao" }, { "--vignette", "vignette" },
     { "--film-grain", "film_grain" }, { "--message-dim", "message_dim" },
+    { "--auto-key", "auto_key" },
 };
 
 static void cmdline_set(const char *key, const char *value) {
@@ -609,6 +621,8 @@ const char *render_usage(void) {
            "                    texels (distant, oblique faces): 1 (off), 2, 4, 8, 16 samples (default " TEXTURE_AA_DEFAULT_NAME ")\n"
            "  --message-dim 0|1  native: the screen stays dimmed behind an inscription's text (default 1;\n"
            "                    0 or the PS1 look: the PS1's, bright behind the text; docs/M2_2D.md)\n"
+           "  --auto-key 0|1    examining a door locked with a key you carry unlocks it, as the item menu's use\n"
+           "                    of the key would (default 1; 0: the PS1's; either renderer; docs/GAMEPLAY.md)\n"
            "  --render-filter-2d nearest|bilinear  native: 2D (HUD, text, menus) filtering (default nearest)\n"
            "  --render-filter-picture nearest|bilinear|sharp  native: movies and pictures shown from VRAM (the title,\n"
            "                    the logos, the loading picture) scaled to the window (default bilinear)\n"
@@ -714,6 +728,9 @@ static const char settings_template[] =
     "# the screen stays dimmed while an inscription's text shows, as behind a spoken line (1); 0: the PS1's\n"
     "# (bright behind the text, a dark flash as it closes). The PS1 look restores the PS1's\n"
     "message_dim = 1\n"
+    "# gameplay (docs/GAMEPLAY.md): examining a door locked with a key you carry unlocks it, as using the key from\n"
+    "# the item menu would (1); 0: use the key from the menu, as on the PS1\n"
+    "auto_key = 1\n"
     "# the sound's volume, 0..100\n"
     "volume = 100\n"
     "# the F1 menu: the game holds still while it is open (1), a pictures-a-second counter (show_fps), its size\n"

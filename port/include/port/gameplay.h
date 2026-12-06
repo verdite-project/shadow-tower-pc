@@ -1,0 +1,48 @@
+/*
+ * The port's gameplay conveniences (docs/GAMEPLAY.md). Safe to include from game code.
+ *
+ * Unlock with keys you carry (settings key auto_key, game/st_auto_key.c): examining a door locked with a key the
+ * player holds uses the key on it as the item menu would, through the game's own item_use.
+ */
+#ifndef PORT_GAMEPLAY_H
+#define PORT_GAMEPLAY_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* KF_PORT_HOOK(examine_object, b) (src/game/item/item.c, player_examine): b is the AreaObject reached */
+void port_hook_examine_object(void *object);
+/* render_settings.auto_key (port/render/render.c: set_option, settings.ini, --auto-key) */
+int port_auto_key_enabled(void);
+/* doors unlocked this run, and the last key used (-1: none); the tests' */
+unsigned int port_auto_key_unlocked(void);
+int port_auto_key_last(void);
+
+/*
+ * --auto-key-test STEP[,STEP...] (port/platform/gameplay.c; the tests, docs/GAMEPLAY.md): steps taken in play, at
+ * the area's frame hook, each once its vblank has come and the step before it was taken:
+ *   V:warp:AREA:X:Y:Z:YAW  player_warp to that position (the viewer's, in world units) and yaw, as the teleport does
+ *   V:give:ID              item_add(ID): one more of the item, as a pick-up adds it
+ *   V:drop:ID              none of the item left
+ *   V:use:ID               item_use(ID), the call the item menu makes when the item is chosen
+ *   V:report               log the viewer, the keys held and every key-locked door, gate and mechanism of the area
+ */
+enum { PORT_AUTO_KEY_WARP, PORT_AUTO_KEY_GIVE, PORT_AUTO_KEY_DROP, PORT_AUTO_KEY_USE, PORT_AUTO_KEY_REPORT };
+typedef struct {
+    unsigned int vblank;
+    int op;
+    int arg[5];
+} PortAutoKeyStep;
+int port_auto_key_parse_option(int argc, char **argv, int *i);
+const char *port_auto_key_usage(void);
+/* the next step if it is due at `vblank` (it is then taken: 1), else 0 */
+int port_auto_key_test_take(unsigned int vblank, PortAutoKeyStep *out);
+/* game/st_auto_key.c, from the area's frame hook (game/st_overlay.c): takes the steps due */
+void st_auto_key_frame(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

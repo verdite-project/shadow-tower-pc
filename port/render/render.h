@@ -82,6 +82,9 @@ typedef struct {
     /* retail quirks (docs/M2_2D.md); the PS1 look restores retail */
     int message_dim;      /* the screen stays dimmed while an inscription's text shows, as behind a spoken line's
                              (1, default); 0: retail's (bright behind the text, a dark flash as it closes) */
+    /* gameplay (docs/GAMEPLAY.md); not part of the PS1 look */
+    int auto_key;         /* examining a door locked with a key in the bag unlocks it as the item menu would (1,
+                             default; game/st_auto_key.c); 0: retail's (use the key from the menu) */
 } RenderSettings;
 
 extern RenderSettings render_settings;
