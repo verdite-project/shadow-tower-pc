@@ -317,7 +317,7 @@ static const struct {
     { 15, 9, BY_SCRIPT_HIDES },
     { 24, 2, BY_SCRIPT_UNLOCKS }, { 24, 3, BY_SCRIPT_OPENS },
     { 26, 0, BY_SCRIPT_STARTS },
-    { 27, 15, BY_SCRIPT_OPENS }, { 27, 16, BY_SCRIPT_OPENS }, { 27, 19, BY_SCRIPT_OPENS },
+    { 27, 16, BY_SCRIPT_OPENS }, { 27, 19, BY_SCRIPT_OPENS }, /* (27's #15: the key slot's, key_slots) */
     { 28, 1, BY_SCRIPT_OPENS }, { 28, 2, BY_SCRIPT_OPENS }, { 28, 3, BY_SCRIPT_OPENS }, { 28, 26, BY_SCRIPT_OPENS },
     { 30, 1, BY_SCRIPT_HIDES }, { 30, 2, BY_SCRIPT_HIDES }, { 30, 3, BY_SCRIPT_HIDES }, { 30, 4, BY_SCRIPT_HIDES },
     { 30, 5, BY_SCRIPT_HIDES }, { 30, 6, BY_SCRIPT_HIDES },
@@ -335,6 +335,120 @@ static const struct {
 } script_blocks[] = {
     { 27, 38 },
 };
+
+/* ---- Key slots (automap_markers.h) -------------------------------------------------------------------------------
+ * Every overlay's item hook surveyed (the AreaHook after map_restore_progress in src/maps/NNN_x/header.c). The ones
+ * that take an item at a thing in reach, put it in (a hidden ground item slides out: map_slide_ground_item) and set a
+ * story flag are key slots:
+ *   272 map_use_item_on_creature: item 303 at table A entry 48 (a slot in the wall, kind none): map_step_creature
+ *       slides table C item 29 out, opens object 15 (map_open_object: the crystal coffin, radius 0, so never examined;
+ *       mode 0xff: no other way opens it), entry 49 is freed; flag 14 (map_restore_progress)
+ *   152 map_use_item_on_object: item 304 at object 4: map_update_events slides item 11 out, puts out objects 5-9 and
+ *       changes the caverns' lights; flag 15
+ *   172 map_use_item_on_object: item 298 at object 12: item 28 slides down, the creatures fade in again; flag 26
+ *   262 map_use_item_on_object: item 297 at object 22 / 23: item 28 / 29 slides out and the things hidden with it
+ *       drop (map_redrop_ground_item); event_flags2 bits 10 / 11
+ * Not key slots: 102's (item 299 given to a person, entry 49, who leaves), 012's and 242's (the SACRED FEATHER sends
+ * a creature away), 182's (item 305 anywhere: a warp) */
+static const AmapKeySlot key_slots[] = {
+    { 27, PORT_AUTOMAP_THING_CREATURE, 48, 303, 0, 14, 29, 15, AMAP_SLOT_OPENS },
+    { 15, PORT_AUTOMAP_THING_OBJECT, 4, 304, 0, 15, 11, -1, AMAP_SLOT_CHANGES },
+    { 17, PORT_AUTOMAP_THING_OBJECT, 12, 298, 0, 26, 28, -1, AMAP_SLOT_CHANGES },
+    { 26, PORT_AUTOMAP_THING_OBJECT, 22, 297, 1, 10, 28, -1, AMAP_SLOT_GIVES },
+    { 26, PORT_AUTOMAP_THING_OBJECT, 23, 297, 1, 11, 29, -1, AMAP_SLOT_GIVES },
+};
+#define KEY_SLOTS ((int)(sizeof key_slots / sizeof key_slots[0]))
+#define SLOT_GROUP 0x100 /* a key slot's link on the map (PortAutomapMarker.group): SLOT_GROUP + its index */
+
+int amap_key_slots(const AmapKeySlot **list) {
+    *list = key_slots;
+    return KEY_SLOTS;
+}
+
+int amap_key_slot(int area, int source, int index) {
+    int i;
+
+    for (i = 0; i < KEY_SLOTS; i++) {
+        if (key_slots[i].area == area && key_slots[i].source == source && key_slots[i].index == index) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int amap_key_slot_flag(int area, int source, int index, int *word, int *bit) {
+    int i = amap_key_slot(area, source, index);
+
+    if (i >= 0) {
+        *word = key_slots[i].flag_word;
+        *bit = key_slots[i].flag_bit;
+    }
+    return i;
+}
+
+/* the key slot that opens object `index` of area `area`, -1 none */
+static int slot_opening(int area, int index) {
+    int i;
+
+    for (i = 0; i < KEY_SLOTS; i++) {
+        if (key_slots[i].area == area && key_slots[i].does == AMAP_SLOT_OPENS && key_slots[i].opens == index) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* whether ground item `index` of area `area` is a key slot's own (the item shown once put in): not one to find */
+static int slot_item(int area, int index) {
+    int i;
+
+    for (i = 0; i < KEY_SLOTS; i++) {
+        if (key_slots[i].area == area && key_slots[i].shows == index) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* whether the key slot `slot` of the things has had its item put in, -1 when it is not among them */
+static int slot_done(const PortAutomapThing *things, int n, int slot) {
+    int k;
+
+    for (k = 0; k < n; k++) {
+        if (things[k].slot == slot + 1) {
+            return things[k].slot_done != 0;
+        }
+    }
+    return -1;
+}
+
+/* a key slot's marker: "Key slot", the item it takes (the game's own name, as a locked door's key), and once used
+ * that it is in; the secrets cheat: what it works, linked to what it opens */
+static void key_slot(const PortAutomapThing *t, const AmapNames *names, int cheats, PortAutomapMarker *m) {
+    const AmapKeySlot *s = &key_slots[t->slot - 1];
+    char buf[64], line[96];
+    const char *item = name_or(names->item, s->item, "Item %d", buf, sizeof buf);
+
+    m->kind = PORT_AUTOMAP_MARK_KEY_SLOT;
+    m->angle = (float)t->yaw * (TWO_PI / 4096.0f);
+    if (t->slot_done) {
+        m->flags |= PORT_AUTOMAP_MARK_DONE;
+        snprintf(m->text, sizeof m->text, "Key slot\n%s put in", item);
+    } else {
+        snprintf(m->text, sizeof m->text, "Key slot\nNeeds %s", item);
+    }
+    if (cheats & AMAP_CHEAT_SECRETS) {
+        if (s->does == AMAP_SLOT_OPENS) {
+            m->group = SLOT_GROUP + (t->slot - 1);
+            m->flags |= PORT_AUTOMAP_MARK_OPENER;
+            add_line(m, "Opens a mechanism (linked)");
+        } else {
+            snprintf(line, sizeof line, "%s", s->does == AMAP_SLOT_GIVES ? "Its scene brings out things to take"
+                                                                         : "Its scene changes the area");
+            add_line(m, line);
+        }
+    }
+}
 
 static const char *script_line(int area, int index) {
     size_t i;
@@ -415,10 +529,33 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         m->way = -1;
         m->source = t->source;
         m->index = t->index;
-        switch (t->source) {
+        if (t->slot > 0 && t->slot <= KEY_SLOTS && key_slots[t->slot - 1].area == here &&
+            (t->source == PORT_AUTOMAP_THING_OBJECT || t->source == PORT_AUTOMAP_THING_CREATURE)) {
+            /* a key slot (key_slots): a creature (area 27's #48, no kind of its own) or an object of kind none */
+            key_slot(t, names, cheats, m);
+        } else switch (t->source) {
         case PORT_AUTOMAP_THING_OBJECT:
             if (!amap_object_marked(t->kind, t->mode) || note == AMAP_NOTE_SCENERY) {
                 continue; /* (scenery: the owner's notes say so where the data cannot, area 6's falling body) */
+            }
+            if (slot_opening(here, t->index) >= 0) {
+                /* what a key slot opens (area 27's crystal coffin, a gate of the game's no examine opens): a
+                 * mechanism, open once the slot has its item or the game holds it open */
+                int s = slot_opening(here, t->index), done = slot_done(things, n, s);
+
+                m->kind = PORT_AUTOMAP_MARK_MECHANISM;
+                m->angle = (float)t->yaw * (TWO_PI / 4096.0f);
+                if (done > 0 || t->state == DOOR_OPENING || t->state == DOOR_OPEN || t->state == DOOR_HELD_OPEN) {
+                    m->flags |= PORT_AUTOMAP_MARK_DONE;
+                    snprintf(m->text, sizeof m->text, "Mechanism\nOpen");
+                } else {
+                    snprintf(m->text, sizeof m->text, "Mechanism\nThe key slot beside it opens it");
+                }
+                if (cheats & AMAP_CHEAT_SECRETS) {
+                    m->group = SLOT_GROUP + s;
+                    add_line(m, "Its key slot opens it (linked)");
+                }
+                break;
             }
             switch (t->kind) {
             case KIND_DOOR:
@@ -537,6 +674,9 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             }
             break;
         case PORT_AUTOMAP_THING_ITEM:
+            if (t->index < 32 && slot_item(here, t->index)) {
+                continue; /* (the item a key slot shows once it is put in: its own marker says so) */
+            }
             if (t->state == ITEM_HIDDEN) {
                 if (!(cheats & AMAP_CHEAT_ITEMS) && !guided) {
                     continue;

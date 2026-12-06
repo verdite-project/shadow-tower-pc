@@ -322,7 +322,7 @@ int port_automap_markers(const PortAutomapMarker **list) {
 /* a count of each kind of marker: "3 doors (1 locked), 2 exits, ..." */
 static void census(char *out, size_t size, const PortAutomapMarker *list, int n) {
     static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = { "doors", "locked", "exits", "save points", "healing points",
-        "message stones", "items", "people", "creatures", "secrets", "hazards" };
+        "message stones", "items", "people", "creatures", "secrets", "hazards", "key slots", "mechanisms" };
     int count[PORT_AUTOMAP_MARK_KINDS] = { 0 }, i, k;
     size_t at;
 

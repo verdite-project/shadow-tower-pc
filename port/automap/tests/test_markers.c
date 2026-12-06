@@ -32,7 +32,7 @@ static const char *area_name(int area) {
 }
 
 static const char *item_name(int item) {
-    return item == 274 ? "TEST KEY" : item == 100 ? "TEST SWORD" : NULL;
+    return item == 274 ? "TEST KEY" : item == 100 ? "TEST SWORD" : item == 303 ? "TEST SLOT KEY" : NULL;
 }
 
 static const char *creature_name(int kind) {
@@ -587,6 +587,55 @@ static void test_mechanism(void) {
     free(p.seen);
 }
 
+/* M7: a key slot (key_slots: area 27's creature #48 takes item 303 and opens object #15, a gate of kind 50; table C
+ * item 29 shows the item put in): "Key slot / Needs <item>", "<item> put in" once its flag is set; what it opens a
+ * mechanism, not a gate, open with it; the slot's own item never an item to find; the secrets cheat links the two */
+static void test_key_slots(void) {
+    const AmapKeySlot *list;
+    PortAutomapThing t[3];
+    PortAutomapMarker m[4];
+    int n, k, word = -1, bit = -1, s = amap_key_slot_flag(27, PORT_AUTOMAP_THING_CREATURE, 48, &word, &bit);
+
+    CHECK(s >= 0 && word == 0 && bit == 14, "area 27's creature #48 is a key slot, flag 14 (%d %d %d)", s, word, bit);
+    CHECK(amap_key_slot(27, PORT_AUTOMAP_THING_OBJECT, 48) < 0 && amap_key_slot(26, PORT_AUTOMAP_THING_CREATURE, 48) < 0,
+        "not another table's or area's entry");
+    n = amap_key_slots(&list);
+    for (k = 0; k < n; k++) {
+        CHECK(amap_key_slot(list[k].area, list[k].source, list[k].index) == k, "slot %d is found", k);
+        CHECK(list[k].item >= 272 && list[k].item < 314 && list[k].shows < 32 &&
+                  (list[k].opens >= 0) == (list[k].does == AMAP_SLOT_OPENS),
+            "slot %d is sound", k);
+    }
+    t[0] = thing(PORT_AUTOMAP_THING_CREATURE, 0xffff, 1);
+    t[0].index = 48;
+    t[0].slot = s + 1;
+    t[1] = object(50, 255, 0);
+    t[1].index = 15;
+    t[1].mode = 0xff;
+    t[2] = thing(PORT_AUTOMAP_THING_ITEM, 303, 4);
+    t[2].index = 29;
+    n = amap_markers_build(t, 3, 27, &names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES, m, 4);
+    CHECK(n == 2, "the slot and the mechanism, not the slot's own item (%d)", n);
+    CHECK(m[0].kind == PORT_AUTOMAP_MARK_KEY_SLOT && strcmp(m[0].text, "Key slot\nNeeds TEST SLOT KEY") == 0 &&
+              !(m[0].flags & PORT_AUTOMAP_MARK_DONE),
+        "the slot: %s", m[0].text);
+    CHECK(m[1].kind == PORT_AUTOMAP_MARK_MECHANISM && strcmp(m[1].text, "Mechanism\nThe key slot beside it opens it") == 0,
+        "what it opens: %s", m[1].text);
+    CHECK(m[0].group < 0 && m[1].group < 0, "no link without the secrets cheat");
+    n = amap_markers_build(t, 3, 27, &names, AMAP_CHEAT_SECRETS, m, 4);
+    CHECK(n == 2 && m[0].group >= 0 && m[0].group == m[1].group && (m[0].flags & PORT_AUTOMAP_MARK_OPENER) &&
+              !(m[1].flags & PORT_AUTOMAP_MARK_OPENER),
+        "the secrets cheat links them");
+    t[0].slot_done = 1;
+    n = amap_markers_build(t, 3, 27, &names, 0, m, 4);
+    CHECK(n == 2 && strcmp(m[0].text, "Key slot\nTEST SLOT KEY put in") == 0 && (m[0].flags & PORT_AUTOMAP_MARK_DONE),
+        "used: %s", m[0].text);
+    CHECK(strcmp(m[1].text, "Mechanism\nOpen") == 0 && (m[1].flags & PORT_AUTOMAP_MARK_DONE), "opened: %s", m[1].text);
+    n = amap_markers_build(t, 3, 26, &names, AMAP_CHEAT_CREATURES, m, 4);
+    CHECK(n == 2 && m[0].kind == PORT_AUTOMAP_MARK_ENEMY && m[1].kind == PORT_AUTOMAP_MARK_DOOR,
+        "in another area: a creature and a gate as before");
+}
+
 /* M7: an item gate (kind 51) is a chest (area 6's objects 19 and 20, type 126): "Chest", "Open", "Empty" once open with
  * its item taken, "Locked chest" with its key; what it hides only with the items cheat */
 static void test_chest(void) {
@@ -692,6 +741,7 @@ int test_markers_run(void) {
     test_versions();
     test_chest();
     test_mechanism();
+    test_key_slots();
     test_objects();
     test_items_and_creatures();
     test_place();

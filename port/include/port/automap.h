@@ -108,6 +108,8 @@ typedef struct {
     int radius;             /* an object: its type record's body radius (collision_query) */
     int found;              /* a door: the player has been through its doorway (the fog's walked marks; the host sets it:
                                a secret door shows once found) */
+    int slot;               /* a key slot (amap_key_slots, port/automap/automap_markers.c): its index + 1; 0 none */
+    int slot_done;          /* a key slot: its item has been put in (the story flag its scene sets) */
 } PortAutomapThing;
 #define PORT_AUTOMAP_THINGS (240 + 64 + 64)
 /* (game side, host stack) the tables' live entries into out (at most max): their count. Call only when
@@ -118,6 +120,10 @@ int st_automap_read_things(PortAutomapThing *out, int max);
  * gate the game only animates (objects_load starts a gate of mode 0xfe, 0xfd or 0xfb in a loop player_examine never
  * opens: a lamp's flame) */
 int amap_object_marked(int kind, int mode);
+/* (port/automap/automap_markers.c, pure; both sides) whether an entry of table A or B (PORT_AUTOMAP_THING_CREATURE,
+ * _OBJECT) of `area` is a key slot (an item put in it works something: amap_key_slots): its index in the table, and
+ * the story flag its scene sets in *word (0 game_progress.event_flags, 1 event_flags2) and *bit; -1 none */
+int amap_key_slot_flag(int area, int source, int index, int *word, int *bit);
 /* (game side) the marked objects of `area` off the disc (FDAT.T member area * 10 + 3), as at a first visit; their
  * count, or -1 */
 int st_automap_disc_things(int area, PortAutomapThing *out, int max);
@@ -216,6 +222,8 @@ enum {
     PORT_AUTOMAP_MARK_ENEMY,       /* a creature (the creatures cheat only) */
     PORT_AUTOMAP_MARK_SECRET,      /* a part of the map an area's script changes (the secrets cheat only) */
     PORT_AUTOMAP_MARK_HAZARD,      /* a deadly floor (the plan's PORT_AUTOMAP_DEATH: area 6's spike pit), once seen */
+    PORT_AUTOMAP_MARK_KEY_SLOT,    /* a key slot: an item put in it works something (amap_key_slots) */
+    PORT_AUTOMAP_MARK_MECHANISM,   /* a thing a key slot opens (area 27's crystal coffin): not a way through */
     PORT_AUTOMAP_MARK_KINDS
 };
 #define PORT_AUTOMAP_MARK_DONE 1  /* a door standing open */

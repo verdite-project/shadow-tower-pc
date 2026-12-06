@@ -1049,7 +1049,7 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
     } else if (std::strcmp(arg, "--automap-hover") == 0) {
         if (!automap_view_set_test_hover(next)) {
             std::fprintf(stderr, "--automap-hover wants X,Z or door|locked|exit|save|healing|message|item|person|"
-                                 "creature[:N], not %s\n", next);
+                                 "creature|secret|hazard|keyslot|mechanism[:N], not %s\n", next);
             std::exit(1);
         }
     } else if (std::strcmp(arg, "--ui-shot-dir") == 0 || std::strcmp(arg, "--automap-shot-dir") == 0) {

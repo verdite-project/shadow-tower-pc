@@ -104,8 +104,32 @@ int st_automap_door_texture_share(int area, int type) {
     return *s < 0 ? -1 : (*s - 1) * 10;
 }
 
+/* whether the story flag a key slot's scene sets is set (amap_key_slot_flag): its item is in */
+static int slot_flag_set(int word, int bit) {
+    unsigned int w = word == 0 ? game_progress.event_flags.word : game_progress.event_flags2.word;
+
+    return (w >> bit) & 1;
+}
+
+static int is_slot(int area, int source, int index) {
+    int word, bit;
+
+    return amap_key_slot_flag(area, source, index, &word, &bit) >= 0;
+}
+
+/* a key slot's fields of a thing (amap_key_slot_flag): done from the story flag when `live` */
+static void slot_fields(PortAutomapThing *t, int area, int live) {
+    int word = 0, bit = 0, s = amap_key_slot_flag(area, t->source, t->index, &word, &bit);
+
+    if (s >= 0) {
+        t->slot = s + 1;
+        t->slot_done = live ? slot_flag_set(word, bit) : 0;
+        t->absent = 0;
+    }
+}
+
 int st_automap_read_things(PortAutomapThing *out, int max) {
-    int i, n = 0;
+    int i, n = 0, area = area_state.area;
 
     /* table B: the objects (objects_load: an entry per record of the area file; type 0xffff removed) */
     for (i = 0; i < 240 && n < max; i++) {
@@ -119,8 +143,9 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
             continue;
         }
         kind = vis_table_b.types[e->type].kind;
-        if (!amap_object_marked(kind, e->params.door.mode)) {
-            continue;
+        if (!amap_object_marked(kind, e->params.door.mode) &&
+            !is_slot(area, PORT_AUTOMAP_THING_OBJECT, i)) {
+            continue; /* (a key slot is marked whatever its kind: none, a model in the wall) */
         }
         t = &out[n++];
         memset(t, 0, sizeof *t);
@@ -146,6 +171,7 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         }
         t->type = e->type;
         t->radius = vis_table_b.types[e->type].radius;
+        slot_fields(t, area, 1);
     }
     /* table C: the ground items (0-31 the area's, 32-63 drops); NONE and PICKED_UP are not on the ground */
     for (i = 0; i < 64 && n < max; i++) {
@@ -198,6 +224,7 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         t->drop_chances[0] = c->drop_chance0;
         t->drop_chances[1] = c->drop_chance1;
         t->drop_chances[2] = c->drop_chance2;
+        slot_fields(t, area, 1);
         if (c->state == CREATURE_STATE_WAITING) {
             /* not spawned: where it appears (creature_return_home: its home record's cell and its offset in it) */
             t->absent = 1;
@@ -274,7 +301,7 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         PortAutomapThing *t;
 
         /* (the record's params start at 16: params.door.mode is rec[17]) */
-        if (!amap_object_marked(kind, rec[17])) {
+        if (!amap_object_marked(kind, rec[17]) && !(kind >= 0 && is_slot(area, PORT_AUTOMAP_THING_OBJECT, r))) {
             continue;
         }
         t = &out[n++];
@@ -303,20 +330,23 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
             t->z += 2048;
             t->arg = (rec[16] & rec[17] & rec[18]) != 0xff;
         }
+        slot_fields(t, area, 0);
     }
     /* table A's doors (entries 56-63: the leaves of the doors a passage of the event button swings open), from the
-     * creatures chunk (the second: CreatureFileEntry, 24 bytes) at their home block (creature_return_home) */
+     * creatures chunk (the second: CreatureFileEntry, 24 bytes) at their home block (creature_return_home); and the
+     * key slots of table A */
     {
         static u8 blocks[0x10000]; /* member area * 10 + 1: vis_records first (512 x 12) */
         const u8 *c = disc_buf + le32(disc_buf) + 4 + 4;
         int i, size = st_fdat_read_member(area * 10 + 1, blocks, sizeof blocks);
 
-        for (i = 56; i < 64 && n < max && size >= 512 * 12; i++) {
+        for (i = 0; i < 64 && n < max && size >= 512 * 12; i++) {
             const u8 *e = c + i * 24;
             unsigned int home = e[2] | e[3] << 8;
             PortAutomapThing *t;
 
-            if (e[0] == 0xff || home >= 512) {
+            /* (and a creature that is a key slot: area 27's #48) */
+            if (e[0] == 0xff || home >= 512 || (i < 56 && !is_slot(area, PORT_AUTOMAP_THING_CREATURE, i))) {
                 continue;
             }
             t = &out[n++];
@@ -331,6 +361,7 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
             t->yaw = (e[16] | e[17] << 8) & 0xfff;
             t->state = CREATURE_STATE_WAITING;
             t->absent = 1;
+            slot_fields(t, area, 0);
         }
     }
     return n;
@@ -349,7 +380,8 @@ int st_automap_disc_unmarked(int area, PortAutomapThing *out, int max) {
         int kind = record_kind(rec, types);
         PortAutomapThing *t;
 
-        if (kind < 0 || kind == OBJECT_KIND_NONE || amap_object_marked(kind, rec[17])) {
+        if (kind < 0 || kind == OBJECT_KIND_NONE || amap_object_marked(kind, rec[17]) ||
+            is_slot(area, PORT_AUTOMAP_THING_OBJECT, r)) {
             continue;
         }
         t = &out[n++];
@@ -457,6 +489,7 @@ int st_automap_browse_things(int area, PortAutomapThing *out, int max) {
         if (door && bit_of(st.finished, t.index)) {
             t.state = 255;
         }
+        slot_fields(&t, area, 1); /* (a key slot: its item in or not, by the story flag) */
         out[kept++] = t;
     }
     /* the ground items (ground_items_load): the area's 32, resting unless an item the player has already picked up

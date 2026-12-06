@@ -36,6 +36,30 @@ typedef struct {
 #define AMAP_DOOR_MIN 768.0f    /* the width of a doorway measured on the plan: at least, at most */
 #define AMAP_DOOR_MAX 3072.0f
 
+/* ---- Key slots (docs/AUTOMAP.md "Key slots") ---------------------------------------------------------------------
+ * A thing in the wall the player uses an item at (the pause menu's Use): the area's overlay checks the item and what
+ * stands in reach (map_use_item_on_creature / _on_object, src/maps/NNN_x/map.c), then its scene puts the item in the
+ * slot (a hidden ground item of its own slides out), opens or changes what the slot works, and sets a story flag.
+ * The link is in the overlays' code alone (no table, field or flag of the data names it), so it is transcribed here
+ * from the decomp, as the scripts' survey is (by_script) */
+enum {
+    AMAP_SLOT_OPENS,   /* opens `opens`, an object of table B (area 27's crystal coffin) */
+    AMAP_SLOT_CHANGES, /* its scene changes the area (lights, things put out or in) */
+    AMAP_SLOT_GIVES,   /* its scene brings out things to take */
+};
+typedef struct {
+    unsigned char area, source, index; /* the slot: an entry of table A or B (PORT_AUTOMAP_THING_CREATURE, _OBJECT) */
+    unsigned short item;               /* the item it takes */
+    unsigned char flag_word, flag_bit; /* the story flag its scene sets: game_progress.event_flags (0) or event_flags2 (1) */
+    signed char shows;                 /* the ground item (table C) that shows the item put in, -1 none */
+    signed char opens;                 /* AMAP_SLOT_OPENS: the object it opens, else -1 */
+    unsigned char does;                /* AMAP_SLOT_* */
+} AmapKeySlot;
+/* the table: its count, the list in *list */
+int amap_key_slots(const AmapKeySlot **list);
+/* the key slot an entry of area `area` is (its index in the table), -1 none */
+int amap_key_slot(int area, int source, int index);
+
 /* the markers of `n` things of area `here` into out (at most max): their count. Creatures only with the creatures
  * cheat (people, who talk, always while they are there); items hidden until their gate opens only with the items
  * cheat; objects a script took out only with the secrets cheat (cheats: AMAP_CHEAT_*) */

@@ -313,6 +313,8 @@ markers and their labels, then places them on the plan.
 | the map changes here (a purple bar) | a map block an area's script swaps (area 27's block 38): with the `secrets` cheat only | "The map changes here", "The area's script swaps this block for another" |
 | deadly drop (a yellow warning triangle) | a block whose floors the plan gives the deadly kind (area 6's block 68, below), once any of them is seen: one marker a block, at its seen deadly cell nearest their middle; on another level dimmed less than other markers | "Deadly drop", "Instant death: the spikes below", "(the area's script kills whoever lands in it)"; the hatched cells themselves label too |
 | secret door (a door, faint) | a door the owner's notes name a secret door (below), not found: with the `secrets` cheat only | "Secret door", "Looks like the wall: not found yet"; once found or open, an ordinary door |
+| key slot (a red keyhole plate, hollow once used) | a key slot (below): table A or B entries of `amap_key_slots` | "Key slot", "Needs <item>" (the game's item name, as a locked door's key); "<item> put in" once its story flag is set; the `secrets` cheat: what it works, linked to what it opens |
+| mechanism (a wheel, hollow once open) | what a key slot opens (area 27's crystal coffin, object 15) | "Mechanism", "The key slot beside it opens it"; "Open" once the slot has its item (or the game holds it open) |
 
 - **The object's kind** is its type record's (`vis_table_b.types[type].kind`), as `player_examine` reads it.
   `objects_load` leaves the entry's own kind at NONE for the kinds it hands to the area's `load_object` hook, a
@@ -341,6 +343,28 @@ markers and their labels, then places them on the plan.
   with the gate's sounds, and it shuts again once the player is 8192 away. Nothing else reacts: not a group or item
   gate, and area 6's script does not read them. Gates opened by a script, by themselves or held open (modes
   0xf8-0xfc) stay gates however high they are (a raised one may be a real way, a drawbridge).
+- **Key slots (M7).** Some things are opened or worked by an item the player uses (the pause menu's Use) at a slot in
+  the wall, not by a key in a lock. Area 27's crystal coffin (object 15, kind 50, type 167, mode 0xff, radius 0:
+  `player_examine` never finds it, and nothing but the area's script opens it) was a "Gate". The slot is table A's
+  entry 48 (a creature with no kind of its own, "Creature / HP 100" under the creatures cheat): the overlay's
+  `map_use_item_on_creature` takes item 303 (the SPIRIT KEY) when entry 48 is in reach, then `map_step_creature`
+  slides table C item 29 (the key, hidden until then) into the slot, opens object 15 (`map_open_object`) and sets
+  story flag 14 (`src/maps/272_poisonous_cavern/map.c`; `map_restore_progress` holds the coffin open after). The link
+  is in the overlays' code only: no table, field or flag of the data names it. So the slots are a table transcribed
+  from the decomp's survey of every overlay's item hook (`key_slots`, `port/automap/automap_markers.c`), as the
+  scripts' survey is:
+  - area 27: creature #48, item 303, opens object #15, shows item #29 (flag 14);
+  - area 15: object #4, item 304, shows item #11, puts out objects 5-9 and changes the caverns' lights (flag 15);
+  - area 17: object #12, item 298, shows item #28, the creatures fade in again (flag 26);
+  - area 26: objects #22 and #23, item 297, show items #28 / #29 and drop what was hidden with them (`event_flags2`
+    bits 10 / 11).
+
+  Not slots: area 10's item 299 is given to a person (entry 49, who leaves), areas 1's and 24's SACRED FEATHER sends a
+  creature away, area 18's item 305 works anywhere (a warp). The slot is marked whatever its kind (objects of kind
+  none or 254, the creature), live (`st_automap_read_things`) and off the disc (`st_automap_disc_things`: the creature
+  from the creatures chunk at its home block); whether its item is in is the story flag, read live, for a browsed
+  area too. The ground item that shows the item put in is never an item marker (it is the key itself, hidden until
+  used, and the game's pick-up skips scripted items), and what a slot opens is a mechanism, not a gate.
 - **Doors of table A (M7).** Creature table A's last eight entries (56-63) are the leaves of the doors a passage of the
   event button swings open: pressing the button in the passage's cell plays every such entry's animation and creak
   and pushes the player along its heading, then loads the passage's area (`objects_update`, OBJECT_KIND_SEQUENCE);
@@ -445,7 +469,7 @@ takes them). The map only reads the game: no cheat changes what the game does.
 | `reveal` | the whole map of every area, explored or not, with every marker; the Tower view names every area and opens any (M3-M5) |
 | `items` | items hidden until their gate opens (faint); on an item gate, "Hides <item>" (`params.b[4]`, its table C entry); on a creature, "May drop <item> (N%)" for each of its three drops not collected yet (`creature_roll_drops`, `item_is_uncollected`) |
 | `creatures` | the creatures there now, named even before the creature book has them; the ones waiting to spawn as faint rings at their home |
-| `secrets` | what the areas' scripts change (below), and the lock groups: a group gate (kind 52) is linked on the map by a dashed line to each door and gate of its group (kinds 0 and 50 whose lock is its `params.b[3]`, as `objects_update` opens them), and its label says how many it opens |
+| `secrets` | what the areas' scripts change (below), what a key slot works (linked by a dashed line to what it opens), and the lock groups: a group gate (kind 52) is linked on the map by a dashed line to each door and gate of its group (kinds 0 and 50 whose lock is its `params.b[3]`, as `objects_update` opens them), and its label says how many it opens |
 | `hints` | the guide's hand-written hints ("The guide: hints"): a small blue "?" on the marker and the hint in its label. A creature or hidden item with a hint is shown with this cheat alone |
 | `ids` | each marker's table entry at the end of its label: "(object #N in area A)", "(item #N ...)", "(creature #N ...)", "(block #N ...)": what a hint is written for |
 
@@ -456,7 +480,7 @@ takes them). The map only reads the game: no cheat changes what the game does.
   33's #3, 41's #21) is found from the game's memory (`PortAutomapThing.absent`), not a table: without the cheat it is
   not shown (before M6 it was, from its type), with it it is faint, "Not here now: the area's script takes it out, or
   puts it here later";
-- the objects a script opens, unlocks, hides or starts get a line: area 24's #2 (unlocks), 24's #3, 27's #15, #16 and
+- the objects a script opens, unlocks, hides or starts get a line: area 24's #2 (unlocks), 24's #3, 27's #16 and
   #19, 28's #1, #2, #3 and #26 (opens), 26's #0 (starts), 9's #5-#8, 15's #5-#9 and 30's #1-#6 (hides or shows). The
   table is `by_script` in `port/automap/automap_markers.c`;
 - the map blocks a script swaps: area 27's block 38 (`src/maps/272_poisonous_cavern/map.c:126-130`), a marker of its

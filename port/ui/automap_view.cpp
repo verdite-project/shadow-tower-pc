@@ -879,6 +879,35 @@ void draw_icon(ImDrawList *dl, const View &v, const PortAutomapMarker &m, float 
         dl->AddCircleFilled(ImVec2(p.x, p.y + k * 0.52f), w * 0.6f, col(20, 15, 10), 8);
         break;
     }
+    case PORT_AUTOMAP_MARK_KEY_SLOT: {
+        // a key slot: a keyhole on a plate, the locked colour; the plate hollow once its item is in
+        float k = r * 0.75f;
+        bool done = (m.flags & PORT_AUTOMAP_MARK_DONE) != 0;
+        ImVec2 lo(p.x - k * 0.8f, p.y - k), hi(p.x + k * 0.8f, p.y + k);
+        dl->AddRectFilled(lo, hi, done ? col(20, 17, 12, 0.85f) : palette.locked, k * 0.3f);
+        dl->AddRect(lo, hi, done ? palette.locked : palette.outline, k * 0.3f, 0, 1.2f);
+        ImU32 hole = done ? palette.locked : col(20, 15, 10);
+        dl->AddCircleFilled(ImVec2(p.x, p.y - k * 0.25f), k * 0.28f, hole, 10);
+        dl->AddTriangleFilled(ImVec2(p.x, p.y - k * 0.2f), ImVec2(p.x + k * 0.24f, p.y + k * 0.6f),
+                              ImVec2(p.x - k * 0.24f, p.y + k * 0.6f), hole);
+        break;
+    }
+    case PORT_AUTOMAP_MARK_MECHANISM: {
+        // what a key slot opens (area 27's crystal coffin): a wheel with spokes, the door colour; hollow once open
+        float k = r * 0.7f;
+        bool done = (m.flags & PORT_AUTOMAP_MARK_DONE) != 0;
+        float w = std::fmax(1.2f, k * 0.22f);
+        dl->AddCircleFilled(p, k, done ? col(20, 17, 12, 0.85f) : palette.door, 14);
+        dl->AddCircle(p, k, done ? palette.door : palette.outline, 14, 1.2f);
+        for (int s = 0; s < 4; s++) {
+            float a = 0.7853982f * (float)s;
+            ImVec2 d(std::cos(a) * k * 0.8f, std::sin(a) * k * 0.8f);
+            dl->AddLine(ImVec2(p.x - d.x, p.y - d.y), ImVec2(p.x + d.x, p.y + d.y),
+                        done ? palette.door : palette.outline, w);
+        }
+        dl->AddCircleFilled(p, k * 0.25f, done ? palette.door : palette.outline, 8);
+        break;
+    }
     default:
         break;
     }
@@ -893,7 +922,8 @@ void draw_icon(ImDrawList *dl, const View &v, const PortAutomapMarker &m, float 
     }
 }
 
-// the secrets cheat: a dashed line from each group gate to the doors and gates of its group
+// the secrets cheat: a dashed line from each group gate to the doors and gates of its group (and from a key slot to
+// what it opens)
 void draw_links(ImDrawList *dl, const View &v, float r) {
     for (int i = 0; i < shown_count; i++) {
         const PortAutomapMarker &g = shown_list[i];
@@ -1194,6 +1224,8 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
         {PORT_AUTOMAP_MARK_LOCKED_DOOR, 0, "Locked door", true, 1},
         {PORT_AUTOMAP_MARK_DOOR, 0, "Gate", false, 0},
         {PORT_AUTOMAP_MARK_LOCKED_DOOR, 0, "Locked gate", false, 0},
+        {PORT_AUTOMAP_MARK_KEY_SLOT, 0, "Key slot", false, -1},
+        {PORT_AUTOMAP_MARK_MECHANISM, 0, "Opened by a key slot", false, -1},
         {PORT_AUTOMAP_MARK_EXIT, 0, "Way to another area", false, -1},
         {PORT_AUTOMAP_MARK_SAVE, 0, "Save point", false, -1},
         {PORT_AUTOMAP_MARK_HEALING, 0, "Healing point", false, -1},
@@ -1226,14 +1258,20 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
         text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, mk.label);
         y += ts * 1.35f;
     }
+    bool slot_links = any_marker(PORT_AUTOMAP_MARK_KEY_SLOT, PORT_AUTOMAP_MARK_OPENER);
     if (port_automap.secrets && (any_marker(PORT_AUTOMAP_MARK_DOOR, PORT_AUTOMAP_MARK_OPENER) ||
-                                 any_marker(PORT_AUTOMAP_MARK_LOCKED_DOOR, PORT_AUTOMAP_MARK_OPENER))) {
+                                 any_marker(PORT_AUTOMAP_MARK_LOCKED_DOOR, PORT_AUTOMAP_MARK_OPENER) || slot_links)) {
         float my = y + ts * 0.1f + box * 0.5f;
         for (int s = 0; s < 3; s++) {
             float x0 = at.x + box * (float)s / 2.5f;
             dl->AddLine(ImVec2(x0, my), ImVec2(x0 + box * 0.22f, my), palette.secret, 2.0f);
         }
-        text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text, "Opened by a group gate (cheat)");
+        bool gates = any_marker(PORT_AUTOMAP_MARK_DOOR, PORT_AUTOMAP_MARK_OPENER) ||
+                     any_marker(PORT_AUTOMAP_MARK_LOCKED_DOOR, PORT_AUTOMAP_MARK_OPENER);
+        text(dl, ImVec2(at.x + box + ts * 0.5f, y), ts, palette.text,
+             gates && slot_links ? "Opened by a group gate or key slot (cheat)"
+             : gates             ? "Opened by a group gate (cheat)"
+                                 : "Opened by a key slot (cheat)");
         y += ts * 1.35f;
     }
     if (port_automap.hints) {
@@ -1899,7 +1937,8 @@ void automap_view_set_test_level(int level) {
 
 bool automap_view_set_test_hover(const char *what) {
     static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = {"door", "locked", "exit", "save", "healing", "message", "item",
-                                                         "person", "creature", "secret", "hazard"};
+                                                         "person", "creature", "secret", "hazard", "keyslot",
+                                                         "mechanism"};
     char name[32];
     int nth = 0;
     if (std::sscanf(what, "%f,%f", &test_hover_x, &test_hover_z) == 2) {
