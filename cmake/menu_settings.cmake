@@ -41,6 +41,7 @@ want_printed("${out}" "the broken file" "[settings] ssao = 75" "[settings] darkn
 set(sets "100:msaa=8,115:filter=3point,130:volume=40,145:renderer=native,160:aspect=16:9,175:show_fps=1")
 string(APPEND sets ",190:ui_scale=130,205:menu_pause=0,220:fog_shape=radial,235:vignette=30,250:darkness=55")
 string(APPEND sets ",265:controls.forward=I,280:controls.mouse_sensitivity=2.5")
+string(APPEND sets ",295:automap=1,310:automap_minimap_corner=3,325:automap_fog_reach=5,340:automap_cheat_ids=1,355:automap_cheat_secrets=1")
 execute_process(COMMAND ${EXE} --disc ${DISC} --headless --no-audio --skip-frontend --max-vblanks 400
         --render-settings ${ini} --ui-set ${sets}
     RESULT_VARIABLE r OUTPUT_FILE ${DIR}/menu_settings_1.log ERROR_FILE ${DIR}/menu_settings_1.log)
@@ -48,7 +49,9 @@ file(READ ${ini} text)
 string(REPLACE "\r" "" text "${text}")
 foreach(want "# the menu's test file" "msaa = 8  # a comment after the value" "filter = 3point\n" "renderer = native\n"
         "not_a_key = 1" "not_a_key_either = 2" "draw_distance = 2" "volume = 40\n" "aspect = 16:9\n"
-        "\nforward = I, Up\n" "\nmouse_sensitivity = 2.500\n" "\nback = S, Down\n")
+        "\nforward = I, Up\n" "\nmouse_sensitivity = 2.500\n" "\nback = S, Down\n"
+        "automap = 1\n" "automap_minimap_corner = 3\n" "automap_fog_reach = 5\n"
+        "automap_cheat_ids = 1\n" "automap_cheat_secrets = 1\n")
     string(FIND "${text}" "${want}" at)
     if(at LESS 0)
         message(FATAL_ERROR "menu_settings: '${want}' is not in the written file:\n${text}")
