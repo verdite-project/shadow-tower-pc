@@ -216,6 +216,43 @@ before and after): every picture the same but area 12's writing, which is now wh
 (`pictures/area12_*.png` in the bug folder). `zspot_test.py`'s `walltext_area27` (the owner's view
 pitching down) fails before the fix (the writing missing in 167 of 349 pictures) and passes after it.
 
+**Ground items and decorations sunk into the floor (ground-embed, 2026-12-06).** In the owner's quick
+save in area 12 a Cune (money a creature dropped; ground item model 663, 175 vertices) was missing in modern
+at every angle; models alone, the oracle and the PS1 look show it on the floor. A second save in area 12 had a
+bone pile (object models 440 and 441) mostly gone under the floor. They lie under the floor face they rest
+on: the Cune wholly, 56 to 74 units under faces 88 and 89 of the picture (their normals 1.00 with the world's
+up); the bone pile up to 147 under, the rest above. The game places ground items by its collision floor
+(`ground_items_update`'s fall stops on `next_floor_dist`), not by the faces drawn. Retail shows them whole by
+the OT alone, with no bias (`ot_base` 0): the floor's key is its farthest corner (72 for the Cune's faces), a
+model face's its mean depth (60 to 63 for the Cune; 69 to 87 for the bone pile against the floor's 100), so
+the whole part comes after the floor. The depth buffer has no OT and the floor won.
+
+The fix (`render_model.c`, `ground_embed_depth`): a part of a ground item or area object seen through a
+floor face (an opaque world face of the picture, facing the eye, within 60 degrees of level: its normal
+against the world's up in camera space, from the picture's camera; a corner counts when its view ray meets the
+face's plane inside the face, before the corner) is pulled toward the eye by its deepest such corner's camera
+z behind the face, on top of the usual 4 + z/512, when
+- retail draws the whole part after that face: the face's OT key is above every face key of the part (the
+  keys the drawers give: the face's farthest corner, the part's faces' mean depth plus their biases), and
+- the part lies on the floor: every corner within 256 units of the face's plane, above or below (half the
+  512-unit body a falling item has in the collision test). Not an item on the floor of a room below, and
+  not a pillar, a tablet or a hanging sheet standing on the floor with its foot in it (area 0's object 410,
+  2,450 units tall with a corner 46 under the floor, and the shop tablets of areas 11 and 32 keep their
+  depth).
+
+Every other world face in front of the part (a wall, a pillar's side, a floor retail draws after the part)
+keeps hiding what it hid: the pull stops a unit short of the nearest corner it hides. So nothing shows
+through a wall, and nothing retail's own order hides is shown. Creatures keep their depth. The PS1 look
+replays the OT and is unchanged.
+
+The sweep (the tour's 65 arrival points, the player turning on the spot, every 8th picture at 960x540,
+before and after): every picture the same but area 25's arrival point, where a ground item (model 708, a
+blade lying half in the floor) is now whole. Two items of area 3 (points 3:5 and 3:6, item models 663 and
+699) lie 84 to 256 units under the floor across the lava; their keys (297 to 327) are above the floor's (283),
+so retail hides them (the oracle does not show them) and they stay hidden. `zspot_test.py`'s `cune_area12` and `skeleton_area12` (the owner's
+two saves, the view pitching down) fail before the fix (1.2% and 26% of the models' pixels shown) and pass
+after it (at least 94% and 85%).
+
 Camera-space parts (`camera` set: effects with no view matrix) always use the PS1-look replay; they
 only appear when effects are drawn.
 
@@ -307,12 +344,17 @@ area banner over black at 100), dies, and the title shows from 125. Both are in
   (decal-zfight), so is a solid one whose front lies a unit behind it (door-zfight); a solid one 8
   units behind and a flat one 60 units behind stay hidden; with an OT bias of -5 a flat object 120 units
   behind is drawn (decal-embed), one 200 behind, one without the bias and a solid one stay hidden.
+  ground-embed: a floor 600 units under the eye and a part on it: a ground item 60 units under the floor
+  and an area object 120 under are drawn over it; one 300 under, a creature 60 under, and an item whose OT
+  key is above the floor's (retail draws the floor last) stay hidden.
 - Local, not in ctest (the quick saves are a player's): `tools/zspots/zspot_test.py --exe
   out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder holding zfight-decal-1205/ and
-  zfight-door-1205/ and walltext-invisible-1205/>` (section 4): area 4's writing, and the two doors, each
+  zfight-door-1205/, walltext-invisible-1205/ and cune-underfloor-1206/>` (section 4): area 4's writing, and the two doors, each
   with the owner's view turning a little (`door_look.txt`) and with the player turning on the spot
-  (`door_turn.txt`), and area 27's writing set into its wall (`walltext_area27`, which must also be seen
-  in half the pictures).
+  (`door_turn.txt`), area 27's writing set into its wall (`walltext_area27`, which must also be seen
+  in half the pictures), and area 12's Cune and bone pile sunk into the floor (`cune_area12`,
+  `skeleton_area12`, from `cune-underfloor-1206/`: at least 60% of the models' pixels shown in every
+  picture).
 
 ## 8. Performance
 

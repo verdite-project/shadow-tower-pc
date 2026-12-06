@@ -1247,6 +1247,181 @@ static void test_decal_depth(void) {
     CHECK(embed_solid == 0, "decal-embed: a solid part with an OT bias stays hidden (%d pixels)", embed_solid);
 }
 
+/* ground-embed (docs/M2_MODELS.md section 4, cune-underfloor): a floor 600 units under the eye from z 1000 to
+ * `floor_far`, and a part of `kind` (a ground item, area object or creature) whose top face (800 x 800, its other
+ * corners 40 deeper: a solid part) lies `sunk` units under the floor, centred at z 2000; `ot_base` its OT bias.
+ * Retail draws the floor first when the floor's key (its farthest corner) is above the part's (its mean depth):
+ * then the part shows whole, as the Cune area 12's creature dropped 56 to 74 units under its floor face does.
+ * Returns the pixels the part changed in the picture (0: hidden); -2 when the floor itself was not drawn. */
+static unsigned char ground_base[320 * 240 * 4];
+
+static int ground_scene(int kind, int sunk, int floor_far, int ot_base) {
+    static RDrawList list;
+    static RDrawOut out;
+    static const float black[3] = { 0, 0, 0 };
+    RenderSettings s;
+    RDrawCtx ctx;
+    RUniforms u;
+    RWorldView *w;
+    RWorldBlock *b;
+    RWorldMesh *me;
+    RWorldVec *v;
+    RModelPart *m;
+    size_t wsize;
+    int i, k, rw, rh, changed = 0, floor = 0;
+
+    port_hook_frame_begin();
+    wsize = sizeof *w + sizeof *b + sizeof *me + 4 * sizeof(RWorldVec) + sizeof(RWorldVec) + sizeof(RWorldFT4);
+    w = render_rec_alloc(R_EMIT_WORLD, R_ID(R_KIND_WORLD, 0, 0, 0), (r_u32)wsize);
+    memset(w, 0, wsize);
+    for (i = 0; i < 3; i++) {
+        w->view_m[i][i] = 4096;
+        w->bk[i] = 4096;
+        w->rgb[i] = 128;
+        for (k = 0; k < 4; k++) {
+            w->quarter[k][i][i] = 4096;
+        }
+    }
+    w->h = 300;
+    w->ofx = 160 << 16;
+    w->ofy = 120 << 16;
+    w->depth_cue_near = 1;
+    w->depth_cue_far = 1 << 20;
+    w->n_blocks = 1;
+    w->n_meshes = 1;
+    w->blocks = sizeof *w;
+    w->pvs = w->meshes = (r_u32)(sizeof *w + sizeof *b);
+    w->size = (r_u32)wsize;
+    b = (RWorldBlock *)(void *)((unsigned char *)w + w->blocks);
+    b->id = 1;
+    me = (RWorldMesh *)(void *)((unsigned char *)w + w->meshes);
+    me->n_vertices = 4;
+    me->n_normals = 1;
+    me->n_ft4 = 1;
+    me->vertices = (r_u32)(w->meshes + sizeof *me);
+    me->normals = me->vertices + 4 * sizeof(RWorldVec);
+    me->faces = me->normals + sizeof(RWorldVec);
+    v = (RWorldVec *)(void *)((unsigned char *)w + me->vertices);
+    for (k = 0; k < 4; k++) {
+        /* (corners 0 1 far, 2 3 near: the wall's screen order laid down, so it faces the eye above it; y grows down) */
+        v[k].x = (short)(k & 1 ? 800 : -800);
+        v[k].y = 600;
+        v[k].z = (short)(k & 2 ? 1000 : floor_far);
+    }
+    v[4].y = -4096; /* the normal: up */
+    decal_quad_ft4((RWorldFT4 *)(void *)((unsigned char *)w + me->faces), TP15, 0, 0);
+    if (kind != R_KIND_NONE) {
+        size_t msize = sizeof *m + 8 * sizeof(RWorldVec) + 8 * sizeof(RModelVertex) + sizeof(RWorldVec) + sizeof(RWorldFT4);
+
+        m = render_rec_alloc(R_EMIT_MODEL, R_ID(kind, 3, 663, 0), (r_u32)msize);
+        memset(m, 0, msize);
+        m->drawer = R_MODEL_NCCS;
+        m->layer = R_LAYER_SCENE;
+        m->path = R_PATH_MODEL;
+        m->model = 663;
+        m->rgb[0] = m->rgb[1] = m->rgb[2] = 128;
+        m->h = 300;
+        m->ofx = 160 << 16;
+        m->ofy = 120 << 16;
+        m->far_z = 0x7fff;
+        m->ot_base = ot_base;
+        for (i = 0; i < 3; i++) {
+            m->rt[i][i] = 4096;
+            m->bk[i] = 4096;
+        }
+        m->tr[1] = 600 + sunk;
+        m->tr[2] = 2000;
+        m->n_vertices = 8;
+        m->n_normals = 1;
+        m->n_ft4 = 1;
+        m->vertices = sizeof *m;
+        m->screen = m->vertices + 8 * sizeof(RWorldVec);
+        m->normals = m->screen + 8 * sizeof(RModelVertex);
+        m->faces = m->normals + sizeof(RWorldVec);
+        m->size = (r_u32)msize;
+        v = (RWorldVec *)(void *)((unsigned char *)m + m->vertices);
+        for (k = 0; k < 8; k++) {
+            v[k].x = (short)(k & 1 ? 400 : -400);
+            v[k].y = (short)(k < 4 ? 0 : 40);
+            v[k].z = (short)(k & 2 ? -400 : 400);
+        }
+        v = (RWorldVec *)(void *)((unsigned char *)m + m->normals);
+        v->y = -4096;
+        decal_quad_ft4((RWorldFT4 *)(void *)((unsigned char *)m + m->faces), TP4, CLUT4, 0);
+    }
+    port_hook_frame_draw();
+    memset(&s, 0, sizeof s);
+    s.mode = RENDER_NATIVE;
+    s.draw_only = R_PATH_ALL;
+    s.filter_3d = RF_NEAREST;
+    s.filter_2d = RF_NEAREST;
+    s.draw_distance = 1.0f;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.cur = render_latest();
+    ctx.t = 1.0f;
+    ctx.settings = &s;
+    ctx.wide = 1.0f;
+    list.path_mask = R_PATH_ALL;
+    render_build(&ctx, &list, &out);
+    if (render_backend_gl.begin(1, 320, 240, black) != 0) {
+        return -1;
+    }
+    memset(&u, 0, sizeof u);
+    u.screen_w = 320;
+    u.screen_h = 240;
+    u.proj.h = 300;
+    u.proj.ofs_x = 160;
+    u.proj.ofs_y = 120;
+    u.filter = RF_NEAREST;
+    u.aniso = 1;
+    u.near_z = 16;
+    u.far_z = 1048576;
+    u.wide = 1.0f;
+    render_draw_out_ms(&render_backend_gl, &out, &u, 4, black);
+    if (render_backend_gl.read_rgba(1, feat_px, sizeof feat_px, &rw, &rh) != 0 || rw != 320 || rh != 240) {
+        return -1;
+    }
+    if (kind == R_KIND_NONE) {
+        memcpy(ground_base, feat_px, sizeof ground_base);
+        for (i = 0; i < 320 * 240; i++) {
+            floor += feat_px[i * 4] + feat_px[i * 4 + 1] + feat_px[i * 4 + 2] > 0;
+        }
+        return floor > 0 ? 0 : -2;
+    }
+    for (i = 0; i < 320 * 240; i++) {
+        changed += memcmp(&feat_px[i * 4], &ground_base[i * 4], 3) != 0;
+    }
+    return changed;
+}
+
+static void test_ground_embed(void) {
+    int above, item, object, deep, floor_last, creature, wall_floor;
+
+    CHECK(ground_scene(R_KIND_NONE, 0, 5000, 0) == 0, "ground-embed: the floor alone drawn and read back");
+    above = ground_scene(R_KIND_ITEM, -2, 5000, 0);       /* (lying on the floor: drawn with or without the fix) */
+    item = ground_scene(R_KIND_ITEM, 60, 5000, 0);        /* a ground item 60 under its floor face: the Cune */
+    object = ground_scene(R_KIND_OBJECT, 120, 5000, 0);   /* an area object 120 under: area 12's bones */
+    deep = ground_scene(R_KIND_ITEM, 300, 5000, 0);       /* 300 under: an item on the floor of a room below */
+    creature = ground_scene(R_KIND_CREATURE, 60, 5000, 0); /* creatures are not ground items: their depth stands */
+    /* the floor ends at z 2600 (key 81) and the item has OT bias +20 (key 82): retail draws the floor over it */
+    CHECK(ground_scene(R_KIND_NONE, 0, 2600, 0) == 0, "ground-embed: the short floor alone drawn and read back");
+    floor_last = ground_scene(R_KIND_ITEM, 60, 2600, 20);
+    wall_floor = ground_scene(R_KIND_ITEM, 60, 2600, 0);  /* the same short floor, no bias (key 62): drawn */
+    printf("ground-embed: the part changes %d on the floor, %d 60 under (item), %d 120 under (object), %d 300 under, "
+           "%d 60 under (creature), %d under a floor retail draws last, %d under the short floor\n",
+        above, item, object, deep, creature, floor_last, wall_floor);
+    CHECK(above > 1000, "ground-embed: a part on the floor is drawn (%d pixels)", above);
+    CHECK(item >= above * 8 / 10, "ground-embed: a ground item 60 units under its floor is drawn over it (%d of %d pixels)",
+        item, above);
+    CHECK(object >= above * 7 / 10, "ground-embed: an area object 120 units under its floor is drawn over it (%d of %d)",
+        object, above);
+    CHECK(deep == 0, "ground-embed: a part 300 units under the floor stays hidden (%d pixels)", deep);
+    CHECK(creature == 0, "ground-embed: a creature under the floor stays hidden (%d pixels)", creature);
+    CHECK(floor_last == 0, "ground-embed: a part retail's OT draws the floor over stays hidden (%d pixels)", floor_last);
+    CHECK(wall_floor >= above * 8 / 10, "ground-embed: under the short floor with a lower key it is drawn (%d of %d)",
+        wall_floor, above);
+}
+
 static int gl_tests(void) {
     static const struct {
         int es, major, minor;
@@ -1311,6 +1486,7 @@ static int gl_tests(void) {
     test_fills();
     test_texture_filters();
     test_decal_depth();
+    test_ground_embed();
     render_backend_gl.shutdown();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(window);

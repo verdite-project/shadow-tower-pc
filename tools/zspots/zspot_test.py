@@ -4,7 +4,7 @@
 docs/M2_MODELS.md section 4 (decal-zfight, door-zfight). Each spot is a quick save (kept outside git: the
 save data is a player's; give its folder with --saves or ST_ZSPOTS) and an --input script that turns the
 view. The spot is played headless and silent with the native renderer (modern, 4x MSAA) and every picture
-is dumped. Two tests:
+is dumped. Three tests:
 
 - colour (decal-zfight): a colour only the decal has; a picture fails when the decal's pixels drop to under
   a quarter of what the pictures three before and three after show (the decal vanished for a picture or
@@ -16,6 +16,9 @@ is dumped. Two tests:
   for a picture: the door's frame lost to its doorway's), judged where the models cover at least 1% of the
   picture and the neighbours show about as much of them (within 1.5 times: not where a model enters or
   leaves the view).
+- shown (ground-embed): the same two runs; the share of the models' pixels the world leaves as they are must be
+  at least the spot's `shown` in every picture where the models cover 100 pixels or more (a ground item or
+  bone pile sunk into the floor that retail's OT draws over it: the floor hid it in every picture).
 
     python tools/zspots/zspot_test.py --exe out/windows-clang-compare/shadowtower.exe \
         --disc "Shadow Tower (USA).cue" --saves E:/code/st-builds/bugs [--keep DIR] [spot...]
@@ -82,6 +85,26 @@ SPOTS = {
         "frames": 460,
         "colour": "cover",
         "from": 100,
+    },
+    # ground-embed: area 12's Cune (item model 663), dropped by a creature and resting 56 to 74 units under its floor
+    # face; retail's OT draws it over the floor (the floor's key, its farthest corner, is above the Cune's mean). The
+    # owner's quick save with the view pitching down; hidden in every picture before the fix
+    "cune_area12": {
+        "save": "cune-underfloor-1206/quick1.stquick",
+        "input": "decal_area4_look.txt",
+        "frames": 360,
+        "colour": "shown",
+        "shown": 0.6,
+        "from": 41,
+    },
+    # area 12's bone pile (object models 440 and 441), sunk up to 150 units into the floor; the owner's quick save
+    "skeleton_area12": {
+        "save": "cune-underfloor-1206/skeleton/quick1.stquick",
+        "input": "decal_area4_look.txt",
+        "frames": 360,
+        "colour": "shown",
+        "shown": 0.6,
+        "from": 41,
     },
     "door_stairwell_turn": {
         "save": "zfight-door-1205/door2/quick1.stquick",
@@ -156,6 +179,35 @@ def run_cover(name, spot, save, args, out):
     return True
 
 
+def run_shown(name, spot, save, args, out):
+    rc1, models = play(spot, save, args, out, "models", ["--draw-only", "model"])
+    rc2, full = play(spot, save, args, out, "pictures", ["--draw-only", "world,model"])
+    if rc1 != 0 or rc2 != 0 or not models or len(models) != len(full):
+        print(f"{name}: FAIL (exit {rc1}/{rc2}, {len(models)}/{len(full)} pictures; {out}/log_*.txt)")
+        return False
+    bad, judged, low = [], 0, 1.0
+    for p, q in list(zip(models, full))[spot["from"]:]:
+        a = np.asarray(Image.open(p).convert("RGB")).astype(int)
+        b = np.asarray(Image.open(q).convert("RGB")).astype(int)
+        m = a.sum(axis=2) > 0
+        n = int(m.sum())
+        if n < 100:
+            continue
+        judged += 1
+        c = float(((np.abs(a - b).sum(axis=2) <= 6) & m).sum() / n)
+        low = min(low, c)
+        if c < spot["shown"]:
+            bad.append(f"{os.path.basename(q)} ({c:.3f})")
+    if judged == 0:
+        print(f"{name}: FAIL (no picture to judge)")
+        return False
+    if bad:
+        print(f"{name}: FAIL: the floor hid the models in {len(bad)} of {judged} pictures: {' '.join(bad[:12])}")
+        return False
+    print(f"{name}: ok ({judged} pictures judged, at least {low:.3f} of the models' pixels shown)")
+    return True
+
+
 def run_spot(name, spot, args, out):
     save = os.path.join(args.saves, spot["save"])
     if not os.path.exists(save):
@@ -164,6 +216,8 @@ def run_spot(name, spot, args, out):
     os.makedirs(out, exist_ok=True)
     if spot["colour"] == "cover":
         return run_cover(name, spot, save, args, out)
+    if spot["colour"] == "shown":
+        return run_shown(name, spot, save, args, out)
     rc, pictures = play(spot, save, args, out, "pictures", [])
     if rc != 0 or not pictures:
         print(f"{name}: FAIL (exit {rc}, {len(pictures)} pictures; {out}/log_pictures.txt)")
