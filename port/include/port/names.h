@@ -1,0 +1,47 @@
+/*
+ * The game's own names, decoded from the disc (port/platform/names.c, docs/NAMES.md): the area,
+ * world, creature and item names STAT.T holds as glyph codes, as UTF-8 text. Nothing of the game's
+ * text is in the program: it is read off the disc at run time. Safe to include from game code.
+ *
+ * Every getter loads the names on its first call (the disc must be open, port_disc_open); NULL when
+ * the id has no name or the names could not be read. The strings live until the program ends.
+ */
+#ifndef PORT_NAMES_H
+#define PORT_NAMES_H
+
+#define ST_NAMES_AREAS 48 /* area ids 0..47 (decomp include/game/area/area_ids.h) */
+#define ST_NAMES_WORLDS 8 /* world 0..6 ("human" .. "death"), 7 the unknown one */
+#define ST_NAMES_CREATURES 151 /* CreatureType.kind 0..150: the creature book's entries */
+#define ST_NAMES_ITEMS 314 /* item ids 0..313 (ITEM_TYPES) */
+
+/* reads STAT.T off the open disc; 0 on success (also when already loaded) */
+int st_names_load(void);
+/* loads from an image of STAT.T in memory (the tests); 0 on success */
+int st_names_load_from(const unsigned char *stat_t, unsigned int size);
+/* forgets what was loaded (the tests) */
+void st_names_reset(void);
+
+/* an area's title: its name message, the shops (44..47) a title made of the game's words */
+const char *st_names_area(int area);
+/* a world's name (the stats page: world id 90 + world) */
+const char *st_names_world(int world);
+/* a creature kind's name as the creature book shows it */
+const char *st_names_creature(int kind);
+/* an item's name as the menus show it */
+const char *st_names_item(int item);
+/* any message of a STAT.T message table (members 0..4), lines split by '\n'; NULL past the table */
+const char *st_names_message(int member, int id);
+
+/* glyph codes the names use that no table entry decodes (shown as "{code}"); after a load */
+int st_names_unknown_glyphs(void);
+/*
+ * Checks the glyph tables against the fonts' pictures: each run of letters and digits must line up
+ * with the same characters in the other fonts (the picture at the table's place looks more like its
+ * twin than any shifted guess). The number of runs that do not line up (0: all do), or -1 without
+ * the names; `report` (may be NULL) gets one line per comparison.
+ */
+int st_names_check_tables(char *report, unsigned int report_size);
+/* writes every name to `path` as text; 0 on success */
+int st_names_dump(const char *path);
+
+#endif

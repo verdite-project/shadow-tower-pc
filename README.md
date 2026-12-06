@@ -29,4 +29,6 @@ M1, front end and movies: the port runs STR.EXE, TITLE.EXE, OPTXT.EXE and END.EX
 
 Save states (F5/F7, exact, for the build that made them), quick saves that survive updates (F2/F4) and a teleport to any area's arrival points (F9/F10, `--teleport`): [docs/SAVE_STATES.md](docs/SAVE_STATES.md).
 
+The game's own area, world, creature and item names are decoded from the disc's STAT.T at run time for host-side labels (`port/include/port/names.h`, `--dump-names FILE`): [docs/NAMES.md](docs/NAMES.md).
+
 See [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
