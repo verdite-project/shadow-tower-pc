@@ -26,6 +26,7 @@ extern unsigned int port_frame_hook_vblank; /* game/st_overlay.c */
 void st_automap_read(PortAutomapGame *out) {
     memset(out, 0, sizeof *out);
     out->area = -1;
+    out->program = port_program_current;
     if (port_program_current != 3 || port_frame_hook_vblank == 0 ||
         port_vblank_count - port_frame_hook_vblank > FRAME_VBLANKS) {
         return;

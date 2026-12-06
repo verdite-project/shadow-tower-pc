@@ -478,6 +478,7 @@ target_compile_options(st_render PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_library(st_platform STATIC
     port/automap/automap.c
+    port/automap/automap_fog.c
     port/automap/automap_plan.c
     port/platform/data_dir.c
     port/platform/disc.c
@@ -592,7 +593,8 @@ target_include_directories(st_state_tool PRIVATE port/include)
 target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 # the on-screen line the save states' messages use (port/platform/osd.c)
 # the automap's floor plan builder on synthetic collision parts (docs/AUTOMAP.md, "Tests")
-add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/automap_plan.c)
+add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/tests/test_fog.c port/automap/automap_plan.c
+    port/automap/automap_fog.c)
 target_include_directories(st_automap_test PRIVATE port/include port/automap)
 target_compile_options(st_automap_test PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -860,14 +862,30 @@ if(ST_SDL3)
     set_tests_properties(automap_off PROPERTIES PASS_REGULAR_EXPRESSION "Teleported: area 12"
         FAIL_REGULAR_EXPRESSION "automap. area|amap_full")
     # its keys (tools/kbm/automap_events.txt): M, and the controller's Y bound to the map in the settings file, open
-    # the full map; Escape, B and F5 close it; W while it is open does not walk (the player stays where he arrived)
+    # the full map; Escape, B and F5 close it; W while it is open does not walk (the player stays where he arrived,
+    # 768 in front of area 12's save point: game/st_teleport.c)
     configure_file(tools/kbm/automap_settings.ini ${CMAKE_BINARY_DIR}/test_automap/automap_settings.ini COPYONLY)
     st_disc_test(automap_keys COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
         --teleport 12:1 --render-settings ${CMAKE_BINARY_DIR}/test_automap/automap_settings.ini
         --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/automap_events.txt --kbm-log --max-vblanks 950
         --automap-shot mini@450 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap)
     set_tests_properties(automap_keys PROPERTIES PASS_REGULAR_EXPRESSION
-        "full map open .vblank 500.*vblank 591 look yaw 3072 pitch 0 pos 203776 264640 294912.*full map closed .vblank 600.*full map open .vblank 700.*full map closed .vblank 760.*full map open .vblank 800.*full map closed .vblank 840")
+        "full map open .vblank 500.*vblank 59[0-9] look yaw 1024 pitch 0 pos 204544 264640 294912.*full map closed .vblank 600.*full map open .vblank 700.*full map closed .vblank 760.*full map open .vblank 800.*full map closed .vblank 840")
+    # (F5 saves a state in slot 1: a data folder of the test's own)
+    set_tests_properties(automap_keys PROPERTIES ENVIRONMENT "ST_DATA_DIR=${CMAKE_BINARY_DIR}/test_automap/keys_data")
+    # the fog of war and where it is kept (cmake/automap_fog.cmake): a walk, a quick save and its load in a new game,
+    # a save state, a card save at a save point and its load from the pause menu
+    st_disc_test(automap_fog COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower>
+        -DDIR=${CMAKE_BINARY_DIR}/test_automap/fog -DDISC=${ST_TEST_DISC} -DKBM=${CMAKE_SOURCE_DIR}/tools/kbm
+        -P ${CMAKE_SOURCE_DIR}/cmake/automap_fog.cmake)
+    # area 4 (SOLITARY REGION): its arrival points are off the doors it is entered by (game/st_teleport.c), so a
+    # teleport there lands on a floor and the map opens
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/area4)
+    st_disc_test(automap_area4 COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 4:1 --max-vblanks 1000 --automap --automap-shot full@900
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/area4)
+    set_tests_properties(automap_area4 PROPERTIES PASS_REGULAR_EXPRESSION
+        "Teleported: area 4.*automap. area 4: plan.*full map open .vblank 900" FAIL_REGULAR_EXPRESSION "HP 0/")
 endif()
 # texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
 # line (bicubic, texture AA 4)

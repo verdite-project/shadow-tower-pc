@@ -129,6 +129,13 @@ ImU32 floor_colour(int y, int py) {
     return col(clamp(78 + k, 20, 150), clamp(70 + k, 18, 140), clamp(56 + k, 14, 120), 0.9f);
 }
 
+// a walked floor: the floor's colour, a little lighter and warmer
+ImU32 walked_colour(ImU32 c) {
+    auto up = [](unsigned v, int by) { int n = (int)v + by; return (unsigned)(n > 255 ? 255 : n); };
+    unsigned r = up(c & 0xFF, 22), g = up((c >> 8) & 0xFF, 16), b = up((c >> 16) & 0xFF, 6);
+    return (c & 0xFF000000u) | (b << 16) | (g << 8) | r;
+}
+
 // another level's colour: greyed and darkened, the more the further it is; a hazard keeps more of its colour
 ImU32 other_level(ImU32 c, int dy, bool hazard) {
     float k = dy < 3000 ? 0.62f : dy < 6000 ? 0.5f : 0.4f, keep = hazard ? 0.75f : 0.45f;
@@ -287,6 +294,9 @@ void rebuild_cache(const PortAutomapPlan *p, int py, long long seed_cell) {
                 case PORT_AUTOMAP_HURT: c = palette.hurt; break;
                 case PORT_AUTOMAP_DEATH: c = palette.death; cache.chasm[cell] = 1; break;
                 default: c = floor_colour(l.y, py); break;
+                }
+                if ((l.flags & PORT_AUTOMAP_WALKED) && l.kind == PORT_AUTOMAP_FLOOR) {
+                    c = walked_colour(c); // (where the player has stood: a warmer, lighter floor)
                 }
                 if ((l.flags & PORT_AUTOMAP_WALL) && l.kind != PORT_AUTOMAP_DEATH) {
                     c = palette.wall;

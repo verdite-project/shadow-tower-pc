@@ -56,7 +56,7 @@ typedef struct {
     int width, height;      /* cells */
     PortAutomapLayer *layers; /* width * height * PORT_AUTOMAP_LAYERS, the layers of each cell from the highest */
     int *solid_top, *solid_bottom; /* width * height * PORT_AUTOMAP_SOLIDS: wall spans (NO_Y: no more) */
-    unsigned char *seen;    /* width * height: a bit per layer seen (all set until the fog, M3) */
+    unsigned char *seen;    /* width * height: a bit per layer seen (the fog of war: automap_fog.c) */
     unsigned int version;   /* changes whenever any of it does */
     unsigned int layout;    /* amap_layout_hash of the records it was built from */
     int blocks;             /* valid map blocks */
@@ -73,6 +73,7 @@ typedef struct {
     int position[3];              /* viewer.position: the eye (y grows downward) */
     int heading;                  /* viewer.view_rot.vy, 4096 a turn */
     int block;                    /* viewer.block */
+    int program;                  /* port_program_current (always set: 3 is ST.EXE) */
 } PortAutomapGame;
 
 /* (game side, host stack) what the map needs now; ready 0 when not in play or the area is not settled */
@@ -92,6 +93,7 @@ typedef struct {
     int opacity;        /* automap_minimap_opacity: percent (20 to 100) */
     int full_opacity;   /* automap_full_opacity: the full map's background, percent (40 to 100) */
     int pause;          /* automap_pause: the game holds still while the full map is open (as the F1 menu) */
+    int fog_reach;      /* automap_fog_reach: blocks (4096 units) around the player the fog clears (1 to 6) */
     /* the cheats (--automap-cheats, for tests; their keys come with what they show: M3, M4, M6) */
     int reveal, items, creatures, secrets, hints;
 } PortAutomapSettings;
@@ -129,6 +131,18 @@ const char *port_automap_usage(void);
 void port_automap_vblank(void);
 /* the player's area's plan; NULL until one is built */
 const PortAutomapPlan *port_automap_plan(void);
+
+/* ---- The fog's files (port/automap/automap.c, docs/AUTOMAP.md "Where the fog is kept") ------------------------ */
+/* (port/platform/quicksave.c, host stack) a quick save was written to / is loaded from quick_path (.stquick): the
+ * fog beside it, <name>.stamap */
+void port_automap_quick_saved(const char *quick_path);
+void port_automap_quick_loaded(const char *quick_path);
+/* (port/platform/savestate.c) the "amap" section: the fog (empty with the automap off) */
+struct PortStateIo;
+void port_automap_state(struct PortStateIo *io);
+/* (port/sdk/card.c, from the poll) a save's data (7560 bytes) read or written on the card since the last call,
+ * once its file is closed: 1 (*wrote: it was written), else 0 */
+int port_card_take_save_event(int *wrote, unsigned char *data);
 
 #ifdef __cplusplus
 }

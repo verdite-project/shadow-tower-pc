@@ -297,6 +297,8 @@ static void test_bad_input(void) {
     CHECK(plan.layers == NULL, "nothing kept");
 }
 
+int test_fog_run(void); /* test_fog.c */
+
 int main(void) {
     make_parts();
     test_room();
@@ -304,6 +306,7 @@ int main(void) {
     test_levels();
     test_kinds();
     test_bad_input();
+    failures += test_fog_run();
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

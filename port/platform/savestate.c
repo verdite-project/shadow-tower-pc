@@ -386,6 +386,7 @@ static void sync_all(StateBuffer *b) {
     PART(b, "spu", port_spu_state(io));
     PART(b, "xa", port_xa_state(io));
     PART(b, "audio", port_audio_state(io));
+    PART(b, "amap", port_automap_state(io)); /* the automap's fog: host data, not the game's (automap.c) */
 #ifdef PORT_STATE_COMPARE
     PART(b, "input", port_input_state(io));
     PART(b, "timing", port_timing_state(io));

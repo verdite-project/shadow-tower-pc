@@ -7,6 +7,10 @@
  * With the automap on (port_automap.enabled), each vblank the game's side is read (game/st_automap.c): the player,
  * and the plan rebuilt when the area or its blocks' layout hash changes (a door's part swap). Off, nothing is read.
  *
+ * The fog of war (automap_fog.c): revealed and walked at each poll in play, and kept in live.stamap, beside each
+ * quick save, in each save state's "amap" section and in a sidecar per card save (named by the save data's hash,
+ * seen in port/sdk/card.c). A new game starts empty; loading any of those brings its fog back.
+ *
  * --automap-dump DIR: once ST.EXE is in play, every area's plan is built from the disc (FDAT.T members
  * area * 10 + 1, the map blocks, and area * 10 + 5, the collision model) and written as DIR/area_NN.png (the top
  * view: screen up is +z, right +x; floors shaded by height, lighter is higher) and DIR/area_NN.txt (its counts);
@@ -24,7 +28,11 @@
 #include <port/names.h>
 #include <port/overlays.h>
 
+#include <port/savestate.h>
+
+#include "../platform/data_dir.h"
 #include "../render/render_png.h"
+#include "automap_fog.h"
 #include "automap_plan.h"
 
 #define MEMBER_MAX (256 * 1024)
@@ -42,7 +50,23 @@ static unsigned int tried_layout;
 
 PortAutomapSettings port_automap = {
     .minimap = 1, .minimap_size = 24, .minimap_zoom = 3, .opacity = 85, .full_opacity = 92, .pause = 1,
+    .fog_reach = 3,
 };
+
+/* the fog of war (automap_fog.c) and its files */
+#define LIVE_DELAY 300     /* vblanks (5 s) after the last change before live.stamap is written */
+#define REVEAL_EVERY 20    /* vblanks between reveals while the player stays in one cell (doors opening) */
+#define SAVE_DATA_SIZE 7560 /* StSaveData: what a card save's sidecar is named by */
+static AmapFog fog;
+static int fog_apply = 1;          /* the plan's seen bits are to be made again from the fog */
+static int live_started;           /* live.stamap read (once, when the automap first runs) */
+static int live_dirty;             /* the fog changed since live.stamap was written */
+static unsigned int live_changed;  /* the vblank of the last change */
+static int last_program = -1;      /* the program the last poll saw */
+static int new_game_pending;       /* ST.EXE started and no save was loaded yet: the fog is cleared in play */
+static int state_loaded;           /* a save state was loaded: the program it brought back is not a start */
+static long reveal_cell = -2;      /* the plan cell of the last reveal */
+static unsigned int reveal_vblank;
 static int disc_floor_cells[48]; /* the dump: each area's floor cells built from the disc (0: none) */
 
 int port_automap_parse_option(int argc, char **argv, int *i) {
@@ -74,7 +98,8 @@ int port_automap_parse_option(int argc, char **argv, int *i) {
 const char *port_automap_usage(void) {
     return "the automap (docs/AUTOMAP.md):\n"
            "  --automap         the automap on for this run (the settings file's automap = 1)\n"
-           "  --automap-cheats  every cheat on (tests)\n"
+           "  --automap-cheats  every cheat on (tests); the reveal cheat shows the whole map through the fog\n"
+           "  --automap-fog-reach N  blocks (16 m) around you the fog of war clears, 1..6 (default 3)\n"
            "  --automap-dump DIR  once in play, every area's floor plan from the disc as DIR/area_NN.png and\n"
            "                    DIR/area_NN.txt, then exit\n";
 }
@@ -98,6 +123,7 @@ static const struct {
     { "automap_minimap_opacity", &port_automap.opacity, 20, 100 },
     { "automap_full_opacity", &port_automap.full_opacity, 40, 100 },
     { "automap_pause", &port_automap.pause, 0, 1 },
+    { "automap_fog_reach", &port_automap.fog_reach, 1, 6 },
 };
 
 int port_automap_set_option(const char *key, const char *value) {
@@ -110,6 +136,9 @@ int port_automap_set_option(const char *key, const char *value) {
 
             if (end == value || *end != 0 || n < keys[k].min || n > keys[k].max) {
                 return -1;
+            }
+            if (keys[k].value == &port_automap.fog_reach && n != port_automap.fog_reach) {
+                reveal_cell = -2; /* (reveal again at the new reach) */
             }
             *keys[k].value = (int)n;
             if (!port_automap.enabled) {
@@ -338,6 +367,249 @@ static void run_dump(const PortAutomapGame *g) {
     port_exit(failed ? 1 : 0, "--automap-dump done");
 }
 
+/* ---- the fog's files ------------------------------------------------------------------------------------------- */
+/* (docs/AUTOMAP.md "Where the fog is kept") live.stamap and the card saves' sidecars are in the data folder's
+ * automap/; a headless run (the tests) keeps them only when ST_DATA_DIR names a folder of its own, so that tests
+ * never touch the player's. A quick save's sidecar is beside the quick save, wherever that is. */
+
+static int files_allowed(void) {
+    const char *dir = getenv("ST_DATA_DIR");
+
+    return !port_options.headless || (dir != NULL && dir[0] != 0);
+}
+
+static void automap_path(char *out, size_t size, const char *sub, const char *name, int create) {
+    char folder[1024];
+
+    port_data_folder(folder, sizeof folder, "automap", create);
+    if (sub != NULL) {
+        char nested[64];
+
+        snprintf(nested, sizeof nested, "automap/%s", sub);
+        port_data_folder(folder, sizeof folder, nested, create);
+    }
+    snprintf(out, size, "%s/%s", folder, name);
+}
+
+/* <file without .stquick>.stamap */
+static void quick_sidecar(char *out, size_t size, const char *quick_path) {
+    size_t n = strlen(quick_path);
+
+    if (n > 8 && strcmp(quick_path + n - 8, ".stquick") == 0) {
+        snprintf(out, size, "%.*s.stamap", (int)(n - 8), quick_path);
+    } else {
+        snprintf(out, size, "%s.stamap", quick_path);
+    }
+}
+
+static int fog_write(const char *path) {
+    unsigned char *data;
+    size_t size = amap_fog_serialize(&fog, &data);
+    char tmp[1100];
+    FILE *f;
+    int ok;
+
+    if (size == 0) {
+        return -1;
+    }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path); /* (written whole, then put in place) */
+    f = fopen(tmp, "wb");
+    ok = f != NULL && fwrite(data, 1, size, f) == size;
+    if (f != NULL && fclose(f) != 0) {
+        ok = 0;
+    }
+    free(data);
+    if (ok) {
+        remove(path);
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) {
+        remove(tmp);
+        port_log("[automap] cannot write %s\n", path);
+        return -1;
+    }
+    return 0;
+}
+
+/* 0 and the fog replaced, or -1 (no such file, or not a fog file: the fog unchanged) */
+static int fog_read(const char *path) {
+    FILE *f = fopen(path, "rb");
+    unsigned char *data;
+    long size;
+    int rc = -1;
+
+    if (f == NULL) {
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
+        (data = malloc((size_t)size)) != NULL) {
+        if (fread(data, 1, (size_t)size, f) == (size_t)size) {
+            rc = amap_fog_deserialize(&fog, data, (size_t)size);
+        }
+        free(data);
+    }
+    fclose(f);
+    if (rc != 0) {
+        port_log("[automap] %s is not a fog file of this version: left as it is\n", path);
+    }
+    return rc;
+}
+
+/* the cells seen in every area (the logs the tests read) */
+static int fog_cells(void) {
+    int a, n = 0;
+
+    for (a = 0; a < AMAP_FOG_AREAS; a++) {
+        n += amap_fog_count(&fog, a, 0);
+    }
+    return n;
+}
+
+static void fog_replaced(const char *why) {
+    fog_apply = 1;
+    live_dirty = 1;
+    live_changed = port_vblank_count;
+    reveal_cell = -2;
+    port_log("[automap] fog: %s (%d cells seen, vblank %u)\n", why, fog_cells(), port_vblank_count);
+}
+
+/* live.stamap: written LIVE_DELAY after the last change (now: at once) */
+static void live_flush(int now) {
+    char path[1100];
+
+    if (!live_dirty || !files_allowed() || (!now && port_vblank_count - live_changed < LIVE_DELAY)) {
+        return;
+    }
+    live_dirty = 0;
+    automap_path(path, sizeof path, NULL, "live.stamap", 1);
+    fog_write(path);
+}
+
+static void live_at_exit(void) {
+    live_flush(1);
+}
+
+static void live_start(void) {
+    char path[1100];
+
+    if (live_started) {
+        return;
+    }
+    live_started = 1;
+    atexit(live_at_exit);
+    if (!files_allowed()) {
+        return;
+    }
+    automap_path(path, sizeof path, NULL, "live.stamap", 0);
+    if (fog_read(path) == 0) {
+        fog_replaced("live.stamap read");
+        live_dirty = 0;
+    }
+}
+
+void port_automap_quick_saved(const char *quick_path) {
+    char path[1100];
+
+    quick_sidecar(path, sizeof path, quick_path);
+    if (!port_automap.enabled) {
+        remove(path); /* (the quick save before it in this slot had one: it is not this one's) */
+        return;
+    }
+    if (fog_write(path) == 0) {
+        port_log("[automap] fog written beside the quick save: %s (%d cells seen)\n", path, fog_cells());
+    }
+}
+
+void port_automap_quick_loaded(const char *quick_path) {
+    char path[1100];
+
+    if (!port_automap.enabled) {
+        return;
+    }
+    live_start();
+    quick_sidecar(path, sizeof path, quick_path);
+    if (fog_read(path) == 0) {
+        new_game_pending = 0;
+        fog_replaced("read beside the quick save");
+    } else {
+        port_log("[automap] no fog beside the quick save (%s): the fog stays as it is\n", path);
+    }
+}
+
+/* The save state's "amap" section. Its globals are outside the state's images (st_sdk and the host): what is kept is
+ * the fog as its file form, empty with the automap off. A state with none leaves the fog as it is. */
+void port_automap_state(PortStateIo *io) {
+    unsigned int size = 0;
+    unsigned char *data = NULL;
+
+    if (!io->loading && port_automap.enabled) {
+        live_start();
+        size = (unsigned int)amap_fog_serialize(&fog, &data);
+        port_log("[automap] fog into the save state (%d cells seen)\n", fog_cells());
+    }
+    PORT_STATE(io, size);
+    if (io->loading && size > 0) {
+        data = malloc(size);
+        if (data == NULL) {
+            port_exit(1, "a save state's automap: out of memory");
+        }
+    }
+    if (size > 0) {
+        port_state_bytes(io, data, size);
+    }
+    if (io->loading) {
+        state_loaded = 1;
+        new_game_pending = 0;
+        if (size > 0 && port_automap.enabled) {
+            live_start();
+            if (amap_fog_deserialize(&fog, data, size) == 0) {
+                fog_replaced("from the save state");
+            }
+        }
+        tried_area = -1; /* (the game's memory is another: the plan is built again) */
+    }
+    free(data);
+}
+
+/* the program changes and the card's saves (port/sdk/card.c) */
+static void fog_session(const PortAutomapGame *g) {
+    unsigned char data[SAVE_DATA_SIZE];
+    int wrote;
+
+    live_start();
+    if (state_loaded) {
+        state_loaded = 0;
+        last_program = g->program;
+    } else if (g->program != last_program) {
+        last_program = g->program;
+        if (g->program == 3) {
+            new_game_pending = 1; /* (a card save loaded before play cancels it) */
+        }
+    }
+    if (port_card_take_save_event(&wrote, data) && g->program == 3) {
+        char name[64], path[1100];
+
+        snprintf(name, sizeof name, "%016llx.stamap", amap_fog_hash(data, sizeof data));
+        if (wrote) {
+            if (files_allowed()) {
+                automap_path(path, sizeof path, "card", name, 1);
+                if (fog_write(path) == 0) {
+                    port_log("[automap] card save: fog written to %s (%d cells seen)\n", path, fog_cells());
+                }
+            }
+        } else {
+            automap_path(path, sizeof path, "card", name, 0);
+            if (files_allowed() && fog_read(path) == 0) {
+                new_game_pending = 0;
+                fog_replaced("a card save loaded: its fog");
+            } else {
+                new_game_pending = 0;
+                port_log("[automap] card save loaded: no fog for it (%s), the fog stays as it is\n", name);
+            }
+        }
+    }
+}
+
 /* ---- the poll ----------------------------------------------------------------------------------------------- */
 
 void port_automap_vblank(void) {
@@ -351,14 +623,25 @@ void port_automap_vblank(void) {
         return;
     }
     if (!port_automap.enabled) {
+        unsigned char data[SAVE_DATA_SIZE];
+        int wrote;
+
         full_open = 0;
         player.in_play = 0;
+        (void)port_card_take_save_event(&wrote, data); /* (a save made with the automap off has no fog) */
         return;
     }
     st_automap_read(&g);
+    fog_session(&g);
     player.in_play = g.ready && !st_controls_menu_open();
     if (!g.ready) {
+        live_flush(0);
         return; /* (the plan and the player stay as they were: a scene, a load, a menu) */
+    }
+    if (player.in_play && new_game_pending) {
+        new_game_pending = 0;
+        amap_fog_clear(&fog);
+        fog_replaced("a new game: the fog starts empty");
     }
     if (g.area != player.area) {
         player.area = g.area;
@@ -375,10 +658,34 @@ void port_automap_vblank(void) {
         if (amap_plan_build(&live_plan, g.area, g.records, g.collision, g.collision_size) == 0) {
             port_log("[automap] area %d: plan %d x %d cells (%d blocks)\n", g.area, live_plan.width, live_plan.height,
                 live_plan.blocks);
+            fog_apply = 1;
         } else {
             port_log("[automap] area %d: no plan\n", g.area);
         }
     }
+    if (live_plan.layers != NULL && live_plan.area == g.area) {
+        if (fog_apply) {
+            fog_apply = 0;
+            amap_fog_apply(&fog, &live_plan, g.records);
+            reveal_cell = -2;
+        }
+        if (player.in_play) {
+            long cell = amap_plan_cell(&live_plan, player.x, player.z);
+            int changed = amap_fog_walk(&fog, &live_plan, g.records, player.x, (int)player.y, player.z);
+
+            if (cell != reveal_cell || port_vblank_count - reveal_vblank >= REVEAL_EVERY) {
+                reveal_cell = cell;
+                reveal_vblank = port_vblank_count;
+                changed |= amap_fog_reveal(&fog, &live_plan, g.records, player.x, (int)player.y, player.z,
+                    (float)port_automap.fog_reach * 4096.0f);
+            }
+            if (changed) {
+                live_dirty = 1;
+                live_changed = port_vblank_count;
+            }
+        }
+    }
+    live_flush(0);
     if (!player.in_play) {
         full_open = 0; /* (a menu or a scene came up under it) */
     }

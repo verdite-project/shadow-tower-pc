@@ -515,7 +515,7 @@ int amap_plan_build(PortAutomapPlan *p, int area, const unsigned char *records, 
     for (c = 0; c < cells; c++) {
         r.surface_y[c] = PORT_AUTOMAP_NO_Y;
     }
-    memset(p->seen, 0xff, (size_t)cells); /* (everything seen until the fog of war: M3) */
+    memset(p->seen, 0, (size_t)cells); /* (the fog of war sets it: automap_fog.c amap_fog_apply) */
     for (i = 0; i < AMAP_RECORDS; i++) {
         const unsigned char *rec = records + i * AMAP_RECORD_BYTES;
         Part part;

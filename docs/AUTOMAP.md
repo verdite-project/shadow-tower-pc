@@ -183,8 +183,18 @@ It reads only when all of these hold (`game/st_automap.c`):
 - `area_state.loading` is 0;
 - `request_area` is unset (0xff) or the area itself.
 
-While a scene holds the main loop (area 4's first arrival point, for one), the hook does not run, and the map keeps
+While a scene or a menu holds the main loop, or the death screen is up, the hook does not run, and the map keeps
 what it had.
+
+**Area 4 (SOLITARY REGION) never mapped in headless runs** (M2). The gate was not the cause. No warp leads to area 4,
+so `--teleport 4` used the teleport's fallback points: the positions of area 4's own doors. A door stands on its
+block's edge with an offset of 2560, past the block, over a cell with no map block. A new character teleported
+there fell about 14,000 units, died after 54 main-loop frames and sat in the game's NEW GAME / LOAD GAME screen,
+where the frame hook never runs. So the map was never ready. The owner's own quick save in area 4 mapped all along.
+The teleport now puts a fallback point 768 units in front of its object, facing it, and back inside the object's
+own block when its cell has none (`game/st_teleport.c`, docs/SAVE_STATES.md "The teleport"). Points 1, 2 and 4-6 of
+area 4 now land on a floor and map. At point 3 a creature kills a new character within seconds (the game, not the
+map). Test: `automap_area4`.
 
 ## The view
 
@@ -212,7 +222,8 @@ either renderer and at the window's resolution.
 - **The title** is the area's own name, from the game's text (`st_names_area`, [NAMES.md](NAMES.md)), or "Area N"
   when it has none. The stairwell (areas 0, 40 and 41) and the shops (44 to 47) show the title only: "No map here".
 - **Cheats.** `--automap-cheats` sets the flags for the map's cheats (`reveal`, `items`, `creatures`, `secrets`,
-  `hints`). They show more only from M3 on (the fog) and M5 (items and creatures).
+  `hints`). `reveal` shows the whole map through the fog (M3); items and creatures come with M5.
+- **Walked floor** is drawn a little lighter and warmer than the floor around it: the way the player came.
 
 ### Settings
 
@@ -230,16 +241,74 @@ command line wins over the file.
 | `automap_minimap_size` | 10..45 | 24 | its side, in percent of the picture's height |
 | `automap_minimap_zoom` | 1..8 | 3 | blocks from its centre to its edge |
 | `automap_minimap_opacity` | 20..100 | 85 | the minimap's opacity |
+| `automap_fog_reach` | 1..6 | 3 | how far around the player the fog clears, in blocks (4096 units, 16 m); `--automap-fog-reach N` |
 
 The map action is `map` in `[controls]` ([CONTROLS.md](CONTROLS.md)). A controller button bound to any action there
 (`map = M, Pad y`) is no longer the game's own (`port_controls_pad_reserved`).
+
+## The fog of war
+
+The map shows only what the player has seen (`port/automap/automap_fog.c`, after holyland's `game/automap.c`
+`reveal`). A new game starts with nothing seen.
+
+- **Revealing.** At each poll in play, when the player is in another cell than at the last reveal, or 20 vblanks
+  after it:
+  - 720 rays go out from his cell along the floor, out to `automap_fog_reach` blocks (3 by default: 12,288 units).
+  - A ray steps from cell to cell while the next floor is within 400 of the one it is on (the view's levels), and
+    stops at a floor flagged wall (after seeing it) or at a wall span with no floor that rises 600 over its floor and
+    starts less than 1200 over it.
+  - Over a drop it sees the floor below and goes on at most 3 cells.
+  - It does not climb to a floor far above, so a closed door (its wall faces) stops it.
+  - The 3 x 3 cells around the player are seen too.
+- **Walked.** The floor under the player's feet (within 300 of them) is marked walked.
+- **What is kept.** For each area and each of its 512 map blocks, a bit per 256-unit cell of the block's 16 x 16
+  for seen and another for walked: 64 bytes a block, in the block's own frame (its origin `cell_x << 12`,
+  `cell_z << 12`).
+  - So the fog does not depend on the plan's bounds or cell rules, and a door's part swap keeps it (the blocks stay).
+  - A cell holding two floors of one block shares the bit.
+  - The plan's per-layer `seen` bits and `PORT_AUTOMAP_WALKED` flags are made from it whenever a plan is built or
+    the fog is replaced (`amap_fog_apply`).
+- **Its file form** (`.stamap`, and the save state's `amap` section): `STAMAP\0\0`, the version (1), the area
+  count, then per area its number, its packed size and its 32 KB run-length packed. A new game is 16 bytes. A walk
+  through a room is about 1 KB.
+- **The reveal cheat** (`--automap-cheats`) draws everything as seen. It does not change what is kept.
+
+The map only reads the game. The fog is host memory (`malloc`, in `port/automap/automap.c`), outside every image a
+save state holds.
+
+### Where the fog is kept
+
+| When | File | How |
+|---|---|---|
+| Always (the live fog) | `<data>/automap/live.stamap` | read when the automap first runs, written 5 s after the last change and at exit |
+| A quick save (F2) | `quickN.stamap` beside `quickN.stquick` | written with it (`port/platform/quicksave.c` `write_now`); with the automap off an old one there is removed |
+| A quick load (F4) | the same | read with the image (`read_now`) or before the exact state (`load_exact_now`; the state's own `amap` then comes after it, the same fog) |
+| A save state (F5/F7) | the state's `amap` section | the fog's file form; empty with the automap off. A state with none leaves the fog as it is |
+| A card save | `<data>/automap/card/<hash>.stamap` | the hash is FNV-1a 64 of the 7560-byte save data (`StSaveData`, after the 0x200-byte card header of a `BASLUS-00863FS_ST*` file) |
+| A card load (Continue, the pause menu's Load) | the same | found: that fog; not found (a save made without the automap): the fog stays as it is |
+| A new game | none | ST.EXE starts (the program changes to 3) and the player is in play with no save loaded since: the fog is cleared |
+
+- **The card, option B** (the owner's choice: no decomp change).
+  - `port/sdk/card.c` notes which file's save data was last read or written (`card_transfer`: two stores on the
+    game's stack, no call).
+  - The poll takes it once no card file is open (`port_card_take_save_event`), hashes the data on the host's
+    stack, and writes or reads the sidecar.
+  - The game reads frames back to check a save, so a file whose data was written counts as a save.
+  - The card screen's list reads only the header, so only `card_load_game` counts as a load.
+  - Only while ST.EXE runs.
+- **Headless runs** (the tests and the state comparison) keep `live.stamap` and the card sidecars only when
+  `ST_DATA_DIR` names a folder of their own. So a test never reads or writes the player's
+  `%APPDATA%\shadowtower`. A quick save's sidecar always goes beside the quick save.
+- **Not done:** pruning old card sidecars (plan section 4.2: past 64 files, those no card holds). They are small
+  (about 1-10 KB each).
 
 ## Options
 
 | Option | Meaning |
 | --- | --- |
 | `--automap` | the automap on (the `automap` key) |
-| `--automap-cheats` | the map's cheat flags on (see "The view") |
+| `--automap-cheats` | the map's cheat flags on (see "The view"); `reveal` shows the whole map through the fog |
+| `--automap-fog-reach N` | the `automap_fog_reach` key: blocks around the player the fog clears (1..6) |
 | `--automap-shot full@VBLANK\|mini@VBLANK[,...]` | the full map opened (or the minimap waited for) once in play from that vblank; the window's picture written 4 pictures later as `DIR/amap_KIND_VBLANK.png`. Headless too; needs `--automap` |
 | `--automap-shot-dir DIR` | where (the same as `--ui-shot-dir`) |
 | `--automap-level N` | the level `--automap-shot`'s full map shows: 0 the player's, n above, -n below |
@@ -259,6 +328,21 @@ higher, coloured as follows:
 
 ## Tests
 
+- `st_automap_test` also runs the fog's tests (`port/automap/tests/test_fog.c`) on synthetic plans:
+  - the reveal's reach: seen 2.5 blocks away, fog at 3.25 (reach 3);
+  - a wall across the floor: the wall seen, nothing behind it (reach 6);
+  - a floor 4096 over the player's: the rays go on under it and do not climb to it;
+  - the walked mark: once, under the feet only;
+  - the file form: read back to the same bytes, and a plan of other bounds made from it shows the same fog;
+  - bad files (another version, short, not a fog file) leave the fog as it is; FNV-1a 64.
+- `automap_fog` (`cmake/automap_fog.cmake`, with the disc, `ST_DATA_DIR` its own) reads the fog's cell counts from
+  the log:
+  1. a walk in area 3 (`tools/kbm/automap_walk.txt`), then a quick save: `quick.stamap` beside it;
+  2. a new game that loads the quick save's image: the fog starts empty, then comes back with the same count;
+  3. the walk with a save state at vblank 600, loaded at 1100: the fog as it was at 600;
+  4. a card save at area 1's save point on a new card (`tools/kbm/automap_card_save.txt`): one sidecar;
+  5. a new game that loads that save from the pause menu (`tools/kbm/automap_card_load.txt`): the same count.
+- `automap_area4`: teleported to area 4, the plan is built and the full map opens.
 - `st_automap_test` (`port/automap/tests/test_plan.c`) builds plans from synthetic collision parts. It checks:
   - a room: the floor, the walls on its edges, the open cells;
   - a ramp under each of the four quarter turns: its high end where the turn puts it;
@@ -285,6 +369,8 @@ higher, coloured as follows:
 - `state_automap` and `state_automap_keys`: save state round trips. The first run has the map open (its pictures,
   every cheat, the key events); the second loads its first state without the map and reaches the same second
   state. The map and its keys change nothing in the game.
-- `menu_settings` also writes `automap` and `automap_minimap_corner` as the Map tab does.
+- `menu_settings` also writes `automap`, `automap_minimap_corner` and `automap_fog_reach` as the Map tab does.
+- `state_automap` and the other state round trips compare states with `st_state_tool same`, which leaves out the
+  `amap` section (a run with the map and one without hold the same game).
 - The state comparison with PCSX-Redux (`tools/state-compare`, every schedule, `--port-only`) runs with
   `--automap --automap-cheats` and pictures of both views, with either renderer. It must match as without them.

@@ -375,7 +375,7 @@ static const char *const option_names[] = {
     "message_dim",
     /* the automap's (port/automap/automap.c keeps them) */
     "automap", "automap_minimap", "automap_minimap_corner", "automap_minimap_size", "automap_minimap_zoom",
-    "automap_minimap_opacity", "automap_full_opacity", "automap_pause",
+    "automap_minimap_opacity", "automap_full_opacity", "automap_pause", "automap_fog_reach",
 };
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
 static unsigned char option_changed[OPTION_COUNT];
@@ -609,6 +609,7 @@ static const struct {
     { "--smooth-shading", "smooth_shading" }, { "--texture-deband", "texture_deband" }, { "--dither", "dither" },
     { "--fog-shape", "fog_shape" }, { "--darkness", "darkness" }, { "--ssao", "ssao" }, { "--vignette", "vignette" },
     { "--film-grain", "film_grain" }, { "--message-dim", "message_dim" },
+    { "--automap-fog-reach", "automap_fog_reach" },
 };
 
 static void cmdline_set(const char *key, const char *value) {
