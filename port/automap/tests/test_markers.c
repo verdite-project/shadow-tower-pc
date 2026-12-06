@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "automap_guide.h"
 #include "automap_markers.h"
 #include "automap_plan.h"
 
@@ -49,7 +50,15 @@ static const char *test_hint(int area, int source, int index) {
     return NULL;
 }
 
-static const AmapNames names = { area_name, item_name, creature_name, test_hint };
+/* the test's notes: area 3's object #20 is scenery, #21 a secret door */
+static int test_note(int area, int source, int index) {
+    if (area == 3 && source == PORT_AUTOMAP_THING_OBJECT && index == 20) {
+        return AMAP_NOTE_SCENERY;
+    }
+    return area == 3 && source == PORT_AUTOMAP_THING_OBJECT && index == 21 ? AMAP_NOTE_SECRET_DOOR : AMAP_NOTE_NONE;
+}
+
+static const AmapNames names = { area_name, item_name, creature_name, test_hint, test_note };
 
 static PortAutomapThing object(int kind, int lock, int state) {
     PortAutomapThing t;
@@ -230,6 +239,50 @@ static void test_place(void) {
     n = amap_markers_place(list, 3, &p, 1);
     CHECK(n == 3 && list[1].y == 1000.0f && list[2].y == -3096.0f, "the reveal cheat: all, each on its own floor: "
         "%d, %.0f %.0f", n, (double)list[1].y, (double)list[2].y);
+    free(p.layers);
+    free(p.seen);
+}
+
+/* the deadly drops (M7): a plan of 8 x 8 cells, a floor everywhere; a deadly 3 x 2 patch of block 68 (seen) at cells
+ * 1..3, 1..2, another of block 9 (not seen) at 6, 6: one marker for the block seen, at a cell of its patch, and with
+ * the reveal cheat one for each */
+static void test_hazards(void) {
+    PortAutomapPlan p;
+    PortAutomapMarker out[4];
+    int c, n;
+
+    memset(&p, 0, sizeof p);
+    p.width = p.height = 8;
+    p.layers = malloc(64 * PORT_AUTOMAP_LAYERS * sizeof *p.layers);
+    p.seen = calloc(64, 1);
+    for (c = 0; c < 64 * PORT_AUTOMAP_LAYERS; c++) {
+        p.layers[c].y = PORT_AUTOMAP_NO_Y;
+    }
+    for (c = 0; c < 64; c++) {
+        int i = c % 8, j = c / 8;
+        PortAutomapLayer *l = &p.layers[c * PORT_AUTOMAP_LAYERS];
+
+        l->y = 1000;
+        l->block = 1;
+        if (i >= 1 && i <= 3 && j >= 1 && j <= 2) {
+            l->kind = PORT_AUTOMAP_DEATH;
+            l->block = 68;
+            p.seen[c] = 1;
+        } else if (i == 6 && j == 6) {
+            l->kind = PORT_AUTOMAP_DEATH;
+            l->block = 9;
+        }
+    }
+    n = amap_markers_hazards(&p, 0, out, 4);
+    CHECK(n == 1 && out[0].kind == PORT_AUTOMAP_MARK_HAZARD && out[0].index == 68 && out[0].thing == -1,
+          "one marker, for the drop seen (%d)", n);
+    CHECK(n == 1 && out[0].x == 2.5f * PORT_AUTOMAP_CELL && out[0].z >= 1.0f * PORT_AUTOMAP_CELL &&
+              out[0].z < 3.0f * PORT_AUTOMAP_CELL && out[0].y == 1000.0f,
+          "in the middle of its patch (%.0f %.0f)", (double)out[0].x, (double)out[0].z);
+    CHECK(n == 1 && strncmp(out[0].text, "Deadly drop", 11) == 0, "its label");
+    n = amap_markers_hazards(&p, 1, out, 4);
+    CHECK(n == 2 && out[1].index == 9, "the reveal cheat: each drop (%d)", n);
+    CHECK(amap_markers_hazards(&p, 1, out, 1) == 1, "no more than max");
     free(p.layers);
     free(p.seen);
 }
@@ -585,13 +638,64 @@ static void test_versions(void) {
         p.version, seen[0], seen[1], seen[2]);
 }
 
+/* the owner's notes (M7): a gate the notes call scenery has no marker, cheats or not; a secret door is hidden until
+ * found (only the secrets cheat shows it, faint, its wall kept), then a door; the shipped notes are well formed and
+ * hold area 6's falling body (#14) */
+static void test_notes(void) {
+    PortAutomapThing t = object(50, 255, 0);
+    PortAutomapMarker m[2];
+    const AmapNote *list;
+    int n, i, k, body = 0;
+
+    t.index = 20;
+    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 0, "a gate the notes call scenery: no marker");
+    CHECK(amap_markers_build(&t, 1, 3, &names, AMAP_CHEAT_SECRETS | AMAP_CHEAT_IDS, m, 2) == 0,
+        "... not with the cheats either");
+    t.index = 19;
+    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 1 && strcmp(m[0].text, "Gate") == 0,
+        "another gate stays a gate: %s", m[0].text);
+    t = object(0, 255, 0);
+    t.index = 21;
+    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 0, "a secret door not found: no marker");
+    CHECK(amap_markers_build(&t, 1, 4, &names, 0, m, 2) == 1, "the same entry in another area: a door");
+    CHECK(amap_markers_build(&t, 1, 3, &names, AMAP_CHEAT_SECRETS, m, 2) == 1 &&
+              (m[0].flags & PORT_AUTOMAP_MARK_FAINT) && (m[0].flags & PORT_AUTOMAP_MARK_HIDDEN) &&
+              strncmp(m[0].text, "Secret door\n", 12) == 0,
+        "... with the secrets cheat: faint, hidden: %s", m[0].text);
+    t.found = 1;
+    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 1 && strcmp(m[0].text, "Door") == 0 &&
+              !(m[0].flags & (PORT_AUTOMAP_MARK_FAINT | PORT_AUTOMAP_MARK_HIDDEN)),
+        "found (its doorway walked): a door: %s", m[0].text);
+    t.found = 0;
+    t.state = 2;
+    CHECK(amap_markers_build(&t, 1, 3, &names, 0, m, 2) == 1 && strcmp(m[0].text, "Door\nOpen") == 0,
+        "open now: a door: %s", m[0].text);
+    n = amap_guide_notes(&list);
+    for (i = 0; i < n; i++) {
+        CHECK(list[i].area >= 0 && list[i].area < 48 && list[i].index >= 0 && list[i].index < 240 &&
+                  list[i].note > AMAP_NOTE_NONE && list[i].why != NULL && list[i].why[0] != 0,
+            "note %d is well formed", i);
+        for (k = 0; k < i; k++) {
+            CHECK(list[k].area != list[i].area || list[k].source != list[i].source || list[k].index != list[i].index,
+                "note %d is not twice", i);
+        }
+        CHECK(amap_guide_note(list[i].area, list[i].source, list[i].index) == list[i].note, "note %d is found", i);
+        body |= list[i].area == 6 && list[i].source == PORT_AUTOMAP_THING_OBJECT && list[i].index == 14 &&
+                list[i].note == AMAP_NOTE_SCENERY;
+    }
+    CHECK(body, "the shipped notes: area 6's falling body (#14) is scenery");
+    CHECK(amap_guide_note(6, PORT_AUTOMAP_THING_OBJECT, 13) == AMAP_NOTE_NONE, "no note for area 6's #13");
+}
+
 int test_markers_run(void) {
+    test_notes();
     test_versions();
     test_chest();
     test_mechanism();
     test_objects();
     test_items_and_creatures();
     test_place();
+    test_hazards();
     test_cheats();
     test_secret_blocks();
     test_scenery_gates();

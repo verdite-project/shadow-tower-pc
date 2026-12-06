@@ -21,6 +21,8 @@ typedef struct {
     const char *(*creature)(int kind);
     /* the guide's hint for a table entry (amap_guide_hint; NULL: no guide) */
     const char *(*hint)(int area, int source, int index);
+    /* the owner's note for a table entry (amap_guide_note: AMAP_NOTE_*, 0 none; NULL: no notes) */
+    int (*note)(int area, int source, int index);
 } AmapNames;
 
 /* the cheats a build shows (port_automap's flags; amap_cheats makes them) */
@@ -43,6 +45,11 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
 /* the secrets cheat's markers that are not table entries: the map blocks an area's script swaps (records: the area's
  * 512 map blocks); their count */
 int amap_markers_secrets(int area, const unsigned char *records, int cheats, PortAutomapMarker *out, int max);
+
+/* the deadly floors' markers (the plan's PORT_AUTOMAP_DEATH layers, area 6's spike pit): one for each map block that
+ * has them, at the middle of the ones seen (all with reveal), on one of them; a block none of whose deadly floors is
+ * seen has none. Added after amap_markers_place (they are placed already); their count */
+int amap_markers_hazards(const PortAutomapPlan *plan, int reveal, PortAutomapMarker *out, int max);
 
 /* the markers (made by amap_markers_build from `things`) fitted to the plan before they are placed: a door across the
  * doorway it stands in (amap_door_span: its middle, its floor, its width), rather than across its facing (some door

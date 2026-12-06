@@ -249,6 +249,7 @@ static void add_floor(PortAutomapPlan *p, long cell, int y, int kind, int block)
     for (k = 0; k < n && l[k].y < y; k++) {
     }
     if (n == PORT_AUTOMAP_LAYERS) {
+        p->dropped++;
         if (k == PORT_AUTOMAP_LAYERS) {
             return; /* (lower than four floors over it: dropped) */
         }
@@ -480,6 +481,7 @@ int amap_plan_build(PortAutomapPlan *p, int area, const unsigned char *records, 
     f.size = collision_size - HEADER_BYTES;
     memset(&bd, 0, sizeof bd);
     p->blocks = 0;
+    p->dropped = 0;
     for (i = 0; i < AMAP_RECORDS; i++) {
         const unsigned char *rec = records + i * AMAP_RECORD_BYTES;
         Part part;

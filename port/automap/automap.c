@@ -45,6 +45,7 @@
 #define MEMBER_MAX (256 * 1024)
 #define RECORDS_BYTES 0xF800 /* member area * 10 + 1: vis_records, vis_source_masks, vis_axis_masks */
 #define EYE_HEIGHT 1600      /* the player's eye over the floor (the teleport's arrival points) */
+#define SECRET_CANDIDATE 900 /* the census: a door with this share (per mille) of its model in the area's own textures */
 
 static char dump_dir_buf[1024];
 static const char *dump_dir;
@@ -64,7 +65,6 @@ PortAutomapSettings port_automap = {
 #define LIVE_DELAY 300     /* vblanks (5 s) after the last change before live.stamap is written */
 #define REVEAL_EVERY 20    /* vblanks between reveals while the player stays in one cell (doors opening) */
 #define SAVE_DATA_SIZE 7560 /* StSaveData: what a card save's sidecar is named by */
-static AmapFog fog;
 static int fog_apply = 1;          /* the plan's seen bits are to be made again from the fog */
 static int live_started;           /* live.stamap read (once, when the automap first runs) */
 static int live_dirty;             /* the fog changed since live.stamap was written */
@@ -103,7 +103,28 @@ static const char *marker_area_name(int area) {
     return real_area(area) ? st_names_area(area) : NULL; /* (NULL: "Area N") */
 }
 
-static const AmapNames game_names = { marker_area_name, st_names_item, st_names_creature, amap_guide_hint };
+static const AmapNames game_names = { marker_area_name, st_names_item, st_names_creature, amap_guide_hint,
+    amap_guide_note };
+
+static AmapFog fog;
+
+/* the secret doors (the owner's notes) the player has found: been through their doorway (the fog's walked marks within
+ * SECRET_FOUND of the door where the plan, the door shut, has no floor: its gap, walked while it stood open; kept with
+ * the fog), or open now (amap_markers_build) */
+#define SECRET_FOUND 512.0f
+static void secrets_found(PortAutomapThing *list, int n, int area, const unsigned char *records,
+    const PortAutomapPlan *plan) {
+    int i;
+
+    for (i = 0; i < n; i++) {
+        PortAutomapThing *t = &list[i];
+
+        if (t->source == PORT_AUTOMAP_THING_OBJECT && t->kind <= 1 &&
+            amap_guide_note(area, t->source, t->index) == AMAP_NOTE_SECRET_DOOR) {
+            t->found = amap_fog_walked_near(&fog, area, records, plan, (float)t->x, t->y, (float)t->z, SECRET_FOUND);
+        }
+    }
+}
 
 /* the cheats the markers show now (AMAP_CHEAT_*) */
 static int cheats_now(void) {
@@ -265,8 +286,9 @@ const char *automap_area_name(int area) {
 }
 
 static int area_has_map(int area) {
-    /* the owner's call: the tower's stairwell (0, 40, 41) and the shops (44-47) get a title only */
-    return area >= 0 && area != 0 && area != 40 && area != 41 && !(area >= 44 && area <= 47);
+    /* the owner's call (changed in M7): the shops (44-47) get a title only; the tower's stairwell (0, 40, 41) is mapped
+     * as any area */
+    return area >= 0 && !(area >= 44 && area <= 47);
 }
 
 int port_automap_full_open(void) {
@@ -300,7 +322,7 @@ int port_automap_markers(const PortAutomapMarker **list) {
 /* a count of each kind of marker: "3 doors (1 locked), 2 exits, ..." */
 static void census(char *out, size_t size, const PortAutomapMarker *list, int n) {
     static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = { "doors", "locked", "exits", "save points", "healing points",
-        "message stones", "items", "people", "creatures", "secrets" };
+        "message stones", "items", "people", "creatures", "secrets", "hazards" };
     int count[PORT_AUTOMAP_MARK_KINDS] = { 0 }, i, k;
     size_t at;
 
@@ -334,11 +356,14 @@ static void update_markers(const PortAutomapGame *g) {
     int n = st_automap_read_things(things, PORT_AUTOMAP_THINGS);
     char line[256];
 
+    secrets_found(things, n, g->area, g->records, port_automap_plan());
     marker_count = amap_markers_build(things, n, g->area, &game_names, cheats_now(), markers, PORT_AUTOMAP_THINGS);
     amap_markers_fit(markers, marker_count, things, port_automap_plan());
     marker_count += amap_markers_secrets(g->area, g->records, cheats_now(), markers + marker_count,
         PORT_AUTOMAP_THINGS - marker_count);
     marker_count = amap_markers_place(markers, marker_count, port_automap_plan(), port_automap.reveal);
+    marker_count += amap_markers_hazards(port_automap_plan(), port_automap.reveal, markers + marker_count,
+        PORT_AUTOMAP_THINGS - marker_count);
     for (int i = 0; i < marker_count; i++) { /* (a way into another area: the full map can show it, M5) */
         if (markers[i].kind == PORT_AUTOMAP_MARK_EXIT && markers[i].area != g->area && markers[i].area >= 0 &&
             markers[i].area < 48 && real_area(markers[i].area)) {
@@ -480,6 +505,7 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
     static PortAutomapThing unmarked[240];
     static PortAutomapMarker before[PORT_AUTOMAP_THINGS], shown[PORT_AUTOMAP_THINGS];
     int i, k, doors = 0, turned, scenery = 0, others = 0, u, bad = 0, kept, leaves = 0, paired = 0, mechanisms = 0;
+    int secrets = 0, candidates = 0;
     char kinds[160];
     size_t at = 0;
 
@@ -488,6 +514,20 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
     for (i = 0; i < count; i++) {
         const PortAutomapThing *t = &list[marks[i].thing];
 
+        if (t->source == PORT_AUTOMAP_THING_OBJECT && t->kind <= 1) {
+            /* every door: how much of its model wears the area's own textures. Most of it: a secret door candidate
+             * (a slab in the walls' texture) for the owner to check; the owner's notes name the secret doors */
+            int share = st_automap_door_texture_share(area, t->type);
+            int secret = amap_guide_note(area, PORT_AUTOMAP_THING_OBJECT, t->index) == AMAP_NOTE_SECRET_DOOR;
+
+            if (secret || share >= SECRET_CANDIDATE) {
+                port_log("[automap] area %02d: door object #%d (type %d): %d%% of its model in the area's own textures: "
+                         "%s\n", area, t->index, t->type, share / 10,
+                    secret ? "a secret door (the owner's notes)" : "a secret door candidate, not in the notes");
+            }
+            secrets += secret;
+            candidates += !secret && share >= SECRET_CANDIDATE;
+        }
         if (t->source == PORT_AUTOMAP_THING_OBJECT && t->kind >= 50 && t->kind <= 52) {
             /* every gate marked: its type record, how it opens, the floor across it, and what the map makes of it */
             AmapDoorSpan sp;
@@ -572,8 +612,9 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
     kinds[at] = 0;
     port_log("[automap] area %02d doors: %d, %d turned across their doorway; %d markers shown of %d with the area seen; "
              "%d scenery gates; %d other objects not marked (kinds %s); %d doors of table A, %d with their passage; "
-             "%d mechanisms\n",
-        area, doors, turned, kept, count, scenery, others, at ? kinds : "none", leaves, paired, mechanisms);
+             "%d mechanisms; %d secret doors (%d more candidates)\n",
+        area, doors, turned, kept, count, scenery, others, at ? kinds : "none", leaves, paired, mechanisms, secrets,
+        candidates);
     {
         long c, cells = (long)plan->width * plan->height, deadly = 0;
 
@@ -591,7 +632,7 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
 static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan) {
     static PortAutomapThing list[PORT_AUTOMAP_THINGS];
     static PortAutomapMarker marks[PORT_AUTOMAP_THINGS];
-    int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count, i, bad = 0;
+    int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count, i, bad = 0, noted = 0;
 
     if (n < 0) {
         snprintf(line, size, "cannot read its objects");
@@ -600,8 +641,15 @@ static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan)
     count = amap_markers_build(list, n, area, &game_names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES | AMAP_CHEAT_SECRETS,
         marks, PORT_AUTOMAP_THINGS);
     census(line, size, marks, count);
-    if (count != n) {
-        port_log("[automap] area %02d: %d marked objects, %d markers\n", area, n, count);
+    for (i = 0; i < n; i++) { /* (scenery by the owner's notes: no marker) */
+        if (amap_guide_note(area, list[i].source, list[i].index) == AMAP_NOTE_SCENERY) {
+            port_log("[automap] area %02d: object #%d (type %d, kind %d) is scenery by the owner's notes: no marker\n",
+                area, list[i].index, list[i].type, list[i].kind);
+            noted++;
+        }
+    }
+    if (count != n - noted) {
+        port_log("[automap] area %02d: %d marked objects (%d scenery by the notes), %d markers\n", area, n, noted, count);
         bad = 1;
     }
     bad |= door_audit(area, list, marks, count, plan);
@@ -672,8 +720,12 @@ static int dump_area(int area, unsigned char *records, unsigned char *collision,
             floor_cells, layers, walls, plan.min_y, plan.max_y, marks);
         fclose(f);
     }
-    port_log("[automap] area %02d (%d bytes): %d blocks, %d x %d cells, %d floor cells, %d layers (%d walls), y %d .. %d\n", area,
-        size, plan.blocks, plan.width, plan.height, floor_cells, layers, walls, plan.min_y, plan.max_y);
+    port_log("[automap] area %02d (%d bytes): %d blocks, %d x %d cells, %d floor cells, %d layers (%d walls), y %d .. %d; "
+             "%d floors over the %d a cell keeps; %.1f MB\n", area, size, plan.blocks, plan.width, plan.height,
+        floor_cells, layers, walls, plan.min_y, plan.max_y, plan.dropped, PORT_AUTOMAP_LAYERS,
+        (double)plan.width * plan.height *
+            (double)(sizeof(PortAutomapLayer) * PORT_AUTOMAP_LAYERS + 2 * sizeof(int) * PORT_AUTOMAP_SOLIDS + 1) /
+            1048576.0);
     port_log("[automap] area %02d markers off the disc: %s%s\n", area, marks, marks_ok == 0 ? "" : " (FAILED)");
     amap_plan_free(&plan);
     return marks_ok;
@@ -1113,6 +1165,7 @@ static int browse_build(const BrowseStop *s) {
         return 0;
     }
     n = st_automap_browse_things(s->area, browse_list, PORT_AUTOMAP_THINGS);
+    secrets_found(browse_list, n < 0 ? 0 : n, s->area, browse_records, &browse_plan_);
     count = amap_markers_build(browse_list, n < 0 ? 0 : n, s->area, &game_names, cheats_now(), browse_marks,
         PORT_AUTOMAP_THINGS);
     amap_markers_fit(browse_marks, count, browse_list, &browse_plan_);
@@ -1121,6 +1174,8 @@ static int browse_build(const BrowseStop *s) {
     /* the markers the player has seen (all with the reveal cheat); a way into another area can be clicked */
     memcpy(browse_placed, browse_marks, sizeof browse_marks[0] * (size_t)count);
     browse_mark_count = amap_markers_place(browse_marks, count, &browse_plan_, port_automap.reveal);
+    browse_mark_count += amap_markers_hazards(&browse_plan_, port_automap.reveal, browse_marks + browse_mark_count,
+        PORT_AUTOMAP_THINGS - browse_mark_count);
     for (i = 0; i < browse_mark_count; i++) {
         PortAutomapMarker *m = &browse_marks[i];
 

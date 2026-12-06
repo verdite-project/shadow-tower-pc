@@ -63,6 +63,47 @@ static unsigned short drop_of(unsigned int id) {
     return (unsigned short)id;
 }
 
+/* ---- Secret door candidates (docs/AUTOMAP.md "Secret doors": the census) -------------------------------------------
+ * The game has no secret door of its own: a door is a door (objects_update), and the decomp has no flag, kind, mode,
+ * lock or type field that sets one apart. What hides one is its model, a slab in the walls' own texture (area 11's
+ * object #1, type 12: a rock face in a rock wall). The census lists every door whose model (MO.T member type * 3, the
+ * common types 0-248 that object_models_sync loads) has most of its faces in the textures the area's world model
+ * (FDAT.T member area * 10 + 4) wears, for the owner to check; the map hides only the ones his notes name
+ * (port/automap/automap_guide.c). Off the disc, once per area and type. */
+static signed char share_of[48][249]; /* per mille / 10 + 1; 0 not known yet, -1 none (not a model) */
+static u8 share_world[0x20000];       /* area_world_buffer's size */
+static int share_world_area = -1, share_world_size;
+static u8 share_model[0x20000];
+
+int st_automap_door_texture_share(int area, int type) {
+    signed char *s;
+
+    if (area < 0 || area >= 48 || type < 0 || type >= 249 || !st_fdat_ready()) {
+        return -1;
+    }
+    s = &share_of[area][type];
+    if (*s == 0) {
+        int size, share = -1;
+
+        if (share_world_area != area) {
+            share_world_size = st_fdat_read_member(area * 10 + 4, share_world, sizeof share_world);
+            share_world_area = area;
+        }
+        size = st_mo_read_member(type * 3, share_model, sizeof share_model);
+        if (share_world_size > 0 && size > 16) {
+            unsigned int at = share_model[8] | share_model[9] << 8 | share_model[10] << 16 |
+                              (unsigned int)share_model[11] << 24; /* (StAnimFile.model) */
+
+            if (at < (unsigned int)size) {
+                share = amap_model_texture_share(share_model + at, (unsigned int)size - at, share_world,
+                    (unsigned int)share_world_size, NULL);
+            }
+        }
+        *s = (signed char)(share < 0 ? -1 : share / 10 + 1);
+    }
+    return *s < 0 ? -1 : (*s - 1) * 10;
+}
+
 int st_automap_read_things(PortAutomapThing *out, int max) {
     int i, n = 0;
 

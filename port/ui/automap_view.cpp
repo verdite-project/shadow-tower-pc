@@ -41,6 +41,7 @@ void port_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 }
 
 #include "automap_view.h"
+#include "../automap/automap_plan.h"
 #include "../automap/automap_tower.h"
 
 namespace {
@@ -67,6 +68,7 @@ struct Palette {
     ImU32 save = col(80, 220, 230), exit = col(250, 250, 255), item = col(250, 220, 90), enemy = col(235, 50, 50);
     ImU32 person = col(255, 60, 170), healing = col(90, 220, 110), stone = col(170, 170, 175);
     ImU32 secret = col(170, 90, 220), hint = col(60, 160, 255); // (holyland's)
+    ImU32 hazard = col(250, 200, 40);
 };
 const Palette palette;
 
@@ -93,6 +95,8 @@ int view_level;           // the full map's level: 0 the player's, n levels abov
 int view_level_y;         // its height, worked out when view_level changes
 long long view_level_seed;
 bool view_level_set;
+bool view_level_last;     // no level further that way (the top or the bottom)
+int view_level_end;       // which: 1 the top, -1 the bottom, 0 neither (the player's own level too)
 int test_level;           // --automap-level
 // --automap-hover: the mouse put on a world point, or on the n-th marker of a kind (tests and pictures)
 bool test_hover;
@@ -391,11 +395,97 @@ void rebuild_cache(const PortAutomapPlan *p, int py, long long seed_cell) {
     }
 }
 
+// the tower's stairwell (areas 0, 40 and 41, M7): one tall shaft, a stair winding up its wall past landings and
+// bridges at the heights of its doors, so a slice grown along the stair runs on through every height. Its levels are
+// its landings instead: the heights where much of the seen floor lies flat (LANDING_CELLS cells or more whose four
+// neighbours are within LANDING_FLAT of them), from the top
+bool stairwell(int area) {
+    return area == 0 || area == 40 || area == 41;
+}
+
+const int LANDING_FLAT = 64, LANDING_MERGE = 1024, LANDING_CELLS = 48;
+
+std::vector<int> landings(const PortAutomapPlan *p) {
+    std::vector<std::pair<int, int>> flat; // (height, cells) per 256 band
+    std::vector<int> out;
+    for (int j = 1; j + 1 < p->height; j++) {
+        for (int i = 1; i + 1 < p->width; i++) {
+            size_t cell = (size_t)j * p->width + i;
+            const PortAutomapLayer *l = layers_of(p, cell);
+            for (int n = 0; n < PORT_AUTOMAP_LAYERS && l[n].y != NO_Y; n++) {
+                if ((l[n].flags & (PORT_AUTOMAP_WALL | PORT_AUTOMAP_FAR)) || l[n].kind == PORT_AUTOMAP_DEATH ||
+                    !layer_visible(p, cell, n)) {
+                    continue;
+                }
+                int around = 0;
+                const size_t near[4] = {cell - 1, cell + 1, cell - p->width, cell + p->width};
+                for (size_t o : near) {
+                    const PortAutomapLayer *m = layers_of(p, o);
+                    for (int k = 0; k < PORT_AUTOMAP_LAYERS && m[k].y != NO_Y; k++) {
+                        if (std::abs(m[k].y - l[n].y) <= LANDING_FLAT) {
+                            around++;
+                            break;
+                        }
+                    }
+                }
+                if (around == 4) {
+                    flat.push_back(std::make_pair(l[n].y, 1));
+                }
+            }
+        }
+    }
+    std::sort(flat.begin(), flat.end());
+    // heights of flat floor within LANDING_FLAT of each other: a landing where LANDING_CELLS cells or more (the stair's
+    // own steps are flat too, a few cells each), at its most common height; landings within LANDING_MERGE one
+    for (size_t a = 0; a < flat.size();) {
+        size_t b = a;
+        while (b + 1 < flat.size() && flat[b + 1].first - flat[b].first <= LANDING_FLAT) {
+            b++;
+        }
+        if (b - a + 1 >= (size_t)LANDING_CELLS) {
+            int best = flat[a].first, best_n = 0;
+            for (size_t k = a; k <= b;) {
+                size_t e = k;
+                while (e + 1 <= b && flat[e + 1].first == flat[k].first) {
+                    e++;
+                }
+                if ((int)(e - k + 1) > best_n) {
+                    best_n = (int)(e - k + 1);
+                    best = flat[k].first;
+                }
+                k = e + 1;
+            }
+            if (out.empty() || best - out.back() > LANDING_MERGE) {
+                out.push_back(best);
+            }
+        }
+        a = b + 1;
+    }
+    return out; // (from the top: the smallest y first)
+}
+
 // the level n steps up (n > 0) or down (n < 0) from the slice at y grown from seed_cell: each step the nearest floor
 // seen in that direction, not of the slice before, whose own slice has at least LEVEL_CELLS new layers; where there
-// is none, as far as it got
-int level_height(const PortAutomapPlan *p, int y, long long &seed_cell, int n) {
+// is none, as far as it got (*made: the steps made). In the stairwell, its landings (landings)
+int level_height(const PortAutomapPlan *p, int y, long long &seed_cell, int n, int *made) {
     size_t cells = (size_t)p->width * p->height;
+    int asked = n;
+    *made = 0;
+    if (stairwell(p->area)) {
+        std::vector<int> ys = landings(p);
+        if (ys.empty()) {
+            return y;
+        }
+        int at = 0;
+        for (int k = 1; k < (int)ys.size(); k++) {
+            at = std::abs(ys[k] - y) < std::abs(ys[at] - y) ? k : at;
+        }
+        int to = at - n; // (up: a smaller y, an earlier landing)
+        to = to < 0 ? 0 : to >= (int)ys.size() ? (int)ys.size() - 1 : to;
+        *made = at - to;
+        seed_cell = -1; // (every floor at the landing's height)
+        return ys[to];
+    }
     while (n != 0) {
         std::vector<uint8_t> shown = slice_of(p, seed_cell, y);
         std::vector<std::pair<int, uint32_t>> candidates;
@@ -441,6 +531,7 @@ int level_height(const PortAutomapPlan *p, int y, long long &seed_cell, int n) {
         }
         n += n > 0 ? -1 : 1;
     }
+    *made = asked - n;
     return y;
 }
 
@@ -463,12 +554,26 @@ const PortAutomapPlan *current_plan(const PortAutomapPlan *p, const PortAutomapP
     long long seed = amap_seed(p, player);
     if (full && view_level != 0) {
         if (!view_level_set) {
+            int made, more;
+            int sign = view_level > 0 ? 1 : -1;
+            long long further = seed;
             view_level_seed = seed;
-            view_level_y = level_height(p, py, view_level_seed, view_level);
+            view_level_y = level_height(p, py, view_level_seed, view_level, &made);
+            view_level = made; // (no more levels that way: the last one, and its title says so)
+            level_height(p, py, further, made + sign, &more);
+            view_level_last = more == made;
+            view_level_end = view_level_last ? sign : 0;
             view_level_set = true;
+            port_log("[automap] level %d: height %d%s\n", made, view_level_y,
+                     !view_level_last ? "" : sign > 0 ? " (the top)" : " (the bottom)");
         }
-        py = view_level_y;
-        seed = view_level_seed;
+        if (view_level != 0) {
+            py = view_level_y;
+            seed = view_level_seed;
+        }
+    } else if (full && !view_level_set) {
+        view_level_end = 0;
+        view_level_set = true;
     }
     int band = (int)std::floor((float)py / 256.0f);
     // a move to another cell of the slice shown, at about the same height, keeps the slice
@@ -763,6 +868,17 @@ void draw_icon(ImDrawList *dl, const View &v, const PortAutomapMarker &m, float 
         dl->AddRect(ImVec2(p.x - k, p.y - k * 0.4f), ImVec2(p.x + k, p.y + k * 0.4f), palette.outline, 0.0f, 0, 1.0f);
         break;
     }
+    case PORT_AUTOMAP_MARK_HAZARD: {
+        // a deadly floor (area 6's spike pit): a warning triangle with "!"
+        float k = r * 1.05f;
+        ImVec2 t(p.x, p.y - k), rt(p.x + k * 1.1f, p.y + k * 0.8f), lf(p.x - k * 1.1f, p.y + k * 0.8f);
+        dl->AddTriangleFilled(t, rt, lf, palette.hazard);
+        dl->AddTriangle(t, rt, lf, palette.outline, std::fmax(1.2f, r * 0.12f));
+        float w = std::fmax(1.5f, k * 0.16f);
+        dl->AddLine(ImVec2(p.x, p.y - k * 0.45f), ImVec2(p.x, p.y + k * 0.25f), col(20, 15, 10), w);
+        dl->AddCircleFilled(ImVec2(p.x, p.y + k * 0.52f), w * 0.6f, col(20, 15, 10), 8);
+        break;
+    }
     default:
         break;
     }
@@ -842,7 +958,8 @@ void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec
             const PortAutomapMarker &m = list[i];
             // doors under the rest, people and creatures over it
             bool is_door = m.kind == PORT_AUTOMAP_MARK_DOOR || m.kind == PORT_AUTOMAP_MARK_LOCKED_DOOR;
-            bool top = m.kind == PORT_AUTOMAP_MARK_PERSON || m.kind == PORT_AUTOMAP_MARK_ENEMY;
+            bool top = m.kind == PORT_AUTOMAP_MARK_PERSON || m.kind == PORT_AUTOMAP_MARK_ENEMY ||
+                       m.kind == PORT_AUTOMAP_MARK_HAZARD;
             if ((pass == 0) != is_door || (pass == 2) != top) {
                 continue;
             }
@@ -856,7 +973,9 @@ void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec
             // on another level, or an object a script has taken out for now (the secrets cheat): faint
             bool taken_out = (m.flags & PORT_AUTOMAP_MARK_FAINT) && m.kind != PORT_AUTOMAP_MARK_ITEM &&
                              m.kind != PORT_AUTOMAP_MARK_ENEMY && m.kind != PORT_AUTOMAP_MARK_PERSON;
-            float dim = (on_level_shown(p, m) ? 1.0f : 0.4f) * (taken_out ? 0.45f : 1.0f);
+            // (a deadly floor stays plain on another level: a drop the player may fall into from above)
+            float dim = (on_level_shown(p, m) ? 1.0f : m.kind == PORT_AUTOMAP_MARK_HAZARD ? 0.8f : 0.4f) *
+                        (taken_out ? 0.45f : 1.0f);
             if (dim < 1.0f) {
                 for (int k = start; k < dl->VtxBuffer.Size; k++) {
                     ImU32 &c = dl->VtxBuffer[k].col;
@@ -971,8 +1090,24 @@ int pick_marker(const View &v, ImVec2 mouse, float reach) {
 }
 
 // the marker under the mouse, labelled beside it
-void draw_hover(ImDrawList *dl, const View &v, ImVec2 mouse, ImVec2 g0, ImVec2 g1, float ts, float reach) {
+void draw_hover(ImDrawList *dl, const View &v, const PortAutomapPlan *p, ImVec2 mouse, ImVec2 g0, ImVec2 g1,
+                float ts, float reach) {
     int bi = pick_marker(v, mouse, reach);
+    if (bi < 0 && p != nullptr) {
+        // over a deadly floor drawn (seen, on any level): its block's hazard marker's label, the nearest
+        long cell = amap_plan_cell(p, v.world_x(mouse.x), v.world_z(mouse.y));
+        if (cell >= 0 && (size_t)cell < cache.chasm.size() && cache.chasm[cell] && cache.colours[cell] != 0) {
+            float best = 1e30f;
+            for (int i = 0; i < shown_count; i++) {
+                const PortAutomapMarker &m = shown_list[i];
+                float dx = m.x - v.world_x(mouse.x), dz = m.z - v.world_z(mouse.y);
+                if (m.kind == PORT_AUTOMAP_MARK_HAZARD && dx * dx + dz * dz < best) {
+                    best = dx * dx + dz * dz;
+                    bi = i;
+                }
+            }
+        }
+    }
     if (bi < 0) {
         return;
     }
@@ -1069,6 +1204,9 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
         {PORT_AUTOMAP_MARK_ENEMY, 0, "Creature (cheat)", false, -1},
         {PORT_AUTOMAP_MARK_ENEMY, PORT_AUTOMAP_MARK_FAINT, "Creature, may appear (cheat)", false, -1},
         {PORT_AUTOMAP_MARK_SECRET, 0, "The map changes here (cheat)", false, -1},
+        {PORT_AUTOMAP_MARK_HAZARD, 0, "Deadly drop", false, -1},
+        {PORT_AUTOMAP_MARK_DOOR, PORT_AUTOMAP_MARK_HIDDEN | PORT_AUTOMAP_MARK_FAINT, "Secret door (cheat)", false,
+         -1},
     };
     for (const Mark &mk : marks) {
         if (!mk.always && !any_marker(mk.kind, mk.flags, mk.line) &&
@@ -1231,6 +1369,45 @@ void go_home() {
     view_level_set = false;
 }
 
+// ---- The stairwell's sections (M7) -------------------------------------------------------------------------------
+// areas 0, 40 and 41 are the one stairwell, cut in three, and no way joins them (each way out leads into a world
+// area): their maps show a tab per section, and a click on one shows that section's map (the player's own: home)
+void open_section(int area) {
+    PortAutomapPlayer player;
+    port_automap_player(&player);
+    if (area == player.area) {
+        go_home();
+    } else if (area != shown_area() && !port_automap_browse(area, shown_area())) {
+        port_log("[automap] area %d cannot be shown\n", area);
+    }
+}
+
+// the tabs under the title, the one shown lit; the section under a click, -1 none
+int section_tabs(ImDrawList *dl, ImVec2 at, float ts, int shown, ImVec2 mouse, bool click) {
+    static const int sections[3] = {0, 40, 41};
+    float pad = ts * 0.4f, x = at.x;
+    int hit = -1;
+    text(dl, ImVec2(x, at.y + pad), ts, palette.dim, "Stairwell:");
+    x += ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, "Stairwell:").x + ts * 0.5f;
+    for (int area : sections) {
+        char label[32];
+        std::snprintf(label, sizeof label, "area %d", area);
+        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, label);
+        ImVec2 lo(x, at.y), hi(x + ext.x + pad * 2.0f, at.y + ext.y + pad * 2.0f);
+        bool over = mouse.x >= lo.x && mouse.x < hi.x && mouse.y >= lo.y && mouse.y < hi.y;
+        bool lit = area == shown;
+        dl->AddRectFilled(lo, hi, lit ? col(90, 76, 46, 0.95f) : over ? col(70, 60, 40, 0.95f) : col(30, 26, 20, 0.92f),
+                          pad);
+        dl->AddRect(lo, hi, palette.frame, pad, 0, 1.5f);
+        text(dl, ImVec2(lo.x + pad, lo.y + pad), ts, lit ? col(240, 220, 170) : palette.text, label);
+        if (over && click && !lit) {
+            hit = area;
+        }
+        x = hi.x + ts * 0.4f;
+    }
+    return hit;
+}
+
 // the Tower view's row of an area clicked (or named by --automap-browse): its map
 void open_from_tower(int area) {
     PortAutomapPlayer player;
@@ -1291,6 +1468,11 @@ void test_browse_steps() {
                     browse_way(list[i]);
                     done = true;
                 }
+            }
+            if (!done && stairwell(area) && stairwell(shown_area())) {
+                port_log("[automap] --automap-browse: area %d by the stairwell's tab\n", area);
+                open_section(area);
+                done = true;
             }
             if (!done) {
                 port_log("[automap] --automap-browse: no way into area %d on the map shown\n", area);
@@ -1541,9 +1723,12 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
     char sub[160];
     char level[96] = "";
     if (view_level != 0) {
-        std::snprintf(level, sizeof level, "   %d level%s %s %s (Home: yours)", std::abs(view_level),
+        std::snprintf(level, sizeof level, "   %d level%s %s %s%s (Home: yours)", std::abs(view_level),
                       std::abs(view_level) == 1 ? "" : "s", view_level > 0 ? "above" : "below",
-                      browsing >= 0 ? "the way in" : "yours");
+                      browsing >= 0 ? "the way in" : "yours",
+                      !view_level_last ? "" : view_level > 0 ? ", the top" : ", the bottom");
+    } else if (view_level_end != 0) {
+        std::snprintf(level, sizeof level, "   yours is the %s level", view_level_end > 0 ? "top" : "bottom");
     }
     std::snprintf(sub, sizeof sub, "area %d%s%s", player.area, browsing >= 0 ? " (browsing)" : "", level);
     ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts * 1.4f, FLT_MAX, 0.0f, player.title);
@@ -1561,9 +1746,18 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
             return;
         }
     }
+    // the stairwell's sections
+    if (player.has_map && stairwell(player.area)) {
+        int to = section_tabs(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.02f + ts * 1.9f), ts * 0.8f, player.area,
+                              io.MousePos, click);
+        if (to >= 0) {
+            open_section(to);
+            return;
+        }
+    }
     if (p == nullptr) {
         text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.12f), ts, palette.dim,
-             player.has_map ? "No map of this area yet." : "No map here (the tower's stairwell and the shops).");
+             player.has_map ? "No map of this area yet." : "No map here (the shops).");
         text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.12f + ts * 1.5f), ts * 0.85f, palette.dim,
              browsing >= 0 ? "Backspace: back    Home: your map    M / Esc: close" : "Tab: the Tower    M / Esc: close");
         return;
@@ -1651,7 +1845,9 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
     dl->PopClipRect();
     if (cache.x1 < cache.x0) {
         // a browsed area the player has not seen anything of yet (the fog: all of it with the reveal cheat)
-        text(dl, ImVec2(area_x, area_y + ts * 0.5f), ts, palette.dim, "Not explored yet: nothing of this area seen.");
+        // (below the stairwell's tabs)
+        text(dl, ImVec2(area_x, area_y + ts * (stairwell(player.area) ? 2.4f : 0.5f)), ts, palette.dim,
+             "Not explored yet: nothing of this area seen.");
     }
     if (test_hover) {
         // the mouse on the point, or on the marker asked for
@@ -1671,7 +1867,7 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
     }
     float reach = std::fmax(12.0f, r * 1.4f);
     if (inside) {
-        draw_hover(dl, v, mouse, g0, g1, ts, reach);
+        draw_hover(dl, v, p, mouse, g0, g1, ts, reach);
     }
     draw_legend(dl, p, ImVec2(g1.x - legend_w, g0.y + gh * 0.1f), ts);
     if (click && inside) {
@@ -1703,7 +1899,7 @@ void automap_view_set_test_level(int level) {
 
 bool automap_view_set_test_hover(const char *what) {
     static const char *kinds[PORT_AUTOMAP_MARK_KINDS] = {"door", "locked", "exit", "save", "healing", "message", "item",
-                                                         "person", "creature", "secret"};
+                                                         "person", "creature", "secret", "hazard"};
     char name[32];
     int nth = 0;
     if (std::sscanf(what, "%f,%f", &test_hover_x, &test_hover_z) == 2) {

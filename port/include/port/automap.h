@@ -61,6 +61,7 @@ typedef struct {
     unsigned int layout;    /* amap_layout_hash of the records it was built from */
     int blocks;             /* valid map blocks */
     int min_y, max_y;       /* the floors' heights */
+    int dropped;            /* floors not kept: a cell already held PORT_AUTOMAP_LAYERS higher ones (the budget; logged) */
 } PortAutomapPlan;
 
 /* ---- What the game's side reads (game/st_automap.c) ------------------------------------------------------ */
@@ -105,6 +106,8 @@ typedef struct {
     int mode;               /* a door or gate: params.door.mode (how it opens; a gate's 0xfe, 0xfd, 0xfb: scenery) */
     int type;               /* an object: its AreaObjectType index (the model it is drawn with) */
     int radius;             /* an object: its type record's body radius (collision_query) */
+    int found;              /* a door: the player has been through its doorway (the fog's walked marks; the host sets it:
+                               a secret door shows once found) */
 } PortAutomapThing;
 #define PORT_AUTOMAP_THINGS (240 + 64 + 64)
 /* (game side, host stack) the tables' live entries into out (at most max): their count. Call only when
@@ -142,6 +145,18 @@ int st_automap_browse_things(int area, PortAutomapThing *out, int max);
  * filled: st_fdat_ready) */
 int st_fdat_read_member(int member, unsigned char *buf, int max);
 int st_fdat_ready(void);
+/* (game side) MO.T member `member` (the object models: type * 3) into buf: its size, or -1 */
+int st_mo_read_member(int member, unsigned char *buf, int max);
+/* (game side, off the disc, kept) the share per mille of door type `type`'s model faces in a texture the world model
+ * of `area` wears (the census's secret door candidates: docs/AUTOMAP.md "Secret doors"); -1 not known (not a common
+ * type 0-248, no world model) */
+int st_automap_door_texture_share(int area, int type);
+/* (port/automap/automap_markers.c, pure; both sides) the share, per mille, of a model's faces (a model file: a 12-byte
+ * header, its part count at 8, then 40-byte part headers; game/model/mesh.h) whose texture (texture page, CLUT and the
+ * corner of its texels to 16) faces of the world model's parts world_parts (256 flags; NULL all) also wear; -1 when
+ * either is not a model file or those parts have no face */
+int amap_model_texture_share(const unsigned char *model, unsigned int model_size, const unsigned char *world,
+    unsigned int world_size, const unsigned char *world_parts);
 
 /* ---- Settings (settings.ini through render_set_option, the F1 menu's Map tab; port/automap/automap.c) ---- */
 typedef struct {
@@ -200,6 +215,7 @@ enum {
     PORT_AUTOMAP_MARK_PERSON,      /* someone to talk to */
     PORT_AUTOMAP_MARK_ENEMY,       /* a creature (the creatures cheat only) */
     PORT_AUTOMAP_MARK_SECRET,      /* a part of the map an area's script changes (the secrets cheat only) */
+    PORT_AUTOMAP_MARK_HAZARD,      /* a deadly floor (the plan's PORT_AUTOMAP_DEATH: area 6's spike pit), once seen */
     PORT_AUTOMAP_MARK_KINDS
 };
 #define PORT_AUTOMAP_MARK_DONE 1  /* a door standing open */
@@ -209,6 +225,7 @@ enum {
 #define PORT_AUTOMAP_MARK_HINT 32 /* the guide has a hand-written hint for it (port/automap/automap_guide.c) */
 #define PORT_AUTOMAP_MARK_OPENER 64 /* a group gate: it opens the doors and gates of its group (secrets: linked) */
 #define PORT_AUTOMAP_MARK_THROUGH 128 /* a door: the plan has a floor through its doorway (it stands open) */
+#define PORT_AUTOMAP_MARK_HIDDEN 256  /* a secret door not found yet: shown only with the secrets cheat */
 
 typedef struct {
     int kind;    /* PORT_AUTOMAP_MARK_* */

@@ -51,6 +51,12 @@ int amap_fog_reveal(AmapFog *fog, PortAutomapPlan *plan, const unsigned char *re
 /* the floor under the player's feet is walked; 1 when new */
 int amap_fog_walk(AmapFog *fog, PortAutomapPlan *plan, const unsigned char *records, float x, int y, float z);
 
+/* whether the player has walked anywhere within `reach` units of (x, z), in a block near height y (its origin within
+ * a block's height, 4096), where `plan` has no floor near y now (none within 2000; plan NULL: anywhere): a shut secret
+ * door's doorway, a gap in the plan, walked through while it stood open (M7). Read only */
+int amap_fog_walked_near(const AmapFog *fog, int area, const unsigned char *records, const PortAutomapPlan *plan,
+    float x, int y, float z, float reach);
+
 /* the file (and save state section) form: AMAP_FOG_MAGIC, the version, the area count, then per area its number,
  * its packed size and its AMAP_FOG_AREA_BYTES run-length packed. A malloc'd buffer (free it), its size; 0 when out
  * of memory */

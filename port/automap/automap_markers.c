@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "automap_guide.h"
 #include "automap_markers.h"
 #include "automap_plan.h"
 
@@ -84,6 +85,111 @@ int amap_object_marked(int kind, int mode) {
     default:
         return 0;
     }
+}
+
+/* ---- Secret doors (amap_model_texture_share) ---------------------------------------------------------------------
+ * A model file (game/model/mesh.h): a 12-byte header (its part count at 8), then 40-byte part headers (MeshHeader)
+ * whose face offset (at 0x10) counts from the file's start + 12, and their face counts FT3, GT3, FT4, GT4 (0x18-0x1e);
+ * the faces are FT3 (20 bytes), FT4 (28), GT3 (24), GT4 (32), in that order (model_offset_textures). Every face's
+ * first word holds its CLUT (bytes 2-3) and its second its texture page (bytes 6-7). */
+#define TEX_PAIRS 4096
+#define TEX_TILE 16 /* texels: a face's texture is told by the corner of its texels to this */
+
+typedef void (*FaceTexFn)(void *ctx, unsigned long long key);
+
+static unsigned int le16(const unsigned char *p) {
+    return (unsigned int)p[0] | (unsigned int)p[1] << 8;
+}
+
+/* each face's texture to fn: its texture page, CLUT and the corner of its texels (u, v at bytes 0, 4, 8: the lowest,
+ * to TEX_TILE); the faces, or -1 when it is not a model file */
+static int model_faces(const unsigned char *m, unsigned int size, const unsigned char *only, FaceTexFn fn, void *ctx) {
+    static const unsigned int bytes[4] = { 20, 28, 24, 32 };
+    unsigned int parts, p, faces = 0;
+
+    if (m == NULL || size < 12) {
+        return -1;
+    }
+    parts = le16(m + 8) | le16(m + 10) << 16;
+    if (parts == 0 || parts > 4096 || 12u + parts * 40u > size) {
+        return -1;
+    }
+    for (p = 0; p < parts; p++) {
+        const unsigned char *h = m + 12 + p * 40;
+        unsigned int at = 12u + (le16(h + 0x10) | le16(h + 0x12) << 16);
+        unsigned int count[4] = { le16(h + 0x18), le16(h + 0x1c), le16(h + 0x1a), le16(h + 0x1e) }, k, f;
+
+        if (only != NULL && (p >= 256 || !only[p])) {
+            continue; /* (a part not asked for) */
+        }
+        for (k = 0; k < 4; k++) {
+            if (at > size || count[k] * bytes[k] > size - at) {
+                return -1;
+            }
+            for (f = 0; f < count[k]; f++, at += bytes[k]) {
+                const unsigned char *q = m + at;
+                unsigned int u = q[0] < q[4] ? q[0] : q[4], v = q[1] < q[5] ? q[1] : q[5];
+
+                u = u < q[8] ? u : q[8];
+                v = v < q[9] ? v : q[9];
+                fn(ctx, (unsigned long long)le16(q + 6) << 32 | (unsigned long long)le16(q + 2) << 16 |
+                            (u / TEX_TILE) << 8 | v / TEX_TILE);
+                faces++;
+            }
+        }
+    }
+    return (int)faces;
+}
+
+typedef struct {
+    unsigned long long key[TEX_PAIRS];
+    int n;
+} TexSet;
+
+static int tex_find(const TexSet *s, unsigned long long key) {
+    int i;
+
+    for (i = 0; i < s->n; i++) {
+        if (s->key[i] == key) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void tex_add(void *ctx, unsigned long long key) {
+    TexSet *s = ctx;
+
+    if (s->n < TEX_PAIRS && tex_find(s, key) < 0) {
+        s->key[s->n++] = key;
+    }
+}
+
+typedef struct {
+    const TexSet *world;
+    int shared;
+} TexShare;
+
+static void tex_share(void *ctx, unsigned long long key) {
+    TexShare *s = ctx;
+
+    s->shared += tex_find(s->world, key) >= 0;
+}
+
+int amap_model_texture_share(const unsigned char *model, unsigned int model_size, const unsigned char *world,
+    unsigned int world_size, const unsigned char *world_parts) {
+    static TexSet set;
+    TexShare share;
+    int faces;
+
+    set.n = 0;
+    if (model_faces(world, world_size, world_parts, tex_add, &set) <= 0) {
+        return -1;
+    }
+    share.world = &set;
+    share.shared = 0;
+    faces = model_faces(model, model_size, NULL, tex_share, &share);
+    return faces <= 0 ? -1 : share.shared * 1000 / faces;
 }
 
 static const char *name_or(const char *(*get)(int), int id, const char *fallback, char *buf, size_t size) {
@@ -296,6 +402,7 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         const char *hint = names->hint != NULL ? names->hint(here, t->source, t->index) : NULL;
         /* the hints cheat shows what the guide has a hint for, even where only a cheat would */
         int guided = hint != NULL && (cheats & AMAP_CHEAT_HINTS);
+        int note = names->note != NULL ? names->note(here, t->source, t->index) : AMAP_NOTE_NONE;
         char buf[64];
 
         memset(m, 0, sizeof *m);
@@ -310,8 +417,8 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         m->index = t->index;
         switch (t->source) {
         case PORT_AUTOMAP_THING_OBJECT:
-            if (!amap_object_marked(t->kind, t->mode)) {
-                continue;
+            if (!amap_object_marked(t->kind, t->mode) || note == AMAP_NOTE_SCENERY) {
+                continue; /* (scenery: the owner's notes say so where the data cannot, area 6's falling body) */
             }
             switch (t->kind) {
             case KIND_DOOR:
@@ -320,6 +427,19 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             case KIND_ITEM_GATE:
             case KIND_GROUP_GATE:
                 door(t, things, n, names, m);
+                if (note == AMAP_NOTE_SECRET_DOOR && (t->kind == KIND_DOOR || t->kind == KIND_MODEL_DOOR)) {
+                    /* a secret door (the owner's notes): a wall to the eye until it is found (opened, or its doorway
+                     * walked through); before that only with the secrets cheat, faint */
+                    if (!(m->flags & PORT_AUTOMAP_MARK_DONE) && !t->found) {
+                        if (!(cheats & AMAP_CHEAT_SECRETS) && !guided) {
+                            continue;
+                        }
+                        m->flags |= PORT_AUTOMAP_MARK_FAINT | PORT_AUTOMAP_MARK_CHEAT | PORT_AUTOMAP_MARK_HIDDEN;
+                        snprintf(m->text, sizeof m->text, "Secret door\nLooks like the wall: not found yet");
+                    } else if (cheats & AMAP_CHEAT_SECRETS) {
+                        add_line(m, "A secret door (it looks like the wall)");
+                    }
+                }
                 break;
             case KIND_WARP:
             case KIND_WALK_IN_WARP:
@@ -504,6 +624,83 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             add_line(m, line);
         }
         count++;
+    }
+    return count;
+}
+
+int amap_markers_hazards(const PortAutomapPlan *plan, int reveal, PortAutomapMarker *out, int max) {
+    long cells, c;
+    int count = 0, n, k;
+
+    if (plan == NULL || plan->layers == NULL) {
+        return 0;
+    }
+    cells = (long)plan->width * plan->height;
+    for (c = 0; c < cells; c++) {
+        for (n = 0; n < PORT_AUTOMAP_LAYERS && plan->layers[c * PORT_AUTOMAP_LAYERS + n].y != PORT_AUTOMAP_NO_Y; n++) {
+            const PortAutomapLayer *l = &plan->layers[c * PORT_AUTOMAP_LAYERS + n];
+            int block = l->block;
+            double sx = 0.0, sz = 0.0, best = 1e30;
+            long m, cnt = 0, pick = -1;
+            int pick_n = 0;
+
+            if (l->kind != PORT_AUTOMAP_DEATH || !(reveal || (plan->seen[c] >> n & 1))) {
+                continue;
+            }
+            for (k = 0; k < count; k++) {
+                if (out[k].index == block) {
+                    break; /* (this block's marker is made) */
+                }
+            }
+            if (k < count || count >= max) {
+                continue;
+            }
+            /* the block's deadly floors seen: their middle, then the one nearest it */
+            for (m = c; m < cells; m++) {
+                int q;
+
+                for (q = 0; q < PORT_AUTOMAP_LAYERS && plan->layers[m * PORT_AUTOMAP_LAYERS + q].y != PORT_AUTOMAP_NO_Y; q++) {
+                    const PortAutomapLayer *o = &plan->layers[m * PORT_AUTOMAP_LAYERS + q];
+
+                    if (o->kind == PORT_AUTOMAP_DEATH && o->block == block && (reveal || (plan->seen[m] >> q & 1))) {
+                        sx += (double)(m % plan->width);
+                        sz += (double)(m / plan->width);
+                        cnt++;
+                    }
+                }
+            }
+            sx /= (double)cnt;
+            sz /= (double)cnt;
+            for (m = c; m < cells; m++) {
+                int q;
+
+                for (q = 0; q < PORT_AUTOMAP_LAYERS && plan->layers[m * PORT_AUTOMAP_LAYERS + q].y != PORT_AUTOMAP_NO_Y; q++) {
+                    const PortAutomapLayer *o = &plan->layers[m * PORT_AUTOMAP_LAYERS + q];
+                    double dx = (double)(m % plan->width) - sx, dz = (double)(m / plan->width) - sz;
+
+                    if (o->kind == PORT_AUTOMAP_DEATH && o->block == block && (reveal || (plan->seen[m] >> q & 1)) &&
+                        dx * dx + dz * dz < best) {
+                        best = dx * dx + dz * dz;
+                        pick = m;
+                        pick_n = q;
+                    }
+                }
+            }
+            {
+                PortAutomapMarker *h = &out[count++];
+
+                memset(h, 0, sizeof *h);
+                h->kind = PORT_AUTOMAP_MARK_HAZARD;
+                h->area = h->group = h->way = h->thing = -1;
+                h->source = -1;
+                h->index = block; /* (the map block: one marker each) */
+                h->x = plan->x0 + ((float)(pick % plan->width) + 0.5f) * PORT_AUTOMAP_CELL;
+                h->z = plan->z0 + ((float)(pick / plan->width) + 0.5f) * PORT_AUTOMAP_CELL;
+                h->y = (float)plan->layers[pick * PORT_AUTOMAP_LAYERS + pick_n].y;
+                snprintf(h->text, sizeof h->text, "Deadly drop\nInstant death: the spikes below\n(the area's script kills "
+                                                  "whoever lands in it)");
+            }
+        }
     }
     return count;
 }

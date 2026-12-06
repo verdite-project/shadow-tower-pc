@@ -192,9 +192,27 @@ static void test_walk_and_file(void) {
     CHECK(amap_fog_walk(&fog, &p, records, wx(11), FLOOR_Y + 2000, wz(5)) == 0, "not when far over the floor");
     CHECK(walked_at(&p, 0, 10, 5) == 1 && walked_at(&p, 0, 11, 5) == 0, "the walked flag");
     CHECK(amap_fog_count(&fog, 5, 1) == 1, "one walked cell in the fog (%d)", amap_fog_count(&fog, 5, 1));
+    /* a secret door's doorway walked through (M7): a walked mark near, where the plan has no floor */
+    CHECK(amap_fog_walked_near(&fog, 5, records, NULL, wx(10), FLOOR_Y, wz(5), 512.0f) == 1, "walked near");
+    CHECK(amap_fog_walked_near(&fog, 5, records, NULL, wx(14), FLOOR_Y, wz(5), 512.0f) == 0, "not 4 cells off");
+    CHECK(amap_fog_walked_near(&fog, 6, records, NULL, wx(10), FLOOR_Y, wz(5), 512.0f) == 0, "not in another area");
+    CHECK(amap_fog_walked_near(&fog, 5, records, NULL, wx(10), FLOOR_Y + 9000, wz(5), 512.0f) == 0, "not far below");
+    CHECK(amap_fog_walked_near(&fog, 5, records, &p, wx(10), FLOOR_Y, wz(5), 512.0f) == 0,
+          "not where the plan has a floor (no gap: an ordinary walk)");
+    {
+        long c = amap_plan_cell(&p, wx(10), wz(5));
+        PortAutomapLayer keep[PORT_AUTOMAP_LAYERS];
+        memcpy(keep, &p.layers[c * PORT_AUTOMAP_LAYERS], sizeof keep);
+        for (i = 0; i < PORT_AUTOMAP_LAYERS; i++) {
+            p.layers[c * PORT_AUTOMAP_LAYERS + i].y = PORT_AUTOMAP_NO_Y;
+        }
+        CHECK(amap_fog_walked_near(&fog, 5, records, &p, wx(10), FLOOR_Y, wz(5), 512.0f) == 1,
+              "where the plan has a gap (the door shut)");
+        memcpy(&p.layers[c * PORT_AUTOMAP_LAYERS], keep, sizeof keep);
+    }
     amap_fog_reveal(&fog, &p, records, wx(10), FLOOR_Y, wz(5), 2 * 4096.0f);
 
-    size = amap_fog_serialize(&fog, &data);
+    size =amap_fog_serialize(&fog, &data);
     CHECK(size > 16 && size < 4000, "the file form is small (%u bytes)", (unsigned)size);
     CHECK(amap_fog_deserialize(&back, data, size) == 0, "it reads back");
     size2 = amap_fog_serialize(&back, &again);

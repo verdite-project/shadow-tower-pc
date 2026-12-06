@@ -34,6 +34,36 @@ static const AmapHint hints[] = {
     { -1, 0, 0, NULL } /* (the end) */
 };
 
+/* ---- The owner's notes (M7) ------------------------------------------------------------------------------------
+ * What the map makes of an entry, where the game's data cannot tell: written from the owner's play reports, never from
+ * a walkthrough. To add one: find the entry's id as for a hint (the ids cheat: "(object #N in area A)"), add a line
+ * { A, AMAP_OBJECT, N, AMAP_NOTE_..., "what the owner saw" } below, and build (docs/AUTOMAP.md "The owner's notes"). */
+static const AmapNote notes[] = {
+    /* kind 50 (a gate) like any gate, its model unnamed: a body that falls over when examined */
+    { 6, AMAP_OBJECT, 14, AMAP_NOTE_SCENERY, "a body that falls over when examined" },
+    /* a rock face in the rock wall that opens as a door; #0 and #2 are the same model (type 12, the only doors of it) */
+    { 11, AMAP_OBJECT, 0, AMAP_NOTE_SECRET_DOOR, "the same rock-face door as #1" },
+    { 11, AMAP_OBJECT, 1, AMAP_NOTE_SECRET_DOOR, "a secret door: the wall the player faced opened" },
+    { 11, AMAP_OBJECT, 2, AMAP_NOTE_SECRET_DOOR, "the same rock-face door as #1" },
+    { -1, 0, 0, AMAP_NOTE_NONE, NULL } /* (the end) */
+};
+
+int amap_guide_notes(const AmapNote **list) {
+    *list = notes;
+    return (int)(sizeof notes / sizeof notes[0]) - 1;
+}
+
+int amap_guide_note(int area, int source, int index) {
+    size_t i;
+
+    for (i = 0; notes[i].why != NULL; i++) {
+        if (notes[i].area == area && notes[i].source == source && notes[i].index == index) {
+            return notes[i].note;
+        }
+    }
+    return AMAP_NOTE_NONE;
+}
+
 /* ---- The lookup ------------------------------------------------------------------------------------------------ */
 #define LOADED_MAX 256
 static AmapHint loaded[LOADED_MAX];

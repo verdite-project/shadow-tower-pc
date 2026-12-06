@@ -981,6 +981,49 @@ if(ST_SDL3)
     set_tests_properties(automap_tower_cheats PROPERTIES PASS_REGULAR_EXPRESSION
         "tower: [A-Z][A-Z' ]+: to [A-Z][A-Z' ]+, SHOP .*amap_tower_000900.png.*browse: area 27 .[A-Z][A-Z' ]+.: plan.*amap_full_000950.png"
         FAIL_REGULAR_EXPRESSION "tower: [^|]*[?][?][?]")
+    # the stairwell (M7): areas 0, 40 and 41 mapped; from area 0 its tabs show 40 and 41 (no way joins them), back to
+    # 0 and its way out into SOLITARY REGION (4); its levels are its landings, the last one said (a level asked for
+    # past the top); the Tower view opens a section
+    foreach(d stairwell stairwell/tower hazard secret secret/cheat)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/${d})
+    endforeach()
+    st_disc_test(automap_stairwell COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 0:1 --max-vblanks 1100 --renderer native --window 1280x720 --automap --automap-cheat reveal
+        --automap-level 9 --automap-browse 40/41/0/4 --automap-shot full@900,full@1000
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/stairwell)
+    set_tests_properties(automap_stairwell PROPERTIES PASS_REGULAR_EXPRESSION
+        "area 0: plan [1-9][0-9]* x [1-9][0-9]* cells.*browse: area 40 .SHADOW TOWER.: plan [1-9][0-9]* x [1-9][0-9]* cells.*browse: area 41 .SHADOW TOWER.: plan [1-9][0-9]* x [1-9][0-9]* cells.*browse: home.*browse: area 4 .[A-Z][A-Z' ]+.: plan.*amap_full_000900.png.*level 0: height [0-9]+ .the top..*amap_full_001000.png"
+        FAIL_REGULAR_EXPRESSION "cannot be read|cannot be shown|no way into|no map, the title only")
+    st_disc_test(automap_stairwell_tower COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --teleport 12:1 --max-vblanks 1000 --window 800x600 --automap --automap-cheats
+        --automap-browse tower/41 --automap-shot tower@900
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/stairwell/tower)
+    set_tests_properties(automap_stairwell_tower PROPERTIES PASS_REGULAR_EXPRESSION
+        "browse: area 41 .SHADOW TOWER.: plan [1-9][0-9]* x [1-9][0-9]* cells.*amap_tower_000900.png"
+        FAIL_REGULAR_EXPRESSION "no map, the title only")
+    # area 6's death pit (block 68): a hazard marker labelled on hover; the body that falls over when examined
+    # (object #14, the owner's notes: scenery) has no marker, even with every cheat
+    st_disc_test(automap_hazard COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 6:1 --max-vblanks 1000 --renderer native --window 1280x720 --automap --automap-cheats
+        --automap-markers-log --automap-hover hazard --automap-shot full@900
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/hazard)
+    set_tests_properties(automap_hazard PROPERTIES PASS_REGULAR_EXPRESSION
+        "area 6 markers: [^\n]*, 1 hazards.*[(]object #13 in area 6[)].*hover: Deadly drop[|]Instant death.*amap_full_000900.png"
+        FAIL_REGULAR_EXPRESSION "[(]object #14 in area 6[)]")
+    # area 11's secret doors (the owner's notes, objects #0..#2): no marker without the secrets cheat, even with the
+    # reveal cheat; a faint one with it
+    st_disc_test(automap_secret_door COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --teleport 11:1 --max-vblanks 1000 --window 800x600 --automap --automap-cheat reveal,ids
+        --automap-markers-log --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/secret)
+    set_tests_properties(automap_secret_door PROPERTIES PASS_REGULAR_EXPRESSION
+        "area 11 markers: .*[(]object #[0-9]+ in area 11[)].*amap_full_000900.png"
+        FAIL_REGULAR_EXPRESSION "[(]object #[012] in area 11[)]|Secret door")
+    st_disc_test(automap_secret_door_cheat COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+        --skip-frontend --teleport 11:1 --max-vblanks 1000 --window 800x600 --automap
+        --automap-cheat reveal,ids,secrets --automap-markers-log --automap-shot full@900
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/secret/cheat)
+    set_tests_properties(automap_secret_door_cheat PROPERTIES PASS_REGULAR_EXPRESSION
+        "Secret door / Looks like the wall: not found yet / [(]object #1 in area 11[)].*amap_full_000900.png")
 endif()
 # texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
 # line (bicubic, texture AA 4)

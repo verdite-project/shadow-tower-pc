@@ -137,6 +137,58 @@ void amap_fog_apply(const AmapFog *fog, PortAutomapPlan *p, const unsigned char 
     amap_plan_changed(p);
 }
 
+/* whether the plan has a floor at (x, z) within `near` of y */
+static int plan_floor_near(const PortAutomapPlan *p, float x, int y, float z, int near) {
+    long c = amap_plan_cell(p, x, z);
+    int n;
+
+    for (n = 0; c >= 0 && n < LAYERS && p->layers[c * LAYERS + n].y != NO_Y; n++) {
+        if (abs(p->layers[c * LAYERS + n].y - y) <= near) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int amap_fog_walked_near(const AmapFog *fog, int area, const unsigned char *records, const PortAutomapPlan *plan,
+    float x, int y, float z, float reach) {
+    const unsigned char *a = area >= 0 && area < AMAP_FOG_AREAS ? fog->area[area] : NULL;
+    int b;
+
+    if (a == NULL || records == NULL) {
+        return 0;
+    }
+    for (b = 0; b < AMAP_FOG_BLOCKS; b++) {
+        const unsigned char *rec = records + b * AMAP_RECORD_BYTES, *walked = a + b * AMAP_FOG_BLOCK_BYTES +
+                                                                               AMAP_FOG_BLOCK_BYTES / 2;
+        float ox, oz;
+        int oy, li, lj;
+
+        if (!amap_record_valid(rec)) {
+            continue;
+        }
+        ox = (float)(rec[8] << 12) - 2048.0f; /* (the block's corner: its frame's cell 0, 0) */
+        oz = (float)(rec[10] << 12) - 2048.0f;
+        oy = (rec[9] << 12) + ((rec[11] - 128) << 7);
+        if (abs(oy - y) > 4096 || x + reach < ox || x - reach >= ox + 4096.0f || z + reach < oz ||
+            z - reach >= oz + 4096.0f) {
+            continue;
+        }
+        for (lj = 0; lj < AMAP_FOG_BLOCK_CELLS; lj++) {
+            for (li = 0; li < AMAP_FOG_BLOCK_CELLS; li++) {
+                float cx = ox + ((float)li + 0.5f) * CELL, cz = oz + ((float)lj + 0.5f) * CELL;
+                int k = lj * AMAP_FOG_BLOCK_CELLS + li;
+
+                if ((cx - x) * (cx - x) + (cz - z) * (cz - z) <= reach * reach && (walked[k >> 3] & (1u << (k & 7))) &&
+                    (plan == NULL || plan->layers == NULL || !plan_floor_near(plan, cx, y, cz, 2000))) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* ---- Revealing ------------------------------------------------------------------------------------------------ */
 
 typedef struct {

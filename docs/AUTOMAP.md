@@ -170,7 +170,11 @@ file as bytes, from the game's memory or from the disc.
   the plan is rebuilt.
 - **Cost.** Building a plan takes a few milliseconds.
 - **Memory.** A plan's memory is 65 bytes a cell: 24 MB for area 23, the biggest, about 1 MB for a typical
-  corridor area.
+  corridor area, 1.7-1.8 MB for each of the stairwell's sections (M7).
+- **The 4 floors a cell keeps (M7 check).** The dump logs, per area, the floors a cell had no room for
+  (`PortAutomapPlan.dropped`) and the plan's memory. On the retail disc only three areas drop any: area 0 16, area 41
+  40 (the stairwell, tall: its spiral stair passes over its lower landings) and area 27 12, the lowest floors of a few
+  cells each, out of thousands. The cap stays 4 (a fifth would cost every area a fifth more memory).
 
 ### When the map may read the game
 
@@ -220,14 +224,39 @@ either renderer and at the window's resolution.
 - **Levels.** A level is the floor the player can walk to from where he stands without climbing more than 400 units
   per cell. It is found by filling outwards from the player's cell (`slice_of`). Floors of other levels are drawn
   dimmed underneath, lower ones darker. Floors more than 1800 over the player count as above his head.
+  - Stepping stops at the last level that way: PgUp past the top shows the top, and the subtitle says "the top"
+    ("the bottom"), or "yours is the top level" when the player stands on it (M7; before, it showed the same scrap
+    again and again).
+  - In the stairwell (areas 0, 40 and 41) the levels are its landings (below).
 - **The title** is the area's own name, from the game's text (`st_names_area`, [NAMES.md](NAMES.md)), or "Area N"
-  when it has none. The stairwell (areas 0, 40 and 41) and the shops (44 to 47) show the title only: "No map here".
+  when it has none. The shops (44 to 47) show the title only: "No map here". The stairwell (areas 0, 40 and 41) has a
+  map since M7 (below).
 - **Cheats** (M6): six settings, all off by default, in place of an online guide: see "The cheats" below.
 - **Markers and hover labels** (M4): see "Markers" below.
 - **The ways' names** on the full map are kept clear of each other, of the other markers' icons and of the player's
   arrow: each is tried beside its way on the right, the left, above and below, then a line lower or higher, and
   takes the first place that is clear (else, as in M4, the first that clears the other names).
 - **Walked floor** is drawn a little lighter and warmer than the floor around it: the way the player came.
+
+### The stairwell (M7)
+
+The owner's call in M7: the stairwell gets a full map like any area (plan, fog, markers, ways out), where M3 to M6
+showed its title only. `area_has_map` (`port/automap/automap.c`) now leaves out only the shops.
+
+- **Three sections, one overlay.** Areas 0, 40 and 41 all run area 0's overlay; the map reads `area_state.area`, so
+  each gets its own plan, fog and markers. Each has 6 or 7 doors of table A into world areas (and passages within its
+  area, the secrets cheat only); no way joins the three to each other (`decomp/src/maps/README.md`).
+- **Its tabs.** So a section's full map shows a tab per section under the title ("Stairwell: area 0, area 40, area
+  41"); a click shows that section's map as a browsed area (`open_section`; the player's own: home). Its ways out are
+  clickable as any area's, and the Tower view opens each section. `--automap-browse` uses a tab for a step naming
+  another section when the map shown has no way into it ("area N by the stairwell's tab").
+- **Its levels are its landings.** The stairwell is one tall shaft (floors from y 258048 to 302080): a spiral stair up its
+  wall passes landings and bridges at the heights of its doors. A slice grown along the stair runs through every
+  height, so `slice_of` alone made scraps (a few cells of stair) of most levels. In the stairwell, PgUp and PgDn step
+  through its landings instead (`landings`): the heights where 48 or more seen floor cells lie flat (their four
+  neighbours within 64), the stair's own steps (a few cells each) left out. Area 0 has 7, 4096 apart; each shows its
+  landing lit and the rest dimmed.
+- **Memory**: 1.7-1.8 MB a section; the 4-floor cap drops 16 floors in area 0 and 40 in area 41 (above).
 
 ### Settings
 
@@ -282,6 +311,8 @@ markers and their labels, then places them on the plan.
 | creature (red) | table A, there now: with the `creatures` cheat only | its name (since M6 with the cheat even before its kind is in the creature book, `game_progress.creature_kind_bits[0]`: then "Not in your creature book yet"); its HP |
 | creature, may appear (a faint red ring) | table A, waiting to spawn (state 0): with the `creatures` cheat only, at its home (`creature_return_home`: its home record's cell and offset) | its name, "Not here now: it may appear here" |
 | the map changes here (a purple bar) | a map block an area's script swaps (area 27's block 38): with the `secrets` cheat only | "The map changes here", "The area's script swaps this block for another" |
+| deadly drop (a yellow warning triangle) | a block whose floors the plan gives the deadly kind (area 6's block 68, below), once any of them is seen: one marker a block, at its seen deadly cell nearest their middle; on another level dimmed less than other markers | "Deadly drop", "Instant death: the spikes below", "(the area's script kills whoever lands in it)"; the hatched cells themselves label too |
+| secret door (a door, faint) | a door the owner's notes name a secret door (below), not found: with the `secrets` cheat only | "Secret door", "Looks like the wall: not found yet"; once found or open, an ordinary door |
 
 - **The object's kind** is its type record's (`vis_table_b.types[type].kind`), as `player_examine` reads it.
   `objects_load` leaves the entry's own kind at NONE for the kinds it hands to the area's `load_object` hook, a
@@ -327,9 +358,33 @@ markers and their labels, then places them on the plan.
   block (`viewer.block`, the record of the floor under him) is 68 (`src/maps/062_forgotten_region/map.c`), the only
   `player_kill` in any overlay; the fall alone is not deadly there (9216 deep, where a fall kills at 1152 a frame,
   about 14800 down: `player_status.c`, `player_motion.c`). So the plan gives that block's floors the deadly kind
-  (`deadly_blocks`, `amap_plan_build`: 256 cells), drawn as a hatched chasm (no hover label: the view has none for
-  cells). No other overlay kills the player by script; the census lists every scenery gate and gate with its type
-  record for checking.
+  (`deadly_blocks`, `amap_plan_build`: 256 cells), drawn as a hatched chasm. Since M7 it also has a hazard marker
+  ("Deadly drop", `amap_markers_hazards`), shown once any of its cells is seen, from another level too, and the
+  mouse over its hatched cells labels it. No other overlay kills the player by script; the census lists every scenery
+  gate and gate with its type record for checking.
+- **The owner's notes (M7).** What only playing shows: a small table keyed by area, table and entry
+  (`amap_guide_notes`, `port/automap/automap_guide.c`) that overrides what the map makes of an entry, whatever the
+  cheats. `AMAP_NOTE_SCENERY`: no marker (area 6's object #14, a body that falls over when examined, was a "Gate");
+  `AMAP_NOTE_SECRET_DOOR`: a secret door (below). To add one, add a line before the end marker, as
+  `{6, AMAP_OBJECT, 14, AMAP_NOTE_SCENERY, "a body that falls over when examined"}` (the why is for the reader and
+  the census), and run `st_automap_test` (it checks the table) and the dump (the census lists each entry).
+- **Secret doors (M7).** The game has no mark for one: no flag, kind, mode, lock or type field sets a secret door
+  apart; it is an ordinary door (kind 0, lock 255) whose model looks like the wall around it. Area 11's objects #0,
+  #1 and #2 (type 12, a slab of the cave's rock face) are the owner's (#1 the wall he faced opened; #0 and #2 the
+  same model, so the same kind of door, not yet seen in play). So the notes name them, and the map:
+  - shows no marker for one not found, even with `reveal`; with the `secrets` cheat a faint door, "Secret door /
+    Looks like the wall: not found yet";
+  - shows an ordinary door once found: it stands open (state 1, 2 or 255), or the fog has the player's walked mark
+    within 512 of it where the plan, the door shut, has no floor (its doorway: walked through while it stood open,
+    `amap_fog_walked_near`). With `secrets` its label then adds "A secret door (it looks like the wall)";
+  - gives nothing away on the plan: a shut door's blocks have the wall, and the plan has no door gap in it.
+  - **Candidates.** The census measures, for every door, the share of its model's textured faces (texture page,
+    palette and 16-texel tile) that the area's own world model has too (`st_automap_door_texture_share`, read only off
+    the disc: `MO.T` and the area's world member of `FDAT.T`). Area 11's type 12 shares 92% (an ordinary door there
+    36%), but about twenty other doors share 90-100% (doors built of the area's own stone), so this alone does not tell
+    a secret door. The census lists each door at 90% or more not in the notes as "a secret door candidate" to check in
+    play: areas 4 (#11, #42), 6 (#15, #16), 10 (#4, #5), 25 (#13-#17), 26 (#2, #9, #10), 27 (#2, #14) and 28 (#0, #3).
+    A door found secret in play goes into the notes.
 - **A gate's span is not known.** Gates stand in alcoves and side openings, often 512 past their block, and do not
   swap the map blocks, so they are an icon at their place.
 - **A door is drawn across its doorway (M7).** A door's yaw is its model's, and some models face along their way
@@ -358,7 +413,8 @@ markers and their labels, then places them on the plan.
   that only animate listed, and the other kinds not marked counted. On the retail disc every marker is shown but
   area 20's two passages 99 and 100 (no floor within a block of their cell) (the stairwell's ways, areas 0,
   40 and 41, are all shown since they sit on their doors of table A). It also logs every door of table A with its
-  passage (one with none would be listed), and every gate locked with a key (a gate or a mechanism). Not marked: kind
+  passage (one with none would be listed), every gate locked with a key (a gate or a mechanism), each area's secret
+  doors (the notes) and candidates, and the entries the notes make scenery. Not marked: kind
   236 (sound sources), 254 (areas 26, 27: examined, state 0 to 1), 2, 3, 5 (area
   20), 7 (area 37).
 - **Levels.** A marker on another level than the one shown is drawn faint (its cell, or one beside it, does not show
@@ -368,7 +424,7 @@ markers and their labels, then places them on the plan.
   from one count (`amap_plan_changed`, the builder's and the fog's): before M7 the fog bumped a plan's version by one
   and a plan built again took the builder's own next number, so the new plan could take a version the view had
   already drawn for the old one and the view kept its cells: an opened door's way still drawn as the old wall.
-- **Stairwell and shops** (0, 40, 41, 44-47) have no map and no markers: the title only.
+- **The shops** (44-47) have no map and no markers: the title only. The stairwell has both since M7.
 - The markers are host memory, outside the save states, made again at each poll: nothing is kept.
 
 **Tests' handles.** `--automap-markers-log` writes every marker (its kind, table entry, kind, yaw, place and label)
@@ -470,7 +526,8 @@ A way back into the player's own area is home.
 - **Where it is shown from:** its ways back to the area it was reached from that the player has seen; else the
   seen floor nearest its way back; else the way back, its first way out, the middle of its plan. The level shown
   first is that place's. The player's arrow is not drawn on a browsed area.
-- **The stairwell and the shops** show their title only, as the player's own map does.
+- **The shops** show their title only, as the player's own map does. The stairwell's sections are mapped (M7); its
+  tabs browse between them.
 - A way into an area of the game (not area 39, which has no data) is clickable (`PORT_AUTOMAP_MARK_BROWSE`), on the
   player's own map and on browsed ones.
 
@@ -491,7 +548,8 @@ Tab on the full map (or `--automap-shot tower@VBLANK`) shows every area at once 
   cheat names them all. A "???" area cannot be opened.
 - **Explored**: the share of the area's open floor cells (a floor not flagged wall) the player has seen
   (`amap_explored`): the live plan for the area he is in, else its plan off the disc under the fog, counted again
-  only when that area's fog changes. "-" for one not visited, nothing for the stairwell and the shops (no map).
+  only when that area's fog changes. "-" for one not visited, nothing for the shops (no map). The stairwell's
+  sections have theirs since M7, and open on a click.
 - **Kills**: the game's own number from its Triangle page, `game_progress.area_kills[area] * 100 / total[area]`,
   rounded down as it draws it, with its own totals (`menu_area_info_draw`'s `u8 total[48]`, "The kill table"
   above, copied in `automap_tower.c`). Only for the 28 areas the page lists.
@@ -668,6 +726,16 @@ higher, coloured as follows:
   only.
 - `automap_tower` (oracle, 800x600, no cheat): the Tower view in area 12 names its neighbours "???" (not visited).
   `automap_tower_cheats` (native, every cheat): they are named, and a click on area 27's row opens its map.
+- `automap_stairwell` (native, the reveal cheat, M7): area 0 (teleported) has a plan; its tabs show areas 40 and 41
+  (plans off the disc), then area 0 again and its way into SOLITARY REGION (4); a level asked for past the top logs
+  "(the top)". `automap_stairwell_tower` (every cheat): the Tower view's row of area 41 opens its map.
+- `automap_hazard` (native, every cheat, M7): area 6 has one hazard marker, the mouse on it labels "Deadly drop", and
+  object #14 (the owner's notes: scenery) has no marker.
+- `automap_secret_door` (oracle, reveal and ids, M7): area 11's secret doors (#0-#2) have no marker;
+  `automap_secret_door_cheat` (with secrets): #1 is a faint "Secret door / Looks like the wall: not found yet".
+- `st_automap_test` (M7): the notes (scenery skipped even with cheats; a secret door hidden, faint with secrets, a
+  door once found or open; the shipped table well formed, with area 6's #14), the hazard markers
+  (`test_hazards`), and the fog's walked-through-a-gap test (`amap_fog_walked_near`).
 - `automap_shot_native` and `automap_shot_oracle` take the full map and the minimap in area 12, at 1280x720 over
   the native renderer and at 800x600 over the oracle (the oracle's full map one level up, `--automap-level 1`).
 - `automap_off`: without `--automap` no plan is built and the map never opens.

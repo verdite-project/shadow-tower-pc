@@ -31,6 +31,23 @@ void amap_guide_clear(void);
 /* (tests) the shipped table, to look through it */
 int amap_guide_table(const AmapHint **list);
 
+/* ---- The owner's notes: what a marker is, where the game's data cannot tell (M7) ----------------------------------
+ * Hand-written from the owner's play reports, as the hints are, keyed by area and table entry; each overrides what the
+ * map makes of that entry. */
+enum {
+    AMAP_NOTE_NONE,
+    AMAP_NOTE_SCENERY,     /* no marker: a prop the data cannot tell from a gate (area 6's falling body) */
+    AMAP_NOTE_SECRET_DOOR, /* a door that looks like the wall: hidden until found (the secrets cheat: faint) */
+};
+typedef struct {
+    int area, source, index, note;
+    const char *why; /* the owner's report it comes from */
+} AmapNote;
+/* the note for an entry (AMAP_NOTE_*), AMAP_NOTE_NONE none */
+int amap_guide_note(int area, int source, int index);
+/* (tests) the shipped notes */
+int amap_guide_notes(const AmapNote **list);
+
 #ifdef __cplusplus
 }
 #endif
