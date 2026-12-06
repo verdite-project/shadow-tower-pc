@@ -69,6 +69,15 @@ const char *menu_usage(void) {
 void port_controls_init(void) {
 }
 
+int port_controls_is_key(const char *key) {
+    (void)key;
+    return 0;
+}
+
+void port_controls_write_section(void *f) {
+    (void)f;
+}
+
 int port_controls_parse_option(int argc, char **argv, int *i) {
     (void)argc, (void)argv, (void)i;
     return 0;

@@ -99,9 +99,14 @@ int render_set_option(const char *key, const char *value);
 /* the key's current value as the settings file writes it; 0: a key */
 int render_get_option(const char *key, char *out, int size);
 /* writes the keys render_set_option changed into the settings file, keeping its other lines (comments, the keys
- * not changed, the order); 0: written or nothing to write, -1: no settings file (headless without
- * --render-settings, or none) or it cannot be written */
+ * not changed, the order) and its layout (the general keys, then each [section]: render.c, settings_write); 0:
+ * written or nothing to write, -1: no settings file (headless without --render-settings, or none) or it cannot be
+ * written */
 int render_settings_save(void);
+/* the whole settings file rewritten with the [controls] section written afresh (port_controls_save); 0, or -1 */
+int render_settings_write_controls(void);
+/* --print-settings 1: prints every general key's value and the [controls] section (after port_controls_init) */
+void render_settings_print(void);
 /* the settings file's path, or NULL when there is none */
 const char *render_settings_file(void);
 
