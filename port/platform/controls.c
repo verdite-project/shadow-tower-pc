@@ -103,6 +103,8 @@ static const struct {
     [PORT_ACT_LEFT_HAND] = { "left_hand", "Left hand", GAME_LEFT_HAND, 0, PAD_SQUARE, "Left Ctrl, Mouse Right" },
     [PORT_ACT_CAST_RIGHT] = { "cast_right", "Right hand's magic", GAME_NONE, 0, 0, "1, Mouse X2" },
     [PORT_ACT_CAST_LEFT] = { "cast_left", "Left hand's magic", GAME_NONE, 0, 0, "2, Mouse X1" },
+    [PORT_ACT_SWAP_RIGHT] = { "swap_right", "Swap right hand with reserve", GAME_NONE, 0, 0, "G, Wheel Up" },
+    [PORT_ACT_SWAP_LEFT] = { "swap_left", "Swap left hand with reserve", GAME_NONE, 0, 0, "T, Wheel Down" },
     [PORT_ACT_INTERACT] = { "interact", "Examine, take, use; confirm", GAME_EVENT, 0, PAD_CROSS,
         "F, Mouse Middle" },
     [PORT_ACT_QUICK_ITEMS] = { "quick_items", "Quick items; cancel", GAME_MAGIC_MENU, 0, PAD_CIRCLE, "X" },
@@ -149,7 +151,25 @@ static int look_seen;
 static unsigned int last_pages_vblank; /* KF_PORT_HOOK(menu_page_flip) */
 static int pages_seen;
 static int was_in_play = -1;
-static int cast_stage[2]; /* the magic keys: 0 not held, 1 CIRCLE given, 2 the hand too */
+
+/* the combination keys (pad_read's two-press combinations, PAD_COMBO_*): the first button, then the hand */
+#define COMBOS 4
+#define COMBO_GIVE_UP_VBLANKS 90 /* a swap waits for the combination window and the hands at most this long */
+static const struct {
+    int action;
+    int first; /* GAME_MAGIC_MENU (cast) or GAME_EVENT (swap) */
+    int hand;
+    int swap;  /* one swap a press, completed once started (a wheel notch is shorter than the wait) */
+} combos[COMBOS] = {
+    { PORT_ACT_CAST_RIGHT, GAME_MAGIC_MENU, GAME_RIGHT_HAND, 0 },
+    { PORT_ACT_CAST_LEFT, GAME_MAGIC_MENU, GAME_LEFT_HAND, 0 },
+    { PORT_ACT_SWAP_RIGHT, GAME_EVENT, GAME_RIGHT_HAND, 1 },
+    { PORT_ACT_SWAP_LEFT, GAME_EVENT, GAME_LEFT_HAND, 1 },
+};
+/* the magic keys: 0 not held, 1 CIRCLE given, 2 the hand too. The swap keys: 0 idle, 1 waiting for the
+ * combination window to close and the hands to rest, 2 CROSS given, 3 the hand too, 4 done (until let go) */
+static int combo_stage[COMBOS];
+static unsigned int combo_since[COMBOS]; /* the swap's vblank of its press */
 
 /* --kbm-events */
 typedef struct {
@@ -368,14 +388,14 @@ static void swallow_all(void) {
         swallowed[c] = held[c];
     }
     wheel_until[0] = wheel_until[1] = 0;
-    cast_stage[0] = cast_stage[1] = 0;
+    memset(combo_stage, 0, sizeof combo_stage);
 }
 
 static void release_all(void) {
     memset(held, 0, sizeof held);
     memset(swallowed, 0, sizeof swallowed);
     wheel_until[0] = wheel_until[1] = 0;
-    cast_stage[0] = cast_stage[1] = 0;
+    memset(combo_stage, 0, sizeof combo_stage);
     pending_yaw = pending_pitch = 0.0;
 }
 
@@ -421,7 +441,7 @@ static int listen_take(int code) {
     return 1;
 }
 
-static int is_cast(int a);
+static int is_combo(int a);
 
 static int bound_to(int code, int action) {
     int s;
@@ -474,7 +494,7 @@ int port_controls_pad_reserved(int sdl_button) {
         return 0;
     }
     for (a = 0; a < PORT_ACT_COUNT; a++) {
-        if (actions[a].game == GAME_NONE && actions[a].play == 0 && actions[a].menu == 0 && !is_cast(a) &&
+        if (actions[a].game == GAME_NONE && actions[a].play == 0 && actions[a].menu == 0 && !is_combo(a) &&
             a != PORT_ACT_LOOK_CENTER && bound_to(code, a)) {
             return 1;
         }
@@ -631,12 +651,15 @@ static unsigned int action_bits(int a, int play) {
     return actions[a].game != GAME_NONE ? st_controls_game_button(actions[a].game) : actions[a].play;
 }
 
-static int is_cast(int a) {
-    return a == PORT_ACT_CAST_RIGHT || a == PORT_ACT_CAST_LEFT;
+/* a combination key (magic, swap): its buttons come from combo() */
+static int is_combo(int a) {
+    return a == PORT_ACT_CAST_RIGHT || a == PORT_ACT_CAST_LEFT || a == PORT_ACT_SWAP_RIGHT ||
+           a == PORT_ACT_SWAP_LEFT;
 }
 
 /* the buttons input `code` presses in play or out of it (out of play the mouse's left and right buttons are
- * CROSS and CIRCLE, whatever they are bound to); with `casts`, a magic key's (as a value to compare: CIRCLE) */
+ * CROSS and CIRCLE, whatever they are bound to); with `casts`, a combination key's too (as a value to compare:
+ * CIRCLE in play, nothing out of it) */
 static unsigned int code_bits(int code, int play, int casts) {
     unsigned int bits = 0;
     int a, s;
@@ -650,7 +673,7 @@ static unsigned int code_bits(int code, int play, int casts) {
     for (a = 0; a < PORT_ACT_COUNT; a++) {
         for (s = 0; s < PORT_CONTROLS_MAX_BINDS; s++) {
             if (binds[a][s] == code) {
-                bits |= is_cast(a) ? (casts && play ? PAD_CIRCLE : 0) : action_bits(a, play);
+                bits |= is_combo(a) ? (casts && play ? PAD_CIRCLE : 0) : action_bits(a, play);
             }
         }
     }
@@ -668,22 +691,63 @@ static int action_held(int action) {
     return 0;
 }
 
-/* the magic keys (a hand's magic is CIRCLE, then the hand: pad_read's combination, PAD_COMBO_CAST_*): CIRCLE
- * first, then the hand once the game has read CIRCLE (pad_state.held), held while the key is */
-static unsigned int cast(int which, int down) {
-    unsigned int magic = st_controls_game_button(GAME_MAGIC_MENU);
-    unsigned int hand = st_controls_game_button(which == 0 ? GAME_RIGHT_HAND : GAME_LEFT_HAND);
+/* the combination keys. pad_read (src/game/input/pad.c) makes a combination of two presses of the hand, event and
+ * magic/menu buttons in a row, the second within game_settings.combo_window vblanks of the first:
+ * - a magic key (PAD_COMBO_CAST_*: magic/menu, then the hand): CIRCLE first, then the hand once the game has read
+ *   CIRCLE (pad_state.held), both held while the key is;
+ * - a swap key (PAD_COMBO_SWAP_*: event, then the hand; player_update_hands swaps the hand with its reserve):
+ *   CROSS first, then the hand once the game has read CROSS, then nothing once it has read the hand (a held hand
+ *   would raise the shield or hold back the weapon gauge), until the key is let go. One swap a press: once
+ *   pressed it runs to its end (a wheel notch is 6 vblanks) unless play ends.
+ * A key's first press waits while the game's combination window is open (an attack, an examine or the quick
+ * items pressed in the last 20 vblanks): pressed then, it would end that window instead of starting its own, and
+ * CROSS would examine, CIRCLE open the quick items. A swap also waits while a hand's action is under way, when
+ * player_update_hands swaps nothing, and while the game holds CROSS or the hand already (F or Space held: no
+ * press could be seen); it gives up after COMBO_GIVE_UP_VBLANKS. */
+static unsigned int combo(int which, int play, int down) {
+    unsigned int first = st_controls_game_button(combos[which].first);
+    unsigned int hand = st_controls_game_button(combos[which].hand);
+    int *stage = &combo_stage[which];
 
-    if (!down) {
-        cast_stage[which] = 0;
+    if (!play || (!combos[which].swap && !down)) {
+        *stage = 0;
         return 0;
     }
-    if (cast_stage[which] == 0) {
-        cast_stage[which] = 1;
-    } else if (cast_stage[which] == 1 && (st_controls_game_held() & magic) != 0) {
-        cast_stage[which] = 2;
+    if (!combos[which].swap) {
+        if (*stage == 0 && !st_controls_combo_open()) {
+            *stage = 1;
+        } else if (*stage == 1 && (st_controls_game_held() & first) != 0) {
+            *stage = 2;
+        }
+        return *stage == 2 ? first | hand : *stage == 1 ? first : 0;
     }
-    return cast_stage[which] == 2 ? magic | hand : magic;
+    if (*stage == 0) {
+        if (!down) {
+            return 0;
+        }
+        *stage = 1;
+        combo_since[which] = port_vblank_count;
+    }
+    if (*stage >= 1 && *stage <= 3 && port_vblank_count - combo_since[which] > COMBO_GIVE_UP_VBLANKS) {
+        port_log("[controls] %s: gave up (the hands stayed busy or the game read no pad)\n",
+            actions[combos[which].action].id);
+        *stage = 4;
+    }
+    if (*stage == 1 && !st_controls_combo_open() && !st_controls_hands_busy() &&
+            (st_controls_game_held() & (first | hand)) == 0) {
+        *stage = 2;
+    } else if (*stage == 2 && (st_controls_game_held() & first) != 0) {
+        *stage = 3;
+    } else if (*stage == 3 && (st_controls_game_held() & hand) != 0) {
+        *stage = 4;
+    }
+    if (*stage == 4) {
+        if (!down) {
+            *stage = 0;
+        }
+        return 0;
+    }
+    return *stage == 3 ? first | hand : *stage == 2 ? first : 0;
 }
 
 static unsigned int last_logged_bits;
@@ -704,7 +768,7 @@ unsigned int port_controls_pad_buttons(void) {
                     swallowed[c] = 1;
                 }
             }
-            cast_stage[0] = cast_stage[1] = 0;
+            memset(combo_stage, 0, sizeof combo_stage);
         }
         was_in_play = play;
         pending_yaw = pending_pitch = 0.0;
@@ -722,8 +786,9 @@ unsigned int port_controls_pad_buttons(void) {
          * the left and right keys (A, D, Q, E, the arrows) flip them, as the arrow it draws suggests */
         bits = (bits & ~(PAD_LEFT | PAD_RIGHT)) | ((bits & PAD_LEFT) ? PAD_L1 : 0) | ((bits & PAD_RIGHT) ? PAD_R1 : 0);
     }
-    bits |= cast(0, play && action_held(PORT_ACT_CAST_RIGHT));
-    bits |= cast(1, play && action_held(PORT_ACT_CAST_LEFT));
+    for (c = 0; c < COMBOS; c++) {
+        bits |= combo(c, play, action_held(combos[c].action));
+    }
     if (port_controls_log && ((bits & 0xffff) != last_logged_bits || play != last_logged_play)) {
         last_logged_bits = bits & 0xffff;
         last_logged_play = play;

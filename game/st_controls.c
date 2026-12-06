@@ -14,11 +14,15 @@
 #include <sys/types.h>
 #include <LIBGTE.H>
 #include <game/core/data.h>
+#include <game/player/equip_slots.h>
 #include <game/world/lighting.h>
 #include <port/controls.h>
 #include <port/host.h>
 
 int port_controls_log;
+
+/* --kbm-log: the hands and their reserves as last logged */
+static unsigned short logged_hands[4] = { 0xfffe, 0xfffe, 0xfffe, 0xfffe };
 
 /* the view's pitch as a signed angle: 0 level, + down, - up */
 static int signed_pitch(int vx) {
@@ -51,6 +55,17 @@ void port_hook_player_update_look(void) {
         port_log("[kbm] vblank %u look yaw %d pitch %d pos %d %d %d held %04x mouse %d %d\n", port_vblank_count,
             viewer.view_rot.vy & 0xfff, signed_pitch(viewer.view_rot.vx), (int)viewer.position.vx,
             (int)viewer.position.vy, (int)viewer.position.vz, pad_state.held & 0xffff, yaw, pitch);
+        if (viewer.equipment[EQUIP_SLOT_RIGHT_HAND] != logged_hands[0] ||
+                viewer.equipment[EQUIP_SLOT_RIGHT_RESERVE] != logged_hands[1] ||
+                viewer.equipment[EQUIP_SLOT_LEFT_HAND] != logged_hands[2] ||
+                viewer.equipment[EQUIP_SLOT_LEFT_RESERVE] != logged_hands[3]) {
+            logged_hands[0] = viewer.equipment[EQUIP_SLOT_RIGHT_HAND];
+            logged_hands[1] = viewer.equipment[EQUIP_SLOT_RIGHT_RESERVE];
+            logged_hands[2] = viewer.equipment[EQUIP_SLOT_LEFT_HAND];
+            logged_hands[3] = viewer.equipment[EQUIP_SLOT_LEFT_RESERVE];
+            port_log("[kbm] vblank %u hands right %d reserve %d left %d reserve %d\n", port_vblank_count,
+                logged_hands[0], logged_hands[1], logged_hands[2], logged_hands[3]);
+        }
     }
 }
 
@@ -64,4 +79,12 @@ unsigned int st_controls_game_held(void) {
 
 int st_controls_menu_open(void) {
     return lighting.paused == 1;
+}
+
+int st_controls_combo_open(void) {
+    return pad_state.combo_timer != 0;
+}
+
+int st_controls_hands_busy(void) {
+    return viewer.action_timers.word != -1;
 }
