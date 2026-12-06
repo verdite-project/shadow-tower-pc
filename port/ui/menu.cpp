@@ -99,7 +99,7 @@ struct Set {
     unsigned int vblank;
     char key[48], value[80];
 };
-const int MAX_SETS = 16;
+const int MAX_SETS = 32;
 Set sets[MAX_SETS];
 int set_count, set_next;
 
