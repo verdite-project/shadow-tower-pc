@@ -23,6 +23,8 @@ extern "C" {
 int amap_plan_build(PortAutomapPlan *plan, int area, const unsigned char *records, const unsigned char *collision,
     unsigned int collision_size);
 void amap_plan_free(PortAutomapPlan *plan);
+/* the plan changed (its seen or walked bits): a new version, never one any plan had before */
+void amap_plan_changed(PortAutomapPlan *plan);
 
 /* the layout hash of the records (their parts and turns: a door's part swap changes it) */
 unsigned int amap_layout_hash(int area, const unsigned char *records);

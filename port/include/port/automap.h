@@ -37,7 +37,7 @@ enum {
     PORT_AUTOMAP_POISON, /* 0x100 */
     PORT_AUTOMAP_FIRE,   /* 0x80 */
     PORT_AUTOMAP_HURT,   /* 0x200: acid */
-    PORT_AUTOMAP_DEATH,  /* (none in Shadow Tower's data so far: a fall kills by its height, not a floor) */
+    PORT_AUTOMAP_DEATH,  /* a floor an area's script kills on (area 6's spike pit, automap_plan.c deadly_blocks) */
 };
 #define PORT_AUTOMAP_WALL 1   /* layer flag: a wall rises from this floor here */
 #define PORT_AUTOMAP_WALKED 2 /* layer flag: the player has stood here (M3) */
@@ -103,6 +103,8 @@ typedef struct {
     unsigned short drops[3]; /* a creature: the items it may drop, not collected yet (0xffff none) */
     unsigned char drop_chances[3]; /* their percent chances */
     int mode;               /* a door or gate: params.door.mode (how it opens; a gate's 0xfe, 0xfd, 0xfb: scenery) */
+    int type;               /* an object: its AreaObjectType index (the model it is drawn with) */
+    int radius;             /* an object: its type record's body radius (collision_query) */
 } PortAutomapThing;
 #define PORT_AUTOMAP_THINGS (240 + 64 + 64)
 /* (game side, host stack) the tables' live entries into out (at most max): their count. Call only when
@@ -206,6 +208,7 @@ enum {
                                      waiting to spawn (the creatures cheat), an object a script has taken out (secrets) */
 #define PORT_AUTOMAP_MARK_HINT 32 /* the guide has a hand-written hint for it (port/automap/automap_guide.c) */
 #define PORT_AUTOMAP_MARK_OPENER 64 /* a group gate: it opens the doors and gates of its group (secrets: linked) */
+#define PORT_AUTOMAP_MARK_THROUGH 128 /* a door: the plan has a floor through its doorway (it stands open) */
 
 typedef struct {
     int kind;    /* PORT_AUTOMAP_MARK_* */
@@ -217,6 +220,7 @@ typedef struct {
     int thing;   /* the index of its PortAutomapThing (tests) */
     int source, index; /* the table entry it is (PORT_AUTOMAP_THING_*, its index): the guide's key; -1 none */
     int group;   /* a group gate: the lock group it opens; a door or gate of a lock group: its group; else -1 */
+    int way;     /* a door of table A (a passage's of the event button): its passage's PortAutomapThing; else -1 */
     char text[320]; /* the hover label: what it is, then a line each for more */
 } PortAutomapMarker;
 /* the player's area's markers, the ones seen (all with the reveal cheat); their count */

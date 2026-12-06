@@ -85,6 +85,7 @@ static int marker_area = -1;
 static int markers_log;            /* --automap-markers-log: every marker's label in the log when they change */
 static char census_last[256];
 static unsigned int census_vblank;
+static unsigned int labels_last;   /* --automap-markers-log: the labels' and flags' hash last logged */
 /* an area of the game (one of the overlays' areas: 39 and the other gaps have none, their name slots hold a
  * neighbour's) */
 static int real_area(int area) {
@@ -349,6 +350,23 @@ static void update_markers(const PortAutomapGame *g) {
     }
     marker_area = g->area;
     census(line, sizeof line, markers, marker_count);
+    if (markers_log) { /* (the log for tests: every change of a label or a flag, a door opening, logged too) */
+        unsigned int h = 2166136261u;
+
+        for (int i = 0; i < marker_count; i++) {
+            const unsigned char *c = (const unsigned char *)markers[i].text;
+
+            h = (h ^ (unsigned int)markers[i].flags) * 16777619u;
+            while (*c) {
+                h = (h ^ *c++) * 16777619u;
+            }
+        }
+        if (h != labels_last && port_vblank_count - census_vblank >= 30) {
+            labels_last = h;
+            census_last[0] = 1; /* (not empty, not a census line: logged below) */
+            census_last[1] = 0;
+        }
+    }
     if (strcmp(line, census_last) != 0 && (port_vblank_count - census_vblank >= 30 || census_last[0] == 0)) {
         int i;
 
@@ -361,12 +379,13 @@ static void update_markers(const PortAutomapGame *g) {
             const PortAutomapThing *t = markers[i].thing >= 0 ? &things[markers[i].thing] : NULL;
 
             label_line(text, sizeof text, markers[i].text);
-            port_log("[automap]   marker %d (%s %d, kind %d, yaw %d) at %.0f %.0f %.0f: %s\n", markers[i].kind,
+            port_log("[automap]   marker %d (%s %d, kind %d, yaw %d) at %.0f %.0f %.0f: %s%s\n", markers[i].kind,
                 t == NULL ? "block" : t->source == PORT_AUTOMAP_THING_OBJECT ? "object"
                                     : t->source == PORT_AUTOMAP_THING_ITEM   ? "item"
                                                                              : "creature",
                 t != NULL ? t->index : -1, t != NULL ? t->kind : -1, t != NULL ? t->yaw : 0, (double)markers[i].x,
-                (double)markers[i].y, (double)markers[i].z, text);
+                (double)markers[i].y, (double)markers[i].z, text,
+                (markers[i].flags & PORT_AUTOMAP_MARK_THROUGH) ? " [the plan: a floor through its doorway]" : "");
         }
     }
 }
@@ -460,7 +479,7 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
     PortAutomapPlan *plan) {
     static PortAutomapThing unmarked[240];
     static PortAutomapMarker before[PORT_AUTOMAP_THINGS], shown[PORT_AUTOMAP_THINGS];
-    int i, k, doors = 0, turned, scenery = 0, others = 0, u, bad = 0, kept;
+    int i, k, doors = 0, turned, scenery = 0, others = 0, u, bad = 0, kept, leaves = 0, paired = 0, mechanisms = 0;
     char kinds[160];
     size_t at = 0;
 
@@ -469,7 +488,36 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
     for (i = 0; i < count; i++) {
         const PortAutomapThing *t = &list[marks[i].thing];
 
+        if (t->source == PORT_AUTOMAP_THING_OBJECT && t->kind >= 50 && t->kind <= 52) {
+            /* every gate marked: its type record, how it opens, the floor across it, and what the map makes of it */
+            AmapDoorSpan sp;
+            int r = amap_door_span(plan, (float)t->x, t->y, (float)t->z, t->yaw, &sp);
+            char key[24];
+
+            snprintf(key, sizeof key, t->lock < 0xf0 ? "key %d" : "lock %d", t->lock < 0xf0 ? t->lock + 272 : t->lock);
+            port_log("[automap] area %02d: gate object #%d (type %d, kind %d, mode 0x%02x, %s, radius %d): %s: %s\n",
+                area, t->index, t->type, t->kind, t->mode, key, t->radius,
+                r != 0 ? "no floor near its height" : sp.shut ? "in a gap between floors" : "on a floor",
+                first_text_line(marks[i].text));
+            mechanisms += strncmp(marks[i].text, "Mechanism", 9) == 0;
+        }
         if (marks[i].length <= 0.0f) {
+            continue;
+        }
+        if (t->source == PORT_AUTOMAP_THING_CREATURE) {
+            /* a door of table A (entries 56-63): the passage of the event button it opens, its way out on it */
+            leaves++;
+            if (marks[i].way >= 0) {
+                const char *to = strchr(marks[i].text, '\n'); /* (its label's second line: "To ...") */
+
+                paired++;
+                port_log("[automap] area %02d: door creature #%d opens passage #%d (%s), its way out on the "
+                         "door\n", area,
+                    t->index, list[marks[i].way].index, first_text_line(to != NULL ? to + 1 : marks[i].text));
+            } else {
+                port_log("[automap] area %02d: door creature #%d at %d %d %d opens no passage of the event button\n",
+                    area, t->index, t->x, t->y, t->z);
+            }
             continue;
         }
         doors++;
@@ -491,12 +539,14 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
             k++;
             continue;
         }
-        port_log("[automap] area %02d: the marker of object #%d (%s) is never shown: no floor near it (at %.0f %.0f "
-                 "%.0f)%s\n", area, marks[i].index, first_text_line(marks[i].text), (double)marks[i].x,
-            (double)marks[i].y, (double)marks[i].z, area_has_map(area) ? "" : " (an area without a map)");
+        port_log("[automap] area %02d: the marker of %s #%d (%s) is never shown: no floor near it (at %.0f %.0f "
+                 "%.0f)%s\n", area, marks[i].source == PORT_AUTOMAP_THING_CREATURE ? "creature" : "object",
+            marks[i].index, first_text_line(marks[i].text), (double)marks[i].x, (double)marks[i].y, (double)marks[i].z,
+            area_has_map(area) ? "" : " (an area without a map)");
         /* (a door the player cannot find on the map is the bug this census is for: it fails; a gate, a way out or a
          * stone out of every floor's reach is logged) */
-        bad |= area_has_map(area) && list[marks[i].thing].kind <= 1;
+        bad |= area_has_map(area) && (list[marks[i].thing].source == PORT_AUTOMAP_THING_CREATURE ||
+                                         list[marks[i].thing].kind <= 1);
     }
     memset(plan->seen, 0, (size_t)plan->width * (size_t)plan->height);
     u = st_automap_disc_unmarked(area, unmarked, 240);
@@ -521,8 +571,20 @@ static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker 
     }
     kinds[at] = 0;
     port_log("[automap] area %02d doors: %d, %d turned across their doorway; %d markers shown of %d with the area seen; "
-             "%d scenery gates; %d other objects not marked (kinds %s)\n", area, doors, turned, kept, count, scenery,
-        others, at ? kinds : "none");
+             "%d scenery gates; %d other objects not marked (kinds %s); %d doors of table A, %d with their passage; "
+             "%d mechanisms\n",
+        area, doors, turned, kept, count, scenery, others, at ? kinds : "none", leaves, paired, mechanisms);
+    {
+        long c, cells = (long)plan->width * plan->height, deadly = 0;
+
+        for (c = 0; c < cells * PORT_AUTOMAP_LAYERS; c++) {
+            deadly += plan->layers[c].y != PORT_AUTOMAP_NO_Y && plan->layers[c].kind == PORT_AUTOMAP_DEATH;
+        }
+        if (deadly > 0) {
+            port_log("[automap] area %02d: %ld floor cells deadly (the area's script kills the player there)\n", area,
+                deadly);
+        }
+    }
     return bad;
 }
 
@@ -535,8 +597,8 @@ static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan)
         snprintf(line, size, "cannot read its objects");
         return -1;
     }
-    count = amap_markers_build(list, n, area, &game_names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES, marks,
-        PORT_AUTOMAP_THINGS);
+    count = amap_markers_build(list, n, area, &game_names, AMAP_CHEAT_ITEMS | AMAP_CHEAT_CREATURES | AMAP_CHEAT_SECRETS,
+        marks, PORT_AUTOMAP_THINGS);
     census(line, size, marks, count);
     if (count != n) {
         port_log("[automap] area %02d: %d marked objects, %d markers\n", area, n, count);

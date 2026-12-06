@@ -447,9 +447,25 @@ void amap_plan_free(PortAutomapPlan *p) {
     p->area = -1;
 }
 
+/* every plan's versions from one count, so that a plan built again (a door's part swap) never takes a version the
+ * fog already gave the old one (the view keeps its cells while the plan and its version are the same) */
+static unsigned int versions;
+
+void amap_plan_changed(PortAutomapPlan *p) {
+    p->version = ++versions;
+}
+
+/* the blocks an area's script kills the player on (the survey of every overlay in the decomp, src/maps: player_kill
+ * is called by one only): their floors are deadly. Area 6's spike pit, where its spikes (objects 24 and 25, type 123,
+ * gates of mode 0xfb that only animate) stand: map_update_events kills the player whose block (viewer.block, the
+ * record of the floor under him) is 68. The fall itself is not deadly there (9216 deep; a fall kills at 1152 a frame,
+ * about 14800 down) */
+static const struct {
+    int area, block;
+} deadly_blocks[] = { { 6, 68 } };
+
 int amap_plan_build(PortAutomapPlan *p, int area, const unsigned char *records, const unsigned char *collision,
     unsigned int collision_size) {
-    static unsigned int versions;
     File f;
     Bounds bd;
     Raster r;
@@ -541,6 +557,11 @@ int amap_plan_build(PortAutomapPlan *p, int area, const unsigned char *records, 
                 l[n].y - r.surface_y[c] <= SURFACE_DEPTH && l[n].kind == PORT_AUTOMAP_FLOOR) {
                 l[n].kind = r.surface_kind[c];
             }
+            for (k = 0; k < (int)(sizeof deadly_blocks / sizeof deadly_blocks[0]); k++) {
+                if (deadly_blocks[k].area == area && l[n].block == deadly_blocks[k].block) {
+                    l[n].kind = PORT_AUTOMAP_DEATH;
+                }
+            }
             for (k = 0; k < PORT_AUTOMAP_SOLIDS && t[k] != PORT_AUTOMAP_NO_Y; k++) {
                 if (t[k] <= l[n].y - WALL_REACH && b[k] >= l[n].y - WALL_LOW) {
                     l[n].flags |= PORT_AUTOMAP_WALL;
@@ -553,7 +574,7 @@ int amap_plan_build(PortAutomapPlan *p, int area, const unsigned char *records, 
     free(r.surface_y);
     free(r.surface_kind);
     p->layout = amap_layout_hash(area, records);
-    p->version = ++versions;
+    amap_plan_changed(p);
     return 0;
 }
 

@@ -891,6 +891,23 @@ if(ST_SDL3)
         --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/area4)
     set_tests_properties(automap_area4 PROPERTIES PASS_REGULAR_EXPRESSION
         "Teleported: area 4.*automap. area 4: plan.*full map open .vblank 900" FAIL_REGULAR_EXPRESSION "HP 0/")
+    # a door opened in play (M7): from a quick save facing area 5's shut side door (object 14; a save of one's own,
+    # ST_TEST_DOOR_SAVE: no save ships), the door is examined (tools/kbm/automap_door_open.txt); its part swap builds
+    # the plan again, and its marker turns "Open" with a floor through its doorway (the view's cells made again: the
+    # plan's version is new, never one the fog gave the old plan)
+    set(ST_TEST_DOOR_SAVE "" CACHE FILEPATH "a quick save facing area 5's side door (object 14), for automap_door_open")
+    if(ST_TEST_DOOR_SAVE AND EXISTS "${ST_TEST_DOOR_SAVE}")
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/door_open)
+        st_disc_test(automap_door_open COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
+            --render-settings none --skip-frontend --quick-load ${ST_TEST_DOOR_SAVE} --max-vblanks 1000 --automap
+            --automap-cheat ids --automap-markers-log --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/automap_door_open.txt)
+        set_tests_properties(automap_door_open PROPERTIES ENVIRONMENT
+            "ST_DATA_DIR=${CMAKE_BINARY_DIR}/test_automap/door_open" PASS_REGULAR_EXPRESSION
+            "object 14, kind 0[^\n]*: Door / [(]object #14 in area 5[)]\n.*automap. area 5: plan.*object 14, kind 0[^\n]*: Door / Open / [(]object #14 in area 5[)] .the plan: a floor through its doorway.")
+    else()
+        add_test(NAME automap_door_open COMMAND ${CMAKE_COMMAND} -E echo "SKIP: needs ST_TEST_DOOR_SAVE")
+        set_tests_properties(automap_door_open PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: needs ST_TEST_DOOR_SAVE")
+    endif()
     # the markers and their hover labels (M4) in area 12, every marker shown (the reveal cheat): the markers counted
     # as on the disc, and the mouse put on the first way out labels it with the area it leads to, the game's own
     # name (not the "Area N" of an area with none)
@@ -899,7 +916,7 @@ if(ST_SDL3)
         --teleport 12:1 --max-vblanks 1000 --renderer native --window 1280x720 --automap --automap-cheat reveal
         --automap-hover exit --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/hover)
     set_tests_properties(automap_hover PROPERTIES PASS_REGULAR_EXPRESSION
-        "area 12 markers: 1 doors .0 locked., 3 exits, 0 save points, 0 healing points, 1 message stones.*hover: To [A-Z][A-Z' ]+[|]A passage.*amap_full_000900.png"
+        "area 12 markers: 2 doors .0 locked., 2 exits, 0 save points, 0 healing points, 1 message stones.*hover: To [A-Z][A-Z' ]+[|]A passage.*amap_full_000900.png"
         FAIL_REGULAR_EXPRESSION "hover: To Area ")
     # with every cheat, over the oracle: the creatures, and a creature's label (not in the creature book of a new game:
     # no name, its HP)
@@ -907,7 +924,7 @@ if(ST_SDL3)
         --skip-frontend --teleport 12:1 --max-vblanks 1000 --window 800x600 --automap --automap-cheats
         --automap-hover creature --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/oracle)
     set_tests_properties(automap_hover_creature PROPERTIES PASS_REGULAR_EXPRESSION
-        "area 12 markers: [^|]* 29 creatures, 0 secrets.*hover: [A-Z][A-Z' ]+[|]Not here now: it may appear here[|]Not in your creature book yet[|][^|]*[(]creature #0 in area 12[)]"
+        "area 12 markers: [^|]* 28 creatures, 0 secrets.*hover: [A-Z][A-Z' ]+[|]Not here now: it may appear here[|]Not in your creature book yet[|][^|]*[(]creature #0 in area 12[)]"
         FAIL_REGULAR_EXPRESSION "hover: Creature[|]")
     # the cheats (M6): the ids cheat (with reveal) shows the door's table entry and nothing else
     file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/cheats)
@@ -915,7 +932,7 @@ if(ST_SDL3)
         --teleport 12:1 --max-vblanks 1000 --renderer native --window 1280x720 --automap --automap-cheat reveal,ids
         --automap-hover door --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/cheats)
     set_tests_properties(automap_hover_ids PROPERTIES PASS_REGULAR_EXPRESSION
-        "area 12 markers: 1 doors .0 locked., 3 exits, 0 save points, 0 healing points, 1 message stones, [0-9]+ items, 0 people, 0 creatures, 0 secrets.*hover: Door[|][(]object #2 in area 12[)].*amap_full_000900.png")
+        "area 12 markers: 2 doors .0 locked., 2 exits, 0 save points, 0 healing points, 1 message stones, [0-9]+ items, 0 people, 0 creatures, 0 secrets.*hover: Door[|][(]object #2 in area 12[)].*amap_full_000900.png")
     # a hint from the test's hints file (tools/automap/test_hints.txt, not the shipped table) on that door; the ids
     # cheat from the settings file, the hints cheat off there and on from the command line (it wins)
     configure_file(tools/automap/cheat_settings.ini ${CMAKE_BINARY_DIR}/test_automap/cheat_settings.ini COPYONLY)

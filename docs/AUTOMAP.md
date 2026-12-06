@@ -270,7 +270,9 @@ markers and their labels, then places them on the plan.
 |---|---|---|
 | door (a line across its way) | table B kinds 0 and 1, `params.door.lock` 255 | "Door", "Open" while it stands open (state 1, 2 or 255) |
 | locked door (red) | the same, any other lock | "Locked door" and "Key: <item lock + 272>", "Opens from one side only (its front / back)" (251 / 252), "Opened from elsewhere" (the group locks 0xf0-0xf3), "No key opens it" (254) |
-| gate (a barred square) | kinds 50 and 51, but not the modes that only animate (below); kind 52 | as a door, "Gate"; kind 52 "Opens and shuts others with it" |
+| gate (a barred square) | kind 50, but not the modes that only animate (below); kind 52 | as a door, "Gate" ("Mechanism" when raised off every floor, below); kind 52 "Opens and shuts others with it" |
+| chest (the gate's icon) | kind 51 (OBJECT_KIND_ITEM_GATE: opening it shows the ground item it hides) | "Chest", "Open", "Empty" once open with its item taken; "Locked chest" and its key as a door's; "Hides <item>" with the `items` cheat, or "Empty" for a shut one with nothing in it |
+| door of table A (a line) | creature table A's entries 56-63 (below) | "Door", "To <area>", "The event button opens it and takes you through" |
 | way out (a white diamond) | warps 237 (the event button) and 239 (walked into): `params.b[0]`; passages 224 (`objects_update`: entering the object's cell loads `params.b[5]`) | "To <the area's name>" (`st_names_area`), how it is used; on the full map the name is written beside it. A passage to its own area: "A passage within this area" |
 | save point (cyan) | kind 14 | "Save point" |
 | healing point (a green cross) | kind 226 | "Healing point" |
@@ -288,8 +290,46 @@ markers and their labels, then places them on the plan.
   0xfe, 0xfd or 0xfb in a loop of its animation (states 4; 5-6, timed by the world's tint; 9-10, at random) that
   `objects_update` never leaves and `player_examine` / `object_try_key` never open (they open a gate at rest, state 0,
   or waiting, 7). The lamps' flames are such gates (area 1's objects 15-21: type 29, mode 0xfe, each on a pillar,
-  type 6, kind NONE): no marker (`amap_object_marked`, both the live and the disc readers). 219 objects over 16 areas
+  type 6, kind NONE), and so are area 4's bodies wrapped like mummies in a row of alcoves, that twitch now and then
+  (objects 0-10: type 32, modes 0xfe and 0xfd): no marker (`amap_object_marked`, both the live and the disc readers),
+  not even under the secrets cheat, since nothing in the game opens or uses them. 219 objects over 16 areas
   (the census below). Mode 0xf8 (state 11, opened by an area's script: state 12) is a gate.
+- **Kind 50 is the game's catch-all (M7).** Every object the player examines to play its opening animation is kind
+  50 (`player_examine`, `objects_update`): real gates, and props such as area 6's body that falls to the side
+  (object 14, type 116, mode 0xfc). The decomp has no other split: the type record (`AreaObjectType`: kind, flags,
+  radius, use radius, height, depth bias, shadow, push side) is the same for both, and the type numbers (the models)
+  are not named. So the map keeps "Gate" for every kind 50 the data cannot tell apart (no per-type exception); the
+  census lists every one with its type record for checking. Kinds that are split: 51 chests, 52 group gates, the
+  modes that only animate (scenery) and the raised plain gates (mechanisms).
+- **Mechanisms (M7).** A plain gate (mode under 0xf8: opened by examining it, shut again when the player leaves)
+  raised off every floor (none within 1536 of its height in its cell
+  or the cells around it) is not a way through but a thing the key works: area 6's hanging lamps (objects 10, 26-33,
+  type 114, the FIERY KEY, 2048 over their floor) and area 44's five. Labelled "Mechanism / Needs KEY" (still the
+  locked door's icon). The game opens it as any gate: `object_try_key` unlocks it (the key is kept: only keys 276 and
+  278 are used up, and only 276 calls the area's `item_used` hook), then `player_examine` plays its opening animation
+  with the gate's sounds, and it shuts again once the player is 8192 away. Nothing else reacts: not a group or item
+  gate, and area 6's script does not read them. Gates opened by a script, by themselves or held open (modes
+  0xf8-0xfc) stay gates however high they are (a raised one may be a real way, a drawbridge).
+- **Doors of table A (M7).** Creature table A's last eight entries (56-63) are the leaves of the doors a passage of the
+  event button swings open: pressing the button in the passage's cell plays every such entry's animation and creak
+  and pushes the player along its heading, then loads the passage's area (`objects_update`, OBJECT_KIND_SEQUENCE);
+  `creatures_load` marks them (`status.bytes[3]`) and `creature_spawn` lets them appear beside the player as no
+  creature may. So they are doors (area 4's creature 58, "Creature / HP 100" under the creatures cheat, is the door
+  to HIDDEN REGION): a door marker fitted to its doorway, "Door / To AREA / The event button opens it and takes you
+  through", and the passage's way out is put on the door (one door with its way: the browser's link and the way's
+  label kept). Off the disc they come from the creatures chunk at their home block. 60 such doors over 30 areas,
+  each at a passage of the event button out of its area.
+- **Triggers within an area (M7).** A passage that loads the area it is in, with no event button, has nothing to see:
+  area 5's objects 10 and 11 stand in the cells beside its two doors of the event button to SOLITARY
+  REGION. The secrets cheat only, faint. One of the event button within its area stays "A passage within this area".
+- **The spike pit (M7).** Area 6's spikes (objects 24 and 25, type 123) are gates of mode 0xfb that only animate:
+  nothing in them hurts. What kills is the area's script: `map_update_events` calls `player_kill` while the player's
+  block (`viewer.block`, the record of the floor under him) is 68 (`src/maps/062_forgotten_region/map.c`), the only
+  `player_kill` in any overlay; the fall alone is not deadly there (9216 deep, where a fall kills at 1152 a frame,
+  about 14800 down: `player_status.c`, `player_motion.c`). So the plan gives that block's floors the deadly kind
+  (`deadly_blocks`, `amap_plan_build`: 256 cells), drawn as a hatched chasm (no hover label: the view has none for
+  cells). No other overlay kills the player by script; the census lists every scenery gate and gate with its type
+  record for checking.
 - **A gate's span is not known.** Gates stand in alcoves and side openings, often 512 past their block, and do not
   swap the map blocks, so they are an icon at their place.
 - **A door is drawn across its doorway (M7).** A door's yaw is its model's, and some models face along their way
@@ -316,18 +356,25 @@ markers and their labels, then places them on the plan.
   with every floor seen: each door fitted to its doorway (the ones turned from their facing and the ones with no
   doorway listed), every marker shown (a door never shown fails the run; a gate, way out or stone listed), the gates
   that only animate listed, and the other kinds not marked counted. On the retail disc every marker is shown but
-  area 20's two passages 99 and 100 (no floor within a block of their cell) and some of the stairwell's ways (areas 0,
-  40, 41: no map yet, the title only). Not marked: kind 236 (sound sources), 254 (areas 26, 27: examined, state 0 to 1), 2, 3, 5 (area
+  area 20's two passages 99 and 100 (no floor within a block of their cell) (the stairwell's ways, areas 0,
+  40 and 41, are all shown since they sit on their doors of table A). It also logs every door of table A with its
+  passage (one with none would be listed), and every gate locked with a key (a gate or a mechanism). Not marked: kind
+  236 (sound sources), 254 (areas 26, 27: examined, state 0 to 1), 2, 3, 5 (area
   20), 7 (area 37).
 - **Levels.** A marker on another level than the one shown is drawn faint (its cell, or one beside it, does not show
   the slice at its height).
 - **Doors redraw the map.** A door that opens or shuts swaps its map blocks' parts. The layout hash changes, and the
-  plan is built again (since M1), the fog with it, and the door's marker follows its state.
+  plan is built again (since M1), the fog with it, and the door's marker follows its state. Every plan's version comes
+  from one count (`amap_plan_changed`, the builder's and the fog's): before M7 the fog bumped a plan's version by one
+  and a plan built again took the builder's own next number, so the new plan could take a version the view had
+  already drawn for the old one and the view kept its cells: an opened door's way still drawn as the old wall.
 - **Stairwell and shops** (0, 40, 41, 44-47) have no map and no markers: the title only.
 - The markers are host memory, outside the save states, made again at each poll: nothing is kept.
 
 **Tests' handles.** `--automap-markers-log` writes every marker (its kind, table entry, kind, yaw, place and label)
-whenever the area's census changes; `--automap-hover X,Z|KIND[:N]` puts the full map's mouse on a world point or on
+whenever the area's census or any label or flag changes (a door's, with " [the plan: a floor through its doorway]"
+when the plan has a floor at its place: it stands open); `--automap-hover X,Z|KIND[:N]` puts the full map's mouse
+on a world point or on
 the N-th marker of a kind, and logs the label shown.
 
 ## The cheats

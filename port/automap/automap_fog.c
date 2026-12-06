@@ -134,7 +134,7 @@ void amap_fog_apply(const AmapFog *fog, PortAutomapPlan *p, const unsigned char 
             }
         }
     }
-    p->version++;
+    amap_plan_changed(p);
 }
 
 /* ---- Revealing ------------------------------------------------------------------------------------------------ */
@@ -286,7 +286,7 @@ int amap_fog_reveal(AmapFog *fog, PortAutomapPlan *p, const unsigned char *recor
         }
     }
     if (r.changed) {
-        p->version++;
+        amap_plan_changed(p);
     }
     return r.changed;
 }
@@ -309,7 +309,7 @@ int amap_fog_walk(AmapFog *fog, PortAutomapPlan *p, const unsigned char *records
         return 0;
     }
     l->flags |= PORT_AUTOMAP_WALKED;
-    p->version++;
+    amap_plan_changed(p);
     bits = area_bits(fog, p->area, 1);
     if (bits != NULL && (at = block_bit(p, records, l->block, i, j, &mask)) >= 0) {
         bits[at + AMAP_FOG_BLOCK_BYTES / 2] |= mask;

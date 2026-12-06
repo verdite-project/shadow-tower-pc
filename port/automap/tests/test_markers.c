@@ -114,9 +114,22 @@ static void test_objects(void) {
     CHECK(m.kind == PORT_AUTOMAP_MARK_EXIT && m.area == 7 && strcmp(m.text, "To THE TEST HALL\nA passage") == 0 &&
               m.x == 6144.0f && m.z == 10240.0f,
         "a passage, in the middle of its cell: %s at %.0f %.0f", m.text, (double)m.x, (double)m.z);
-    m = one(object(224, 3, 0), 0, 0, &n);
-    CHECK(m.kind == PORT_AUTOMAP_MARK_EXIT && strcmp(m.text, "A passage within this area") == 0,
-        "a passage to the area it is in: %s", m.text);
+    {
+        PortAutomapThing t = object(224, 3, 0);
+        PortAutomapMarker two[2];
+
+        /* the area loaded again with no event button: a trigger beside a door, the secrets cheat only */
+        one(t, 0, 0, &n);
+        CHECK(n == 0, "a trigger loading the area it is in has no marker: %d", n);
+        CHECK(amap_markers_build(&t, 1, 3, &names, AMAP_CHEAT_SECRETS, two, 2) == 1 &&
+                  (two[0].flags & PORT_AUTOMAP_MARK_FAINT) &&
+                  strncmp(two[0].text, "A trigger within this area", 26) == 0,
+            "... with the secrets cheat, faint: %s", two[0].text);
+        t.arg = 1;
+        m = one(t, 0, 0, &n);
+        CHECK(m.kind == PORT_AUTOMAP_MARK_EXIT && strcmp(m.text, "A passage within this area\n(the event button)") == 0,
+            "a passage of the event button to the area it is in: %s", m.text);
+    }
     m = one(object(14, 255, 0), 0, 0, &n);
     CHECK(m.kind == PORT_AUTOMAP_MARK_SAVE && strcmp(m.text, "Save point") == 0, "a save point");
     m = one(object(226, 255, 0), 0, 0, &n);
@@ -454,7 +467,128 @@ static void test_passage_fit(void) {
     free(p.seen);
 }
 
+/* M7: table A's entries 56-63 are the leaves of the doors a passage of the event button swings open (area 4's
+ * creature 58 at its passage 34 "To HIDDEN REGION"): a door labelled with the passage's area, never a creature, and
+ * the passage's way out put on the door (one door with its way) */
+static void test_sequence_door(void) {
+    PortAutomapPlan p;
+    PortAutomapThing t[3];
+    PortAutomapMarker m[3];
+    int n;
+
+    doorway_plan(&p);
+    t[0] = object(224, 7, 0); /* the passage: the cell (0, 0), the event button */
+    t[0].arg = 1;
+    t[0].y = -640;
+    t[0].x = t[0].z = 0;
+    t[1] = thing(PORT_AUTOMAP_THING_CREATURE, 0xffff, 1); /* its door: entry 58, in the gap */
+    t[1].index = 58;
+    t[1].x = 4000;
+    t[1].y = 0;
+    t[1].z = 2048;
+    t[1].hp = t[1].max_hp = 100;
+    t[2] = thing(PORT_AUTOMAP_THING_CREATURE, 0xffff, 1); /* a creature of the same type, entry 55 */
+    t[2].index = 55;
+    n = amap_markers_build(t, 3, 1, &names, AMAP_CHEAT_CREATURES, m, 3);
+    CHECK(n == 3 && m[1].kind == PORT_AUTOMAP_MARK_DOOR && m[1].length > 0.0f && m[1].area == 7 && m[1].way == 0 &&
+              strncmp(m[1].text, "Door\nTo THE TEST HALL\n", 22) == 0,
+        "entry 58 is a door to its passage's area: %d %s", m[1].kind, m[1].text);
+    CHECK(m[2].kind == PORT_AUTOMAP_MARK_ENEMY, "entry 55 is a creature");
+    n = amap_markers_build(t, 2, 1, &names, 0, m, 3);
+    CHECK(n == 2 && m[1].kind == PORT_AUTOMAP_MARK_DOOR, "the door with no cheat on");
+    amap_markers_fit(m, n, t, &p);
+    CHECK(fabsf(m[1].angle - 1.5707963f) < 0.01f && fabsf(m[1].x - 3584.0f) < 80.0f, "across its doorway: %.0f %.2f",
+        (double)m[1].x, (double)m[1].angle);
+    CHECK(m[0].x == m[1].x && m[0].z == m[1].z && m[0].kind == PORT_AUTOMAP_MARK_EXIT,
+        "the passage's way out on its door: %.0f %.0f", (double)m[0].x, (double)m[0].z);
+    free(p.layers);
+    free(p.seen);
+}
+
+/* M7: a gate locked with a key and raised off every floor (area 6's lamps hanging 2048 over theirs, type 114, the
+ * FIERY KEY) is a mechanism the key works; the same gate standing on a floor stays a gate */
+static void test_mechanism(void) {
+    PortAutomapPlan p;
+    PortAutomapThing t = object(50, 2, 0);
+    PortAutomapMarker m[1];
+    int n;
+
+    doorway_plan(&p);
+    t.x = 6000; /* (over the room, its floor 0) */
+    t.z = 2048;
+    t.y = -2048;
+    n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
+    amap_markers_fit(m, n, &t, &p);
+    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_LOCKED_DOOR && strcmp(m[0].text, "Mechanism\nNeeds TEST KEY") == 0,
+        "a raised gate: %s", m[0].text);
+    t.y = 0;
+    n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
+    amap_markers_fit(m, n, &t, &p);
+    CHECK(strcmp(m[0].text, "Locked gate\nKey: TEST KEY") == 0, "a gate on the floor: %s", m[0].text);
+    t.y = -2048;
+    t.lock = 255;
+    n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
+    amap_markers_fit(m, n, &t, &p);
+    CHECK(strcmp(m[0].text, "Mechanism") == 0, "unlocked: %s", m[0].text);
+    free(p.layers);
+    free(p.seen);
+}
+
+/* M7: an item gate (kind 51) is a chest (area 6's objects 19 and 20, type 126): "Chest", "Open", "Empty" once open with
+ * its item taken, "Locked chest" with its key; what it hides only with the items cheat */
+static void test_chest(void) {
+    PortAutomapThing t[2];
+    PortAutomapMarker m[2];
+    int n;
+
+    t[0] = object(51, 255, 0);
+    t[0].link = 3;
+    t[1] = thing(PORT_AUTOMAP_THING_ITEM, 7, 4); /* its item, hidden (ITEM_HIDDEN) */
+    t[1].index = 3;
+    n = amap_markers_build(t, 2, 1, &names, 0, m, 2);
+    CHECK(n == 1 && strcmp(m[0].text, "Chest") == 0, "a chest: %d %s", n, m[0].text);
+    t[0].state = 2;          /* (open) */
+    t[1].state = 2;          /* (its item resting in it) */
+    n = amap_markers_build(t, 2, 1, &names, 0, m, 2);
+    CHECK(strcmp(m[0].text, "Chest\nOpen") == 0, "an open chest: %s", m[0].text);
+    n = amap_markers_build(t, 1, 1, &names, 0, m, 2); /* (its item taken: gone from the table) */
+    CHECK(n == 1 && strcmp(m[0].text, "Chest\nEmpty") == 0, "an empty chest: %s", m[0].text);
+    t[0] = object(51, 2, 0);
+    t[0].link = 3;
+    n = amap_markers_build(t, 1, 1, &names, 0, m, 2);
+    CHECK(m[0].kind == PORT_AUTOMAP_MARK_LOCKED_DOOR && strcmp(m[0].text, "Locked chest\nKey: TEST KEY") == 0,
+        "a locked chest: %s", m[0].text);
+    t[0] = object(51, 255, 0); /* a shut chest with nothing in it (area 6's object 19): the items cheat says so */
+    t[0].link = 3;
+    n = amap_markers_build(t, 1, 1, &names, 0, m, 2);
+    CHECK(strcmp(m[0].text, "Chest") == 0, "a shut chest, no cheat: %s", m[0].text);
+    n = amap_markers_build(t, 1, 1, &names, AMAP_CHEAT_ITEMS, m, 2);
+    CHECK(strcmp(m[0].text, "Chest\nEmpty") == 0, "... with the items cheat: %s", m[0].text);
+}
+
+/* M7: a plan built again (a door's part swap) never takes a version the fog gave the plan before it: the view keeps
+ * its cells while the plan and its version are the same (the opened door's way was drawn as the old wall) */
+static void test_versions(void) {
+    PortAutomapPlan p;
+    unsigned int seen[3];
+
+    memset(&p, 0, sizeof p);
+    amap_plan_changed(&p); /* (built) */
+    seen[0] = p.version;
+    amap_plan_changed(&p); /* (the fog: seen, walked) */
+    seen[1] = p.version;
+    amap_plan_changed(&p);
+    seen[2] = p.version;
+    p.version = 0;         /* (built again: amap_plan_build frees it first) */
+    amap_plan_changed(&p);
+    CHECK(p.version != seen[0] && p.version != seen[1] && p.version != seen[2], "a new version: %u after %u %u %u",
+        p.version, seen[0], seen[1], seen[2]);
+}
+
 int test_markers_run(void) {
+    test_versions();
+    test_chest();
+    test_mechanism();
     test_objects();
     test_items_and_creatures();
     test_place();
@@ -463,6 +597,7 @@ int test_markers_run(void) {
     test_scenery_gates();
     test_doorway();
     test_passage_fit();
+    test_sequence_door();
     if (failures == 0) {
         printf("automap markers: all tests passed\n");
     }

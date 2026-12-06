@@ -103,6 +103,8 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
         if (kind <= OBJECT_KIND_GROUP_GATE) {
             t->mode = e->params.door.mode;
         }
+        t->type = e->type;
+        t->radius = vis_table_b.types[e->type].radius;
     }
     /* table C: the ground items (0-31 the area's, 32-63 drops); NONE and PICKED_UP are not on the ground */
     for (i = 0; i < 64 && n < max; i++) {
@@ -239,6 +241,9 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         t->source = PORT_AUTOMAP_THING_OBJECT;
         t->index = (unsigned char)r;
         t->kind = (unsigned short)kind;
+        t->type = rec[4] | rec[5] << 8;
+        t->radius = t->type < 300 ? vis_table_b.types[t->type].radius
+                    : t->type < 332 ? (types[(t->type - 300) * 24 + 4] | types[(t->type - 300) * 24 + 5] << 8) : 0;
         t->x = rec[0] * 4096 + (s16)(rec[8] | rec[9] << 8);
         t->y = rec[1] * 4096 + (s16)(rec[10] | rec[11] << 8);
         t->z = rec[2] * 4096 + (s16)(rec[12] | rec[13] << 8);
@@ -256,6 +261,35 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
             t->x += 2048;
             t->z += 2048;
             t->arg = (rec[16] & rec[17] & rec[18]) != 0xff;
+        }
+    }
+    /* table A's doors (entries 56-63: the leaves of the doors a passage of the event button swings open), from the
+     * creatures chunk (the second: CreatureFileEntry, 24 bytes) at their home block (creature_return_home) */
+    {
+        static u8 blocks[0x10000]; /* member area * 10 + 1: vis_records first (512 x 12) */
+        const u8 *c = disc_buf + le32(disc_buf) + 4 + 4;
+        int i, size = st_fdat_read_member(area * 10 + 1, blocks, sizeof blocks);
+
+        for (i = 56; i < 64 && n < max && size >= 512 * 12; i++) {
+            const u8 *e = c + i * 24;
+            unsigned int home = e[2] | e[3] << 8;
+            PortAutomapThing *t;
+
+            if (e[0] == 0xff || home >= 512) {
+                continue;
+            }
+            t = &out[n++];
+            memset(t, 0, sizeof *t);
+            t->source = PORT_AUTOMAP_THING_CREATURE;
+            t->index = (unsigned char)i;
+            t->kind = 0xffff;
+            t->link = -1;
+            t->x = (blocks[home * 12 + 8] << 12) + (s16)(e[18] | e[19] << 8);
+            t->y = (blocks[home * 12 + 9] << 12) + (s16)(e[20] | e[21] << 8);
+            t->z = (blocks[home * 12 + 10] << 12) + (s16)(e[22] | e[23] << 8);
+            t->yaw = (e[16] | e[17] << 8) & 0xfff;
+            t->state = CREATURE_STATE_WAITING;
+            t->absent = 1;
         }
     }
     return n;
@@ -373,7 +407,7 @@ int st_automap_browse_things(int area, PortAutomapThing *out, int max) {
         int door = t.kind == OBJECT_KIND_DOOR || t.kind == OBJECT_KIND_MODEL_DOOR || t.kind == OBJECT_KIND_GATE ||
                    t.kind == OBJECT_KIND_ITEM_GATE || t.kind == OBJECT_KIND_GROUP_GATE;
 
-        if (bit_of(st.removed, t.index)) {
+        if (t.source == PORT_AUTOMAP_THING_OBJECT && bit_of(st.removed, t.index)) {
             continue;
         }
         if (door && bit_of(st.unlocked, t.index)) {

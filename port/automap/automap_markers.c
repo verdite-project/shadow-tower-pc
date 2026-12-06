@@ -49,6 +49,11 @@
 #define CREATURE_ACTIVE_NEAR 2
 #define CREATURE_DYING 5
 #define CREATURE_TALKS 0x2000000u
+/* table A's last eight entries (56-63) are the leaves of the doors a passage of the event button swings open as it
+ * takes the player through (objects_update, OBJECT_KIND_SEQUENCE: every such entry's animation and creak, the player
+ * pushed along its heading, then the area loaded); creatures_load marks them (status.bytes[3]) and creature_spawn
+ * lets them appear beside the player as no creature may. Doors, not creatures */
+#define SEQUENCE_DOOR_FIRST 56
 
 /* params.door.mode of a gate that objects_load starts in a loop of its animation (states 4; 5-6, timed by the world's
  * tint; 9-10, at random) that objects_update never leaves, and that player_examine and object_try_key never open (they
@@ -91,9 +96,26 @@ static const char *name_or(const char *(*get)(int), int id, const char *fallback
     return buf;
 }
 
-/* a door's or gate's marker and label */
-static void door(const PortAutomapThing *t, const AmapNames *names, PortAutomapMarker *m) {
-    const char *what = t->kind == KIND_DOOR || t->kind == KIND_MODEL_DOOR ? "Door" : "Gate";
+/* whether the ground item an item gate hides (its link) is still there to take */
+static int item_there(const PortAutomapThing *things, int n, int item) {
+    int k;
+
+    for (k = 0; k < n; k++) {
+        if (things[k].source == PORT_AUTOMAP_THING_ITEM && things[k].index == item) {
+            return things[k].state == ITEM_RESTING || things[k].state == ITEM_FALLING ||
+                   things[k].state == ITEM_HIDDEN || things[k].state == ITEM_SCRIPTED;
+        }
+    }
+    return 0;
+}
+
+/* a door's, gate's or chest's marker and label. An item gate (kind 51, OBJECT_KIND_ITEM_GATE) is a chest: opening it
+ * shows the ground item it hides (objects_update: ground_item_set_hidden), so a chest; empty once open with its item
+ * taken */
+static void door(const PortAutomapThing *t, const PortAutomapThing *things, int n, const AmapNames *names,
+    PortAutomapMarker *m) {
+    int is_door = t->kind == KIND_DOOR || t->kind == KIND_MODEL_DOOR, chest = t->kind == KIND_ITEM_GATE;
+    const char *what = is_door ? "Door" : chest ? "Chest" : "Gate", *noun = is_door ? "door" : chest ? "chest" : "gate";
     int open = t->state == DOOR_OPENING || t->state == DOOR_OPEN || t->state == DOOR_HELD_OPEN;
     char buf[64];
 
@@ -102,27 +124,68 @@ static void door(const PortAutomapThing *t, const AmapNames *names, PortAutomapM
     m->angle = (float)t->yaw * (TWO_PI / 4096.0f);
     /* a door is drawn as a line across its way; a gate as an icon at its place (gates stand in alcoves and side
      * openings, often 512 past their block, and do not swap the blocks: their span is not known) */
-    m->length = t->kind == KIND_DOOR || t->kind == KIND_MODEL_DOOR ? AMAP_DOOR_WIDTH : 0.0f;
+    m->length = is_door ? AMAP_DOOR_WIDTH : 0.0f;
     if (open) {
         m->flags |= PORT_AUTOMAP_MARK_DONE;
     }
     if (t->kind == KIND_GROUP_GATE) {
         snprintf(m->text, sizeof m->text, "Gate\nOpens and shuts others with it%s", open ? "\nOpen" : "");
-        return;
-    }
-    if (t->lock == LOCK_UNLOCKED) {
-        snprintf(m->text, sizeof m->text, "%s%s", what, open ? "\nOpen" : "");
+    } else if (t->lock == LOCK_UNLOCKED) {
+        snprintf(m->text, sizeof m->text, "%s%s", what,
+            !open ? "" : chest && t->link >= 0 && !item_there(things, n, t->link) ? "\nEmpty" : "\nOpen");
     } else if (t->lock == LOCK_FROM_FRONT || t->lock == LOCK_FROM_BACK) {
-        snprintf(m->text, sizeof m->text, "Locked %s\nOpens from one side only (its %s)", t->kind <= 1 ? "door" : "gate",
+        snprintf(m->text, sizeof m->text, "Locked %s\nOpens from one side only (its %s)", noun,
             t->lock == LOCK_FROM_FRONT ? "front" : "back");
     } else if (t->lock >= LOCK_GROUP_FIRST && t->lock <= LOCK_GROUP_LAST) {
-        snprintf(m->text, sizeof m->text, "Locked %s\nOpened from elsewhere", t->kind <= 1 ? "door" : "gate");
+        snprintf(m->text, sizeof m->text, "Locked %s\nOpened from elsewhere", noun);
     } else if (t->lock >= 0xfe || t->lock + KEY_ITEM_BASE > 313) {
-        snprintf(m->text, sizeof m->text, "Locked %s\nNo key opens it", t->kind <= 1 ? "door" : "gate");
+        snprintf(m->text, sizeof m->text, "Locked %s\nNo key opens it", noun);
     } else {
-        snprintf(m->text, sizeof m->text, "Locked %s\nKey: %s", t->kind <= 1 ? "door" : "gate",
+        snprintf(m->text, sizeof m->text, "Locked %s\nKey: %s", noun,
             name_or(names->item, t->lock + KEY_ITEM_BASE, "Item %d", buf, sizeof buf));
     }
+}
+
+static void add_line(PortAutomapMarker *m, const char *line);
+
+/* a door of table A (SEQUENCE_DOOR_FIRST): drawn as a door, labelled with the passage of the event button it opens
+ * (the nearest within a block and a half of it) */
+static void sequence_door(const PortAutomapThing *t, const PortAutomapThing *things, int n, int here,
+    const AmapNames *names, PortAutomapMarker *m) {
+    const PortAutomapThing *way = NULL;
+    double best = 6144.0 * 6144.0;
+    char buf[64], line[96];
+    int k;
+
+    for (k = 0; k < n; k++) {
+        const PortAutomapThing *p = &things[k];
+        double dx, dz;
+
+        if (p->source != PORT_AUTOMAP_THING_OBJECT || p->kind != KIND_PASSAGE || !p->arg) {
+            continue;
+        }
+        dx = (double)p->x - t->x;
+        dz = (double)p->z - t->z;
+        if (dx * dx + dz * dz < best) {
+            best = dx * dx + dz * dz;
+            way = p;
+        }
+    }
+    m->kind = PORT_AUTOMAP_MARK_DOOR;
+    m->angle = (float)t->yaw * (TWO_PI / 4096.0f);
+    m->length = AMAP_DOOR_WIDTH;
+    snprintf(m->text, sizeof m->text, "Door");
+    if (way != NULL) {
+        m->way = (int)(way - things);
+    }
+    if (way != NULL && way->lock != here) {
+        m->area = way->lock;
+        snprintf(line, sizeof line, "To %s", name_or(names->area, way->lock, "Area %d", buf, sizeof buf));
+        add_line(m, line);
+    } else if (way != NULL) {
+        add_line(m, "To another part of this area");
+    }
+    add_line(m, "The event button opens it and takes you through");
 }
 
 /* "line" added to a label on a line of its own */
@@ -196,7 +259,7 @@ int amap_markers_secrets(int area, const unsigned char *records, int cheats, Por
         memset(m, 0, sizeof *m);
         m->kind = PORT_AUTOMAP_MARK_SECRET;
         m->flags = PORT_AUTOMAP_MARK_CHEAT;
-        m->area = m->group = m->source = m->index = m->thing = -1;
+        m->area = m->group = m->way = m->source = m->index = m->thing = -1;
         /* the block's middle (collision_source_positions: cell << 12, y from cell_y and y_offset) */
         m->x = (float)((r[8] << 12) + 2048);
         m->y = (float)((r[9] << 12) + ((r[11] - 128) << 7));
@@ -242,6 +305,7 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         m->thing = i;
         m->area = -1;
         m->group = -1;
+        m->way = -1;
         m->source = t->source;
         m->index = t->index;
         switch (t->source) {
@@ -255,7 +319,7 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
             case KIND_GATE:
             case KIND_ITEM_GATE:
             case KIND_GROUP_GATE:
-                door(t, names, m);
+                door(t, things, n, names, m);
                 break;
             case KIND_WARP:
             case KIND_WALK_IN_WARP:
@@ -271,10 +335,22 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
                 m->area = t->lock;
                 m->x = (float)((t->x >> 12) * 4096 + 2048);
                 m->z = (float)((t->z >> 12) * 4096 + 2048);
-                if (t->lock == here) {
+                if (t->lock == here && t->arg) {
                     /* (the area loaded again: a lift or passage to another part of it) */
-                    snprintf(m->text, sizeof m->text, "A passage within this area%s",
-                        t->arg ? "\n(the event button)" : "");
+                    snprintf(m->text, sizeof m->text, "A passage within this area\n(the event button)");
+                    break;
+                }
+                if (t->lock == here) {
+                    /* the area loaded again from a cell with no event button: beside a door of the event button (the
+                     * cell its sequence may leave the player in), nothing there to see or use. The secrets cheat
+                     * only, faint */
+                    if (!(cheats & AMAP_CHEAT_SECRETS) && !guided) {
+                        continue;
+                    }
+                    m->flags |= PORT_AUTOMAP_MARK_FAINT | PORT_AUTOMAP_MARK_CHEAT;
+                    snprintf(m->text, sizeof m->text,
+                        "A trigger within this area\nNothing to see: it loads this area again (beside a door of the "
+                        "event button)");
                     break;
                 }
                 snprintf(m->text, sizeof m->text, "To %s\n%s",
@@ -335,6 +411,9 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
                         break;
                     }
                 }
+                if (k == n && !(m->flags & PORT_AUTOMAP_MARK_DONE)) {
+                    add_line(m, "Empty"); /* (shut, with no item in it: open ones say so themselves) */
+                }
             }
             break;
         case PORT_AUTOMAP_THING_ITEM:
@@ -351,6 +430,11 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
                 t->state == ITEM_HIDDEN ? "\nHidden until its gate opens" : "");
             break;
         case PORT_AUTOMAP_THING_CREATURE: {
+            if (t->index >= SEQUENCE_DOOR_FIRST) {
+                sequence_door(t, things, n, here, names, m);
+                break;
+            }
+            {
             int talks = (t->flags & CREATURE_TALKS) != 0;
             int there = t->state == CREATURE_ACTIVE || t->state == CREATURE_ACTIVE_NEAR || t->state == CREATURE_DYING;
             int waiting = t->state == CREATURE_WAITING;
@@ -397,6 +481,7 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
                         }
                     }
                 }
+            }
             }
             break;
         }
@@ -583,6 +668,48 @@ static int nearest_floor(const PortAutomapPlan *p, float x, int y, float z, floa
     return found;
 }
 
+/* a gate raised off every floor: none in its cell or the cells around it within MECHANISM_CLIMB of its height (a lamp
+ * hanging from the ceiling, as area 6's, type 114, locked with the FIERY KEY): not a way through but something a key
+ * works. The game opens it as any gate (object_try_key unlocks it, player_examine plays its animation) */
+#define MECHANISM_CLIMB 1536
+/* params.door.mode from here: opened by a script, by itself, or held open (world_ids.h) */
+#define MODE_FIRST_SPECIAL 0xf8
+static int raised(const PortAutomapPlan *p, float x, int y, float z) {
+    long c0 = amap_plan_cell(p, x, z);
+    int di, dj, d;
+
+    if (c0 < 0) {
+        return 0;
+    }
+    for (dj = -1; dj <= 1; dj++) {
+        for (di = -1; di <= 1; di++) {
+            long i2 = c0 % p->width + di, j2 = c0 / p->width + dj;
+
+            if (i2 >= 0 && j2 >= 0 && i2 < p->width && j2 < p->height &&
+                floor_near(p, j2 * p->width + i2, y, &d) >= 0 && d < MECHANISM_CLIMB) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* a raised gate's label: "Mechanism" for "Locked gate" / "Gate", "Needs" for "Key:" (the rest kept) */
+static void mechanism(PortAutomapMarker *m) {
+    char text[sizeof m->text];
+    const char *rest = strchr(m->text, '\n'), *key = strstr(m->text, "Key: ");
+
+    if (strncmp(m->text, "Locked gate", 11) != 0 && strncmp(m->text, "Gate", 4) != 0) {
+        return;
+    }
+    if (key != NULL && rest != NULL && key == rest + 1) {
+        snprintf(text, sizeof text, "Mechanism\nNeeds %s", key + 5);
+    } else {
+        snprintf(text, sizeof text, "Mechanism%s", rest != NULL ? rest : "");
+    }
+    snprintf(m->text, sizeof m->text, "%s", text);
+}
+
 int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *things, const PortAutomapPlan *plan) {
     int i, turned = 0;
 
@@ -596,6 +723,30 @@ int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *thi
         float x, z;
         int y;
 
+        if (m->source == PORT_AUTOMAP_THING_OBJECT && (t->kind == KIND_GATE || t->kind == KIND_ITEM_GATE) &&
+            (m->kind == PORT_AUTOMAP_MARK_DOOR || m->kind == PORT_AUTOMAP_MARK_LOCKED_DOOR) &&
+            t->mode < MODE_FIRST_SPECIAL && raised(plan, (float)t->x, t->y, (float)t->z)) {
+            mechanism(m);
+        }
+
+        if (m->source == PORT_AUTOMAP_THING_CREATURE && m->length > 0.0f) {
+            /* a door of table A: across its doorway as the objects' doors (or off the floor, at the nearest) */
+            if (amap_door_span(plan, (float)t->x, t->y, (float)t->z, t->yaw, &span) == 0) {
+                m->x = span.x;
+                m->y = (float)span.y;
+                m->z = span.z;
+                m->angle = span.angle;
+                m->length = span.length < AMAP_DOOR_MIN ? AMAP_DOOR_MIN : span.length > AMAP_DOOR_MAX ? AMAP_DOOR_MAX
+                                                                                                      : span.length;
+                turned += span.turned;
+            } else if (!has_floor(plan, m->x, m->y, m->z) &&
+                       nearest_floor(plan, m->x, (int)m->y, m->z, &x, &y, &z) == 0) {
+                m->x = x;
+                m->y = (float)y;
+                m->z = z;
+            }
+            continue;
+        }
         if (m->source != PORT_AUTOMAP_THING_OBJECT) {
             continue;
         }
@@ -613,6 +764,9 @@ int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *thi
             m->length = span.length < AMAP_DOOR_MIN ? AMAP_DOOR_MIN : span.length > AMAP_DOOR_MAX ? AMAP_DOOR_MAX
                                                                                                   : span.length;
             turned += span.turned;
+            if (!span.shut) {
+                m->flags |= PORT_AUTOMAP_MARK_THROUGH;
+            }
             continue;
         }
         /* any other object off the floors it is reached from (a warp in the rock at a passage's end, a gate set in
@@ -621,6 +775,21 @@ int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *thi
             m->x = x;
             m->y = (float)y;
             m->z = z;
+        }
+    }
+    /* a passage opened by a door of table A: its way out on the door (one door with its way, not two markers) */
+    for (i = 0; i < n; i++) {
+        int k;
+
+        if (list[i].way < 0) {
+            continue;
+        }
+        for (k = 0; k < n; k++) {
+            if (list[k].thing == list[i].way && list[k].source == PORT_AUTOMAP_THING_OBJECT) {
+                list[k].x = list[i].x;
+                list[k].y = list[i].y;
+                list[k].z = list[i].z;
+            }
         }
     }
     return turned;
