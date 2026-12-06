@@ -22,6 +22,7 @@
 #include <port/host.h>
 #include <port/images.h>
 #include <port/overlays.h>
+#include <port/gameplay.h>
 #include <port/replay.h>
 #include <port/savestate.h>
 
@@ -48,6 +49,7 @@ static void counted_frame_hook(void) {
     if (st_quick_frame()) {
         return;
     }
+    st_auto_key_frame(); /* --auto-key-test's steps (game/st_auto_key.c); none: nothing */
     frame_hook();
 }
 

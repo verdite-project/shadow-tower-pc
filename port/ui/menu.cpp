@@ -263,6 +263,14 @@ const Row audio_rows[] = {
      5, "%d%%"},
 };
 
+const Row gameplay_rows[] = {
+    {nullptr, "Conveniences", "", RowKind::heading},
+    {"auto_key", "Unlock With Keys You Carry",
+     "Examining a locked door or gate whose key is in your bag unlocks and opens it, as using the key from the "
+     "item menu would (a key the menu uses up is used up). Off: use the key from the menu, as on the PS1.",
+     RowKind::toggle},
+};
+
 const Row menu_rows[] = {
     {nullptr, "This Menu", "", RowKind::heading},
     {"menu_pause", "Pause While Open", "The game holds still while this menu is open.", RowKind::toggle},
@@ -277,6 +285,7 @@ const Tab tabs[] = {
     {"graphics", "Graphics", graphics_rows, COUNT(graphics_rows), nullptr},
     {"framerate", "Frame Rate", frame_rows, COUNT(frame_rows), nullptr},
     {"audio", "Audio", audio_rows, COUNT(audio_rows), nullptr},
+    {"gameplay", "Gameplay", gameplay_rows, COUNT(gameplay_rows), nullptr},
     {"controls", "Controls", nullptr, 0, controls_tab},
     {"tools", "Tools", nullptr, 0, tools_tab},
 };

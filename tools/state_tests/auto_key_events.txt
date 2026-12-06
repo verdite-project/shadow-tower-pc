@@ -1,0 +1,4 @@
+# The auto key's test (cmake/auto_key_check.cmake, docs/GAMEPLAY.md): the interact key (F) pressed once in front of
+# the BRASS KEY's barred door in area 6, after --auto-key-test's warp (vblank 200) and the key given (300).
+500 key down F
+504 key up F

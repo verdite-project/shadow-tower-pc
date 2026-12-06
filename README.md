@@ -31,4 +31,6 @@ Save states (F5/F7, exact, for the build that made them), quick saves that survi
 
 The game's own area, world, creature and item names are decoded from the disc's STAT.T at run time for host-side labels (`port/include/port/names.h`, `--dump-names FILE`): [docs/NAMES.md](docs/NAMES.md).
 
+Unlock with keys you carry (`auto_key`, on by default; the F1 menu's Gameplay tab): examining a door, gate or mechanism locked with a key in the bag uses the key on it as the item menu would, through the game's own `item_use`: [docs/GAMEPLAY.md](docs/GAMEPLAY.md).
+
 See [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -384,6 +384,7 @@ add_library(st_sdk STATIC
     game/st_quicksave.c
     game/st_teleport.c
     game/st_controls.c
+    game/st_auto_key.c
     game/render/st_render_world.c
     game/render/st_render_model.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
@@ -486,6 +487,7 @@ add_library(st_platform STATIC
     port/platform/osd.c
     port/platform/keys.c
     port/platform/quicksave.c
+    port/platform/gameplay.c
     port/platform/savestate.c
     port/platform/state_file.c
     port/platform/stubs.c
@@ -971,6 +973,12 @@ set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_
 st_disc_test(kbm_headless
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC} -DDIR=${CMAKE_BINARY_DIR}/test_kbm
         -DEVENTS=${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt -P ${CMAKE_SOURCE_DIR}/cmake/kbm_check.cmake)
+# unlock with keys you carry (docs/GAMEPLAY.md): area 6's BRASS KEY door built from the disc (a new game, the game's
+# warp, the key given), interacted with: unlocked and opened exactly as after the item menu's use of the key, also
+# with the PS1 look; nothing with auto_key 0 or without the key
+st_disc_test(auto_key
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC}
+        -DDIR=${CMAKE_BINARY_DIR}/test_auto_key -DSRC=${CMAKE_SOURCE_DIR} -P ${CMAKE_SOURCE_DIR}/cmake/auto_key_check.cmake)
 # a save state round trip across the same events (saved before them; the loaded run replays them from its vblank)
 st_state_test(kbm 280 700 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt")
 st_state_test(kbm_highfps 280 700
