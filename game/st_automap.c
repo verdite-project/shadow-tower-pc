@@ -51,26 +51,6 @@ void st_automap_read(PortAutomapGame *out) {
 
 /* ---- The markers' sources --------------------------------------------------------------------------------------- */
 
-/* the object kinds the map marks (port/automap/automap_markers.c) */
-static int object_marked(int kind) {
-    switch (kind) {
-    case OBJECT_KIND_DOOR:
-    case OBJECT_KIND_MODEL_DOOR:
-    case OBJECT_KIND_SAVE_POINT:
-    case OBJECT_KIND_GATE:
-    case OBJECT_KIND_ITEM_GATE:
-    case OBJECT_KIND_GROUP_GATE:
-    case OBJECT_KIND_SEQUENCE:
-    case OBJECT_KIND_MESSAGE:
-    case OBJECT_KIND_HEALING:
-    case OBJECT_KIND_WARP:
-    case OBJECT_KIND_WALK_IN_WARP:
-        return 1;
-    default:
-        return 0;
-    }
-}
-
 static int book_has(unsigned int kind) {
     return kind < 160 && (game_progress.creature_kind_bits[0][kind >> 5] & (1u << (kind & 31))) != 0;
 }
@@ -98,7 +78,7 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
             continue;
         }
         kind = vis_table_b.types[e->type].kind;
-        if (!object_marked(kind)) {
+        if (!amap_object_marked(kind, e->params.door.mode)) {
             continue;
         }
         t = &out[n++];
@@ -120,6 +100,9 @@ int st_automap_read_things(PortAutomapThing *out, int max) {
                                                                               : e->params.door.lock;
         /* a passage (objects_update): with params.b[0..2] set it is started with the event button */
         t->arg = kind == OBJECT_KIND_SEQUENCE && (e->params.words[0] & 0xffffff) != 0xffffff;
+        if (kind <= OBJECT_KIND_GROUP_GATE) {
+            t->mode = e->params.door.mode;
+        }
     }
     /* table C: the ground items (0-31 the area's, 32-63 drops); NONE and PICKED_UP are not on the ground */
     for (i = 0; i < 64 && n < max; i++) {
@@ -247,7 +230,8 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         int kind = record_kind(rec, types);
         PortAutomapThing *t;
 
-        if (!object_marked(kind)) {
+        /* (the record's params start at 16: params.door.mode is rec[17]) */
+        if (!amap_object_marked(kind, rec[17])) {
             continue;
         }
         t = &out[n++];
@@ -264,12 +248,45 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         t->lock = kind == OBJECT_KIND_WARP || kind == OBJECT_KIND_WALK_IN_WARP ? rec[16]
                   : kind == OBJECT_KIND_SEQUENCE                              ? rec[21]
                                                                               : rec[23];
+        if (kind >= 0 && kind <= OBJECT_KIND_GROUP_GATE) {
+            t->mode = rec[17];
+        }
         if (kind == OBJECT_KIND_SEQUENCE) {
             /* (objects_load moves a passage's point to its cell's corner) */
             t->x += 2048;
             t->z += 2048;
             t->arg = (rec[16] & rec[17] & rec[18]) != 0xff;
         }
+    }
+    return n;
+}
+
+/* (the dump's census) the objects of an area off the disc the map does not mark: every record with a type but
+ * NONE, its kind and params.door.mode in kind and mode, its type in arg */
+int st_automap_disc_unmarked(int area, PortAutomapThing *out, int max) {
+    const u8 *types = NULL, *rec;
+    int r, n = 0;
+
+    if (disc_objects(area, disc_buf, sizeof disc_buf, &rec, &types, NULL) != 0) {
+        return -1;
+    }
+    for (r = 0; r < 240 && n < max; r++, rec += 24) {
+        int kind = record_kind(rec, types);
+        PortAutomapThing *t;
+
+        if (kind < 0 || kind == OBJECT_KIND_NONE || amap_object_marked(kind, rec[17])) {
+            continue;
+        }
+        t = &out[n++];
+        memset(t, 0, sizeof *t);
+        t->source = PORT_AUTOMAP_THING_OBJECT;
+        t->index = (unsigned char)r;
+        t->kind = (unsigned short)kind;
+        t->mode = rec[17];
+        t->arg = rec[4] | rec[5] << 8;
+        t->x = rec[0] * 4096 + (s16)(rec[8] | rec[9] << 8);
+        t->y = rec[1] * 4096 + (s16)(rec[10] | rec[11] << 8);
+        t->z = rec[2] * 4096 + (s16)(rec[12] | rec[13] << 8);
     }
     return n;
 }

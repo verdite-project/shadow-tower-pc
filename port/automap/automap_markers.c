@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "automap_markers.h"
+#include "automap_plan.h"
 
 /* AreaObject.kind */
 #define KIND_DOOR 0
@@ -49,7 +50,36 @@
 #define CREATURE_DYING 5
 #define CREATURE_TALKS 0x2000000u
 
+/* params.door.mode of a gate that objects_load starts in a loop of its animation (states 4; 5-6, timed by the world's
+ * tint; 9-10, at random) that objects_update never leaves, and that player_examine and object_try_key never open (they
+ * open a gate at rest, state 0, or one waiting, 7) */
+#define MODE_LOOP 0xfe
+#define MODE_LOOP_TINT 0xfd
+#define MODE_LOOP_RANDOM 0xfb
+
 #define TWO_PI 6.2831853f
+
+int amap_object_marked(int kind, int mode) {
+    switch (kind) {
+    case KIND_GATE:
+    case KIND_ITEM_GATE:
+        /* (src/game/object/object_load.c and objects_update.c: a lamp's flame, area 1's objects 15-21, is a gate of
+         * mode 0xfe that only plays its animation; scenery, not a gate) */
+        return mode != MODE_LOOP && mode != MODE_LOOP_TINT && mode != MODE_LOOP_RANDOM;
+    case KIND_DOOR:
+    case KIND_MODEL_DOOR:
+    case KIND_SAVE_POINT:
+    case KIND_GROUP_GATE:
+    case KIND_PASSAGE:
+    case KIND_MESSAGE:
+    case KIND_HEALING:
+    case KIND_WARP:
+    case KIND_WALK_IN_WARP:
+        return 1;
+    default:
+        return 0;
+    }
+}
 
 static const char *name_or(const char *(*get)(int), int id, const char *fallback, char *buf, size_t size) {
     const char *s = get != NULL ? get(id) : NULL;
@@ -216,6 +246,9 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
         m->index = t->index;
         switch (t->source) {
         case PORT_AUTOMAP_THING_OBJECT:
+            if (!amap_object_marked(t->kind, t->mode)) {
+                continue;
+            }
             switch (t->kind) {
             case KIND_DOOR:
             case KIND_MODEL_DOOR:
@@ -415,6 +448,8 @@ int amap_markers_place(PortAutomapMarker *list, int n, const PortAutomapPlan *pl
         PortAutomapMarker *m = &list[i];
         float cx = m->x, cz = m->z;
         int ci, cj, di, dj, seen = reveal, best_d = 0x7fffffff, floor_y = PORT_AUTOMAP_NO_Y;
+        /* a door: its floor is one of its sides', beyond the gap of its doorway (amap_door_span): within 4 cells */
+        int reach = m->length > 0.0f ? 4 : 2;
 
         if (plan == NULL || plan->layers == NULL) {
             if (reveal) {
@@ -425,8 +460,8 @@ int amap_markers_place(PortAutomapMarker *list, int n, const PortAutomapPlan *pl
         ci = (int)floorf((cx - plan->x0) / PORT_AUTOMAP_CELL);
         cj = (int)floorf((cz - plan->z0) / PORT_AUTOMAP_CELL);
         /* its floor: the nearest within 2 cells, a cell farther counting as 256 more */
-        for (dj = -2; dj <= 2; dj++) {
-            for (di = -2; di <= 2; di++) {
+        for (dj = -reach; dj <= reach; dj++) {
+            for (di = -reach; di <= reach; di++) {
                 int i2 = ci + di, j2 = cj + dj, d, k;
                 long cell;
 
@@ -438,7 +473,7 @@ int amap_markers_place(PortAutomapMarker *list, int n, const PortAutomapPlan *pl
                 if (k < 0) {
                     continue;
                 }
-                d += (abs(di) + abs(dj)) * 256;
+                d += (abs(di) + abs(dj)) * (reach > 2 ? 64 : 256);
                 if (d < best_d && d < 4000) {
                     best_d = d;
                     floor_y = plan->layers[cell * PORT_AUTOMAP_LAYERS + k].y;
@@ -456,4 +491,137 @@ int amap_markers_place(PortAutomapMarker *list, int n, const PortAutomapPlan *pl
         }
     }
     return kept;
+}
+
+/* a passage's floor: the one nearest its cell's middle (cx, cz) within the cell (4096 square; entering any of it
+ * takes the player, objects_update), nearest height y; 0 and (x, y, z), or -1 when its cell has no floor */
+static int passage_floor(const PortAutomapPlan *p, float cx, float cz, int y, float *x, int *fy, float *z) {
+    float best = 1e30f;
+    int i, j, found = -1;
+
+    for (j = 0; j < 16; j++) {
+        for (i = 0; i < 16; i++) {
+            float px = cx - 2048.0f + ((float)i + 0.5f) * PORT_AUTOMAP_CELL;
+            float pz = cz - 2048.0f + ((float)j + 0.5f) * PORT_AUTOMAP_CELL;
+            long c = amap_plan_cell(p, px, pz);
+            const PortAutomapLayer *l;
+            int n;
+
+            if (c < 0) {
+                continue;
+            }
+            l = &p->layers[c * PORT_AUTOMAP_LAYERS];
+            for (n = 0; n < PORT_AUTOMAP_LAYERS && l[n].y != PORT_AUTOMAP_NO_Y; n++) {
+                float d = sqrtf((px - cx) * (px - cx) + (pz - cz) * (pz - cz)) + (float)abs(l[n].y - y);
+
+                if (d < best) {
+                    best = d;
+                    *x = px;
+                    *z = pz;
+                    *fy = l[n].y;
+                    found = 0;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+/* whether amap_markers_place finds the marker a floor it can be seen by: within 2 cells, near its height */
+static int has_floor(const PortAutomapPlan *p, float x, float y, float z) {
+    long c0 = amap_plan_cell(p, x, z);
+    int di, dj;
+
+    if (c0 < 0) {
+        return 0;
+    }
+    for (dj = -2; dj <= 2; dj++) {
+        for (di = -2; di <= 2; di++) {
+            long i2 = c0 % p->width + di, j2 = c0 / p->width + dj;
+            int d;
+
+            if (i2 >= 0 && j2 >= 0 && i2 < p->width && j2 < p->height &&
+                floor_near(p, j2 * p->width + i2, (int)y, &d) >= 0 && d + (abs(di) + abs(dj)) * 256 < 2400) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* the floor nearest (x, z) within FIT_REACH cells and FIT_CLIMB of height y: 0 and its place, or -1 */
+#define FIT_REACH 16
+#define FIT_CLIMB 3072
+static int nearest_floor(const PortAutomapPlan *p, float x, int y, float z, float *ox, int *oy, float *oz) {
+    float best = 1e30f;
+    int di, dj, found = -1;
+
+    for (dj = -FIT_REACH; dj <= FIT_REACH; dj++) {
+        for (di = -FIT_REACH; di <= FIT_REACH; di++) {
+            float px = x + (float)di * PORT_AUTOMAP_CELL, pz = z + (float)dj * PORT_AUTOMAP_CELL;
+            long c = amap_plan_cell(p, px, pz);
+            const PortAutomapLayer *l;
+            int n;
+
+            if (c < 0) {
+                continue;
+            }
+            l = &p->layers[c * PORT_AUTOMAP_LAYERS];
+            for (n = 0; n < PORT_AUTOMAP_LAYERS && l[n].y != PORT_AUTOMAP_NO_Y; n++) {
+                float d = sqrtf((float)(di * di + dj * dj)) * PORT_AUTOMAP_CELL + 0.5f * (float)abs(l[n].y - y);
+
+                if (abs(l[n].y - y) <= FIT_CLIMB && d < best) {
+                    best = d;
+                    *ox = px;
+                    *oz = pz;
+                    *oy = l[n].y;
+                    found = 0;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *things, const PortAutomapPlan *plan) {
+    int i, turned = 0;
+
+    if (plan == NULL || plan->layers == NULL) {
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        PortAutomapMarker *m = &list[i];
+        const PortAutomapThing *t = &things[m->thing];
+        AmapDoorSpan span;
+        float x, z;
+        int y;
+
+        if (m->source != PORT_AUTOMAP_THING_OBJECT) {
+            continue;
+        }
+        if (t->kind == KIND_PASSAGE && !has_floor(plan, m->x, m->y, m->z) &&
+            passage_floor(plan, m->x, m->z, t->y, &x, &y, &z) == 0) {
+            /* (its marker is at its cell's middle: often in the rock beside the passage that runs through it) */
+            m->x = x;
+            m->y = (float)y;
+            m->z = z;
+        } else if (m->length > 0.0f && amap_door_span(plan, (float)t->x, t->y, (float)t->z, t->yaw, &span) == 0) {
+            m->x = span.x;
+            m->y = (float)span.y;
+            m->z = span.z;
+            m->angle = span.angle;
+            m->length = span.length < AMAP_DOOR_MIN ? AMAP_DOOR_MIN : span.length > AMAP_DOOR_MAX ? AMAP_DOOR_MAX
+                                                                                                  : span.length;
+            turned += span.turned;
+            continue;
+        }
+        /* any other object off the floors it is reached from (a warp in the rock at a passage's end, a gate set in
+         * its wall, a door with no doorway found): at the nearest floor, 16 cells (a block) away at most */
+        if (!has_floor(plan, m->x, m->y, m->z) && nearest_floor(plan, m->x, (int)m->y, m->z, &x, &y, &z) == 0) {
+            m->x = x;
+            m->y = (float)y;
+            m->z = z;
+        }
+    }
+    return turned;
 }

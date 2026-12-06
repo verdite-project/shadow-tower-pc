@@ -577,3 +577,151 @@ void amap_plan_counts(const PortAutomapPlan *p, int *floor_cells, int *layers, i
         *floor_cells += open;
     }
 }
+
+/* ---- A door's span (amap_door_span) ------------------------------------------------------------------------------
+ * A shut door's map blocks have no floor in its doorway (the part swapped in when it opens has): on the plan a shut
+ * door is a gap of three or four cells with no floor, between the floors of its two sides. The door stands in the gap
+ * (its object's place is in it, often at the block's corner), across the way through it. An open door's doorway has
+ * a floor: then the door spans the narrower open run through its place. */
+
+#define SPAN_STEP 64.0f    /* the doorway is measured in steps of this */
+#define SPAN_GAP 2048.0f   /* a side's floor at most this far from the door's place */
+#define SPAN_REACH 4096.0f /* a run at most this far each way */
+#define SPAN_CLIMB 1536    /* a floor this near the door's height is one of its sides' (a side may be a step up) */
+
+/* the floor at (x, z) within SPAN_CLIMB of y (walls and all: a passage's edge cells have walls), nearest y; NO_Y */
+static int floor_at(const PortAutomapPlan *p, float x, float z, int y) {
+    long c = amap_plan_cell(p, x, z);
+    const PortAutomapLayer *l;
+    int n, best = PORT_AUTOMAP_NO_Y;
+
+    if (c < 0) {
+        return PORT_AUTOMAP_NO_Y;
+    }
+    l = &p->layers[c * PORT_AUTOMAP_LAYERS];
+    for (n = 0; n < PORT_AUTOMAP_LAYERS && l[n].y != PORT_AUTOMAP_NO_Y; n++) {
+        if (abs(l[n].y - y) <= SPAN_CLIMB && (best == PORT_AUTOMAP_NO_Y || abs(l[n].y - y) < abs(best - y))) {
+            best = l[n].y;
+        }
+    }
+    return best;
+}
+
+/* how far the floor runs from (x, z) along (dx, dz) both ways, within SPAN_REACH, staying near the height y0 */
+static float floor_run(const PortAutomapPlan *p, float x, float z, int y0, float dx, float dz, float *lo, float *hi) {
+    float t;
+    int y;
+
+    for (t = 0.0f, y = y0; t + SPAN_STEP <= SPAN_REACH; t += SPAN_STEP) {
+        int y2 = floor_at(p, x + dx * (t + SPAN_STEP), z + dz * (t + SPAN_STEP), y);
+
+        if (y2 == PORT_AUTOMAP_NO_Y || abs(y2 - y) > 256) {
+            break;
+        }
+        y = y2;
+    }
+    *hi = t;
+    for (t = 0.0f, y = y0; t - SPAN_STEP >= -SPAN_REACH; t -= SPAN_STEP) {
+        int y2 = floor_at(p, x + dx * (t - SPAN_STEP), z + dz * (t - SPAN_STEP), y);
+
+        if (y2 == PORT_AUTOMAP_NO_Y || abs(y2 - y) > 256) {
+            break;
+        }
+        y = y2;
+    }
+    *lo = t;
+    return *hi - *lo;
+}
+
+/* the first floor from (x, z) along (dx, dz) within SPAN_GAP: its distance (and floor), or -1 */
+static float side_floor(const PortAutomapPlan *p, float x, float z, int y, float dx, float dz, int *floor_y) {
+    float t;
+
+    for (t = SPAN_STEP; t <= SPAN_GAP; t += SPAN_STEP) {
+        int f = floor_at(p, x + dx * t, z + dz * t, y);
+
+        if (f != PORT_AUTOMAP_NO_Y) {
+            *floor_y = f;
+            return t;
+        }
+    }
+    return -1.0f;
+}
+
+int amap_door_span(const PortAutomapPlan *p, float x, int y, float z, int yaw, AmapDoorSpan *out) {
+    float h = (float)yaw * (6.2831853f / 4096.0f);
+    float ax[2], az[2];
+    int axis;
+
+    if (p == NULL || p->layers == NULL || amap_plan_cell(p, x, z) < 0) {
+        return -1;
+    }
+    /* the facing's line (cos h, sin h), and across it */
+    ax[0] = cosf(h);
+    az[0] = sinf(h);
+    ax[1] = -az[0];
+    az[1] = ax[0];
+    if (floor_at(p, x, z, y) == PORT_AUTOMAP_NO_Y) {
+        /* shut: the way through is the axis with a floor on both sides nearest (the gap's other axis runs along
+         * the wall the door is set in, with no floor) */
+        float best = 1e30f, near[2], far[2];
+        int fy[2][2], pass = -1, a;
+
+        for (a = 0; a < 2; a++) {
+            near[a] = side_floor(p, x, z, y, ax[a], az[a], &fy[a][0]);
+            far[a] = side_floor(p, x, z, y, -ax[a], -az[a], &fy[a][1]);
+            if (near[a] > 0.0f && far[a] > 0.0f && near[a] + far[a] < best) {
+                best = near[a] + far[a];
+                pass = a;
+            }
+        }
+        if (pass < 0) {
+            return -1;
+        }
+        {
+            /* the door: across the way through, in the gap's middle; as wide as the narrower of the two sides' floors
+             * (the passage, not the room) at the gap's edges; its floor the side's nearer the door's own height */
+            int across = 1 - pass, k;
+            float mid = 0.5f * (near[pass] - far[pass]), width = 1e30f, centre = 0.0f;
+            float cx = x + ax[pass] * mid, cz = z + az[pass] * mid;
+
+            for (k = 0; k < 2; k++) {
+                float t = k == 0 ? near[pass] : -far[pass], lo, hi, w;
+                float sx = x + ax[pass] * t, sz = z + az[pass] * t;
+
+                w = floor_run(p, sx, sz, fy[pass][k], ax[across], az[across], &lo, &hi);
+                if (w < width) {
+                    width = w;
+                    /* (its middle, as an offset across from the door's line through (cx, cz)) */
+                    centre = 0.5f * (lo + hi) + (sx - cx) * ax[across] + (sz - cz) * az[across];
+                }
+            }
+            out->x = cx + ax[across] * centre;
+            out->z = cz + az[across] * centre;
+            out->y = abs(fy[pass][0] - y) <= abs(fy[pass][1] - y) ? fy[pass][0] : fy[pass][1];
+            out->angle = h + (across == 0 ? 0.0f : 1.5707963f);
+            out->length = width + SPAN_STEP;
+            out->turned = across;
+            out->shut = 1;
+        }
+        return 0;
+    }
+    /* open: the narrower floor run through its place is across the doorway */
+    {
+        float lo[2], hi[2], w[2];
+        int f = floor_at(p, x, z, y);
+
+        for (axis = 0; axis < 2; axis++) {
+            w[axis] = floor_run(p, x, z, f, ax[axis], az[axis], &lo[axis], &hi[axis]);
+        }
+        axis = w[0] <= w[1] ? 0 : 1;
+        out->x = x + ax[axis] * 0.5f * (lo[axis] + hi[axis]);
+        out->z = z + az[axis] * 0.5f * (lo[axis] + hi[axis]);
+        out->y = f;
+        out->angle = h + (axis == 0 ? 0.0f : 1.5707963f);
+        out->length = w[axis] + SPAN_STEP;
+        out->turned = axis;
+        out->shut = 0;
+    }
+    return 0;
+}

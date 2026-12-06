@@ -6,11 +6,13 @@
  * groups and the script's map blocks. Run from test_plan.c's main. The names and hints are the test's own, not the
  * game's.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "automap_markers.h"
+#include "automap_plan.h"
 
 static int failures;
 
@@ -345,12 +347,122 @@ static void test_secret_blocks(void) {
     CHECK(n == 0, "an unused record: none");
 }
 
+/* M7: a lamp's flame (area 1's objects 15-21: type 29, kind 50, params 7f fe ff ff ...: mode 0xfe) is a gate that only
+ * animates: no marker; so the other looping modes; a gate of any other mode is one */
+static void test_scenery_gates(void) {
+    PortAutomapThing t = object(50, 255, 4);
+    PortAutomapMarker m;
+    int n;
+
+    t.mode = 0xfe;
+    CHECK(!amap_object_marked(50, 0xfe) && !amap_object_marked(50, 0xfd) && !amap_object_marked(50, 0xfb) &&
+              !amap_object_marked(51, 0xfe), "the looping gates are scenery");
+    m = one(t, 1, 1, &n);
+    CHECK(n == 0, "a lamp's flame: no marker (%d: %s)", n, n ? m.text : "");
+    t.mode = 0x1c;
+    t.state = 0;
+    m = one(t, 0, 0, &n);
+    CHECK(n == 1 && strcmp(m.text, "Gate") == 0, "a gate that opens: %d", n);
+    CHECK(amap_object_marked(50, 0xf8) && amap_object_marked(50, 249) && amap_object_marked(52, 0xfe) &&
+              amap_object_marked(0, 0xfe) && amap_object_marked(224, 0) && !amap_object_marked(236, 0) &&
+              !amap_object_marked(254, 0), "the other kinds and modes");
+}
+
+/* a plan of 32 x 16 cells: a corridor along x (cells 0-11, rows 5-10, its edges walls) 640 over a room (cells 16-31),
+ * and between them the gap a shut door's blocks leave (cells 12-15: no floor), as area 1's object 9 has it */
+static void doorway_plan(PortAutomapPlan *p) {
+    int c;
+
+    memset(p, 0, sizeof *p);
+    p->width = 32;
+    p->height = 16;
+    p->layers = malloc(32 * 16 * PORT_AUTOMAP_LAYERS * sizeof *p->layers);
+    p->seen = calloc(32 * 16, 1);
+    for (c = 0; c < 32 * 16 * PORT_AUTOMAP_LAYERS; c++) {
+        p->layers[c].y = PORT_AUTOMAP_NO_Y;
+        p->layers[c].flags = 0;
+    }
+    for (c = 0; c < 32 * 16; c++) {
+        int i = c % 32, j = c / 32;
+        PortAutomapLayer *l = &p->layers[c * PORT_AUTOMAP_LAYERS];
+
+        if (i < 12 && j >= 5 && j <= 10) {
+            l->y = -640;
+            l->flags = j == 5 || j == 10 ? PORT_AUTOMAP_WALL : 0;
+            p->seen[c] = 1; /* (the player has walked the corridor, not the room) */
+        } else if (i >= 16) {
+            l->y = 0;
+        }
+    }
+}
+
+/* M7: a door is drawn across the doorway it stands in, not across its facing (this door's model faces along its way:
+ * yaw 0 says along x), as wide as the corridor, on a floor of its sides, and seen from the corridor */
+static void test_doorway(void) {
+    PortAutomapPlan p;
+    PortAutomapThing t = object(0, 255, 0);
+    PortAutomapMarker m[1];
+    AmapDoorSpan span;
+    int n;
+
+    doorway_plan(&p);
+    t.x = 4000; /* (in the gap, at its room side: the block's corner) */
+    t.y = 0;
+    t.z = 2048;
+    t.yaw = 0;
+    CHECK(amap_door_span(&p, 4000.0f, 0, 2048.0f, 0, &span) == 0, "the doorway found");
+    CHECK(span.shut && span.turned && fabsf(span.angle - 1.5707963f) < 0.01f, "across the corridor: %.2f",
+        (double)span.angle);
+    CHECK(fabsf(span.x - 3584.0f) < 80.0f && fabsf(span.z - 2048.0f) < 200.0f, "in the gap's middle: %.0f %.0f",
+        (double)span.x, (double)span.z);
+    CHECK(fabsf(span.length - 1536.0f) < 130.0f, "as wide as the corridor, not the room: %.0f", (double)span.length);
+    n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
+    CHECK(n == 1 && fabsf(m[0].angle) < 0.01f, "the facing's line, before fitting");
+    CHECK(amap_markers_fit(m, n, &t, &p) == 1 && fabsf(m[0].angle - 1.5707963f) < 0.01f, "fitted: turned");
+    n = amap_markers_place(m, n, &p, 0);
+    CHECK(n == 1, "seen from the corridor (its floor 640 over the door's own height)");
+    /* the old rule: its own place and y, with the room not seen, is not shown */
+    m[0].x = 4000.0f;
+    m[0].y = 0.0f;
+    m[0].z = 2048.0f;
+    m[0].length = 0.0f;
+    CHECK(amap_markers_place(m, 1, &p, 0) == 0, "(at the object's own place it was not)");
+    free(p.layers);
+    free(p.seen);
+}
+
+/* M7: a passage's marker at its cell's middle, where the cell has no floor, goes to the cell's floor nearest it */
+static void test_passage_fit(void) {
+    PortAutomapPlan p;
+    PortAutomapThing t = object(224, 255, 0);
+    PortAutomapMarker m[1];
+    int n;
+
+    doorway_plan(&p);
+    t.lock = 7;
+    t.x = 0; /* the cell (0, 0): its middle (2048, 2048) is in the corridor; move it into the gap's rock */
+    t.z = 0;
+    t.y = -640;
+    n = amap_markers_build(&t, 1, 1, &names, 0, m, 1);
+    m[0].x = 3200.0f;
+    m[0].z = 3584.0f;
+    CHECK(n == 1 && m[0].kind == PORT_AUTOMAP_MARK_EXIT, "a way out");
+    amap_markers_fit(m, n, &t, &p);
+    CHECK(amap_plan_cell(&p, m[0].x, m[0].z) >= 0 && m[0].y == -640.0f && m[0].z <= 2816.0f,
+        "on the corridor's floor: %.0f %.0f %.0f", (double)m[0].x, (double)m[0].y, (double)m[0].z);
+    free(p.layers);
+    free(p.seen);
+}
+
 int test_markers_run(void) {
     test_objects();
     test_items_and_creatures();
     test_place();
     test_cheats();
     test_secret_blocks();
+    test_scenery_gates();
+    test_doorway();
+    test_passage_fit();
     if (failures == 0) {
         printf("automap markers: all tests passed\n");
     }

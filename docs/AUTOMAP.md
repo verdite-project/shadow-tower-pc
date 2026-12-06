@@ -270,7 +270,7 @@ markers and their labels, then places them on the plan.
 |---|---|---|
 | door (a line across its way) | table B kinds 0 and 1, `params.door.lock` 255 | "Door", "Open" while it stands open (state 1, 2 or 255) |
 | locked door (red) | the same, any other lock | "Locked door" and "Key: <item lock + 272>", "Opens from one side only (its front / back)" (251 / 252), "Opened from elsewhere" (the group locks 0xf0-0xf3), "No key opens it" (254) |
-| gate (a barred square) | kinds 50 and 51 | as a door, "Gate"; kind 52 "Opens and shuts others with it" |
+| gate (a barred square) | kinds 50 and 51, but not the modes that only animate (below); kind 52 | as a door, "Gate"; kind 52 "Opens and shuts others with it" |
 | way out (a white diamond) | warps 237 (the event button) and 239 (walked into): `params.b[0]`; passages 224 (`objects_update`: entering the object's cell loads `params.b[5]`) | "To <the area's name>" (`st_names_area`), how it is used; on the full map the name is written beside it. A passage to its own area: "A passage within this area" |
 | save point (cyan) | kind 14 | "Save point" |
 | healing point (a green cross) | kind 226 | "Healing point" |
@@ -284,14 +284,41 @@ markers and their labels, then places them on the plan.
 - **The object's kind** is its type record's (`vis_table_b.types[type].kind`), as `player_examine` reads it.
   `objects_load` leaves the entry's own kind at NONE for the kinds it hands to the area's `load_object` hook, a
   healing point among them.
+- **Gates that only animate are scenery (M7).** `objects_load` starts a gate (kinds 50, 51) of `params.door.mode`
+  0xfe, 0xfd or 0xfb in a loop of its animation (states 4; 5-6, timed by the world's tint; 9-10, at random) that
+  `objects_update` never leaves and `player_examine` / `object_try_key` never open (they open a gate at rest, state 0,
+  or waiting, 7). The lamps' flames are such gates (area 1's objects 15-21: type 29, mode 0xfe, each on a pillar,
+  type 6, kind NONE): no marker (`amap_object_marked`, both the live and the disc readers). 219 objects over 16 areas
+  (the census below). Mode 0xf8 (state 11, opened by an area's script: state 12) is a gate.
 - **A gate's span is not known.** Gates stand in alcoves and side openings, often 512 past their block, and do not
-  swap the map blocks, so they are an icon at their place. A door (kinds 0 and 1) is a line 1536 long (a corridor's
-  width) across the way it faces (facing (x, z) = (-sin h, cos h), so along (cos h, sin h)), through its position.
+  swap the map blocks, so they are an icon at their place.
+- **A door is drawn across its doorway (M7).** A door's yaw is its model's, and some models face along their way
+  (area 1's objects 7 and 9; 15 doors over 10 areas): a line across the facing (along (cos h, sin h)) ran along their
+  corridor and read as no door. And a door's y is its model's origin, as much as a floor's height off its way (area
+  1's object 5: 640 under the corridor it closes), so the fog never showed it. The door is now fitted to the plan
+  (`amap_door_span`, `amap_markers_fit`): a shut door's blocks have no floor in its doorway, so on the plan it is a gap
+  of 3-4 cells between the floors of its two sides, its place in the gap. The way through is the axis (of the facing's
+  line and across it) with a floor on both sides nearest; the door spans across it, in the gap's middle, as wide as the
+  narrower side's floor (the passage, not the room: 768-3072), on the floor of the side nearer its height, and is
+  placed within 4 cells (its sides are beyond the gap). An open door spans the narrower floor run through its place.
+  A door with no doorway found (area 8's object 9, area 27's object 19) keeps its facing, 1536 long.
+- **Markers off every floor (M7).** A passage's marker is its cell's middle, often in the rock beside the passage
+  that runs through the cell: it goes to the floor of its cell nearest the middle. Any other object with no floor in
+  reach (a warp past a corridor's end, a gate set in its wall) goes to the nearest floor within a block (3072 up or
+  down). Area 1's way to the Shadow Tower (object 31, the event button at the end of the T hallway's door) was never
+  shown before.
 - **The live state.** A door's lock and state are the game's own (`object_try_key`, the examine code and
   `area_restore_snapshot` set the lock to 255 and the state to 255), so a door unlocked or opened turns into an
   unlocked or open door at once. An item picked up and a creature killed leave the map.
-- **The fog.** A marker is placed on the floor under it (the nearest within 2 cells, under it or a little over), and
-  shown only once the player has seen a floor within 2 cells of it. The `reveal` cheat shows them all.
+- **The fog.** A marker is placed on the floor under it (the nearest within 2 cells, under it or a little over; a
+  door within 4), and shown only once the player has seen a floor that near it. The `reveal` cheat shows them all.
+- **The census (M7).** The dump (`--automap-dump`, the `automap_dump` test) audits each area off the disc on its plan
+  with every floor seen: each door fitted to its doorway (the ones turned from their facing and the ones with no
+  doorway listed), every marker shown (a door never shown fails the run; a gate, way out or stone listed), the gates
+  that only animate listed, and the other kinds not marked counted. On the retail disc every marker is shown but
+  area 20's two passages 99 and 100 (no floor within a block of their cell) and some of the stairwell's ways (areas 0,
+  40, 41: no map yet, the title only). Not marked: kind 236 (sound sources), 254 (areas 26, 27: examined, state 0 to 1), 2, 3, 5 (area
+  20), 7 (area 37).
 - **Levels.** A marker on another level than the one shown is drawn faint (its cell, or one beside it, does not show
   the slice at its height).
 - **Doors redraw the map.** A door that opens or shuts swaps its map blocks' parts. The layout hash changes, and the

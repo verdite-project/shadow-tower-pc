@@ -102,14 +102,23 @@ typedef struct {
                                kind still a marked one); a creature: waiting to spawn (CREATURE_STATE_WAITING) */
     unsigned short drops[3]; /* a creature: the items it may drop, not collected yet (0xffff none) */
     unsigned char drop_chances[3]; /* their percent chances */
+    int mode;               /* a door or gate: params.door.mode (how it opens; a gate's 0xfe, 0xfd, 0xfb: scenery) */
 } PortAutomapThing;
 #define PORT_AUTOMAP_THINGS (240 + 64 + 64)
 /* (game side, host stack) the tables' live entries into out (at most max): their count. Call only when
  * st_automap_read found the game ready */
 int st_automap_read_things(PortAutomapThing *out, int max);
+/* (port/automap/automap_markers.c, pure; both sides) whether the map marks a table B object of this kind (its type
+ * record's) and params.door.mode: doors, gates, save and healing points, message stones, warps and passages, but not a
+ * gate the game only animates (objects_load starts a gate of mode 0xfe, 0xfd or 0xfb in a loop player_examine never
+ * opens: a lamp's flame) */
+int amap_object_marked(int kind, int mode);
 /* (game side) the marked objects of `area` off the disc (FDAT.T member area * 10 + 3), as at a first visit; their
  * count, or -1 */
 int st_automap_disc_things(int area, PortAutomapThing *out, int max);
+/* (game side; the dump's census) the objects of `area` off the disc the map does not mark: their kind, mode, and type
+ * (in arg); their count, or -1 */
+int st_automap_disc_unmarked(int area, PortAutomapThing *out, int max);
 /* ---- Another area, off the disc, as the player would find it on entering it (the map browser and the Tower view,
  * M5; game/st_automap.c, read only) ---------------------------------------------------------------------------- */
 typedef struct {

@@ -36,6 +36,22 @@ long amap_plan_cell(const PortAutomapPlan *plan, float x, float z);
 /* the counts docs/AUTOMAP.md and the dump test check: cells with a floor layer, layers, wall-flagged layers */
 void amap_plan_counts(const PortAutomapPlan *plan, int *floor_cells, int *layers, int *wall_layers);
 
+/* a door's span on the plan: the doorway it stands in, from its place (x, y, z: the object's) and its facing (yaw:
+ * the line along (cos, sin)). A shut door's blocks have no floor in its doorway: a gap between the floors of its two
+ * sides, the door across the way through it, as wide as the passage. An open door spans the narrower floor run
+ * through its place. Its middle, the floor of its side nearer its height, the way it spans (radians, 0 along +x,
+ * toward +z), its length, whether that is across the facing's line (1: its model faces along its way), shut */
+typedef struct {
+    float x, z;
+    int y;
+    float angle;
+    float length;
+    int turned;
+    int shut;
+} AmapDoorSpan;
+/* 0, or -1 when no doorway is found there */
+int amap_door_span(const PortAutomapPlan *plan, float x, int y, float z, int yaw, AmapDoorSpan *out);
+
 #ifdef __cplusplus
 }
 #endif

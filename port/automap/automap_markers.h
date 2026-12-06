@@ -30,7 +30,9 @@ typedef struct {
 #define AMAP_CHEAT_HINTS 8     /* the guide's hints (and what they are for, cheat or not) */
 #define AMAP_CHEAT_IDS 16      /* "(object #N in area A)": the guide's key */
 
-#define AMAP_DOOR_WIDTH 1536.0f /* a door's width on the map: a corridor's */
+#define AMAP_DOOR_WIDTH 1536.0f /* a door's width on the map: a corridor's (with no doorway measured) */
+#define AMAP_DOOR_MIN 768.0f    /* the width of a doorway measured on the plan: at least, at most */
+#define AMAP_DOOR_MAX 3072.0f
 
 /* the markers of `n` things of area `here` into out (at most max): their count. Creatures only with the creatures
  * cheat (people, who talk, always while they are there); items hidden until their gate opens only with the items
@@ -41,6 +43,12 @@ int amap_markers_build(const PortAutomapThing *things, int n, int here, const Am
 /* the secrets cheat's markers that are not table entries: the map blocks an area's script swaps (records: the area's
  * 512 map blocks); their count */
 int amap_markers_secrets(int area, const unsigned char *records, int cheats, PortAutomapMarker *out, int max);
+
+/* the markers (made by amap_markers_build from `things`) fitted to the plan before they are placed: a door across the
+ * doorway it stands in (amap_door_span: its middle, its floor, its width), rather than across its facing (some door
+ * models face along their way; a shut door's doorway is a gap with no floor, its place in it); a passage at the floor
+ * of its cell nearest the cell's middle when the middle has none. The doors turned from their facing */
+int amap_markers_fit(PortAutomapMarker *list, int n, const PortAutomapThing *things, const PortAutomapPlan *plan);
 
 /* places the markers on the plan: each gets the floor under it (y), and is kept only when the player has seen
  * a floor near it (or with reveal); the list is compacted, its new count returned */

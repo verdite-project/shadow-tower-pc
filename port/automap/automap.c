@@ -334,6 +334,7 @@ static void update_markers(const PortAutomapGame *g) {
     char line[256];
 
     marker_count = amap_markers_build(things, n, g->area, &game_names, cheats_now(), markers, PORT_AUTOMAP_THINGS);
+    amap_markers_fit(markers, marker_count, things, port_automap_plan());
     marker_count += amap_markers_secrets(g->area, g->records, cheats_now(), markers + marker_count,
         PORT_AUTOMAP_THINGS - marker_count);
     marker_count = amap_markers_place(markers, marker_count, port_automap_plan(), port_automap.reveal);
@@ -450,7 +451,82 @@ static const char *first_text_line(const char *text) {
     return line;
 }
 
-static int disc_census(int area, char *line, size_t size) {
+/* the census's door and gate audit, on the area's plan with every floor seen: each door is put across its doorway
+ * (one with no doorway found keeps its facing; one turned from its facing is logged: both listed), and each door must be
+ * shown once the floors near it are seen (one never shown fails it: the bug of a door whose y is its model's origin,
+ * a floor's height off its way); the gates the game only animates (no marker) and the other kinds not marked are
+ * listed */
+static int door_audit(int area, const PortAutomapThing *list, PortAutomapMarker *marks, int count,
+    PortAutomapPlan *plan) {
+    static PortAutomapThing unmarked[240];
+    static PortAutomapMarker before[PORT_AUTOMAP_THINGS], shown[PORT_AUTOMAP_THINGS];
+    int i, k, doors = 0, turned, scenery = 0, others = 0, u, bad = 0, kept;
+    char kinds[160];
+    size_t at = 0;
+
+    memcpy(before, marks, sizeof marks[0] * (size_t)count);
+    turned = amap_markers_fit(marks, count, list, plan);
+    for (i = 0; i < count; i++) {
+        const PortAutomapThing *t = &list[marks[i].thing];
+
+        if (marks[i].length <= 0.0f) {
+            continue;
+        }
+        doors++;
+        if (marks[i].angle == before[i].angle && marks[i].x == before[i].x && marks[i].z == before[i].z &&
+            marks[i].length == before[i].length) {
+            port_log("[automap] area %02d: door object #%d at %d %d %d has no doorway on the plan: its facing kept\n",
+                area, t->index, t->x, t->y, t->z);
+        } else if (fabsf(marks[i].angle - before[i].angle) > 0.7853982f) {
+            port_log("[automap] area %02d: door object #%d (yaw %d) is turned across its doorway, %.0f long\n", area,
+                t->index, t->yaw, (double)marks[i].length);
+        }
+    }
+    /* every marker shown with the whole area seen */
+    memset(plan->seen, 0xff, (size_t)plan->width * (size_t)plan->height);
+    memcpy(shown, marks, sizeof marks[0] * (size_t)count);
+    kept = amap_markers_place(shown, count, plan, 0);
+    for (i = 0, k = 0; i < count; i++) {
+        if (k < kept && shown[k].thing == marks[i].thing) {
+            k++;
+            continue;
+        }
+        port_log("[automap] area %02d: the marker of object #%d (%s) is never shown: no floor near it (at %.0f %.0f "
+                 "%.0f)%s\n", area, marks[i].index, first_text_line(marks[i].text), (double)marks[i].x,
+            (double)marks[i].y, (double)marks[i].z, area_has_map(area) ? "" : " (an area without a map)");
+        /* (a door the player cannot find on the map is the bug this census is for: it fails; a gate, a way out or a
+         * stone out of every floor's reach is logged) */
+        bad |= area_has_map(area) && list[marks[i].thing].kind <= 1;
+    }
+    memset(plan->seen, 0, (size_t)plan->width * (size_t)plan->height);
+    u = st_automap_disc_unmarked(area, unmarked, 240);
+    for (i = 0; i < u; i++) {
+        const PortAutomapThing *t = &unmarked[i];
+
+        if (t->kind == 50 || t->kind == 51) {
+            port_log("[automap] area %02d: object #%d (type %d, kind %d, mode 0x%02x) only animates: scenery, no "
+                     "marker\n", area, t->index, t->arg, t->kind, t->mode);
+            scenery++;
+        } else {
+            int seen = 0;
+
+            for (k = 0; k < i; k++) {
+                seen |= unmarked[k].kind == t->kind;
+            }
+            if (!seen && at + 8 < sizeof kinds) {
+                at += (size_t)snprintf(kinds + at, sizeof kinds - at, "%s%d", at ? " " : "", t->kind);
+            }
+            others++;
+        }
+    }
+    kinds[at] = 0;
+    port_log("[automap] area %02d doors: %d, %d turned across their doorway; %d markers shown of %d with the area seen; "
+             "%d scenery gates; %d other objects not marked (kinds %s)\n", area, doors, turned, kept, count, scenery,
+        others, at ? kinds : "none");
+    return bad;
+}
+
+static int disc_census(int area, char *line, size_t size, PortAutomapPlan *plan) {
     static PortAutomapThing list[PORT_AUTOMAP_THINGS];
     static PortAutomapMarker marks[PORT_AUTOMAP_THINGS];
     int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count, i, bad = 0;
@@ -466,6 +542,7 @@ static int disc_census(int area, char *line, size_t size) {
         port_log("[automap] area %02d: %d marked objects, %d markers\n", area, n, count);
         bad = 1;
     }
+    bad |= door_audit(area, list, marks, count, plan);
     for (i = 0; i < count; i++) {
         const char *name;
 
@@ -520,7 +597,7 @@ static int dump_area(int area, unsigned char *records, unsigned char *collision,
     if (area >= 0 && area < 48) {
         disc_floor_cells[area] = floor_cells;
     }
-    marks_ok = disc_census(area, marks, sizeof marks);
+    marks_ok = disc_census(area, marks, sizeof marks, &plan);
     snprintf(path, sizeof path, "%s/area_%02d.png", dump_dir, area);
     if (write_picture(&plan, path, mark) != 0) {
         port_log("[automap] cannot write %s\n", path);
@@ -976,6 +1053,7 @@ static int browse_build(const BrowseStop *s) {
     n = st_automap_browse_things(s->area, browse_list, PORT_AUTOMAP_THINGS);
     count = amap_markers_build(browse_list, n < 0 ? 0 : n, s->area, &game_names, cheats_now(), browse_marks,
         PORT_AUTOMAP_THINGS);
+    amap_markers_fit(browse_marks, count, browse_list, &browse_plan_);
     count += amap_markers_secrets(s->area, browse_records, cheats_now(), browse_marks + count,
         PORT_AUTOMAP_THINGS - count);
     /* the markers the player has seen (all with the reveal cheat); a way into another area can be clicked */
