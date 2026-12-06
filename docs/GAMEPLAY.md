@@ -64,6 +64,7 @@ unlocked and opening and the key kept; the area's locks and keys are exactly tho
 or without the key, the door stays locked.
 
 `--auto-key-test STEP[,...]` (tests only) takes steps in play, in order, each at or after its vblank:
-`V:warp:AREA:X:Y:Z:YAW`, `V:give:ITEM` (`item_add`), `V:drop:ITEM`, `V:use:ITEM` (`item_use`, as the item menu)
-and `V:report` (the viewer, the keys held and the area's key-locked doors, gates and mechanisms, logged as
-`[autokey] report:` lines).
+`V:warp:AREA:X:Y:Z:YAW`, `V:give:ITEM` (`item_add`), `V:drop:ITEM`, `V:use:ITEM` (`item_use`, as the item menu),
+`V:report` (the viewer, the keys held and the area's key-locked doors, gates and mechanisms, logged as
+`[autokey] report:` lines) and `V:equip:SLOT:ITEM` (a hand or reserve, `EQUIP_SLOT_*` 3, 4, 16 or 17, holds the
+item, 65535 for none, its model loaded with `player_load_equipment_model`: the swap keys' test, docs/CONTROLS.md).

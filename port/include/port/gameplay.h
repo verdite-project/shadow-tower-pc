@@ -27,8 +27,11 @@ int port_auto_key_last(void);
  *   V:drop:ID              none of the item left
  *   V:use:ID               item_use(ID), the call the item menu makes when the item is chosen
  *   V:report               log the viewer, the keys held and every key-locked door, gate and mechanism of the area
+ *   V:equip:SLOT:ID        a hand or reserve (EQUIP_SLOT_* 3, 4, 16, 17) holds item ID (65535: none), its model
+ *                          loaded as a new game loads the right hand's (the swap keys' test, docs/CONTROLS.md)
  */
-enum { PORT_AUTO_KEY_WARP, PORT_AUTO_KEY_GIVE, PORT_AUTO_KEY_DROP, PORT_AUTO_KEY_USE, PORT_AUTO_KEY_REPORT };
+enum { PORT_AUTO_KEY_WARP, PORT_AUTO_KEY_GIVE, PORT_AUTO_KEY_DROP, PORT_AUTO_KEY_USE, PORT_AUTO_KEY_REPORT,
+    PORT_AUTO_KEY_EQUIP };
 typedef struct {
     unsigned int vblank;
     int op;

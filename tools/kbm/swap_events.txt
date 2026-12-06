@@ -1,0 +1,24 @@
+# The headless swap-keys test (CMakeLists.txt, kbm_swap; docs/CONTROLS.md): from area 0's start (--skip-frontend),
+# with a LONG SWORD in the right reserve, a SMALL SHIELD in the left hand and a BUCKLER in its reserve
+# (--auto-key-test equip steps at 250):
+# G swaps the right hand with its reserve, the wheel up swaps it back, T and the wheel down swap the left hand;
+# G pressed just after an attack (Space) waits for the swing and the combination window, then swaps; in the main
+# menu G does nothing.
+300 key down G
+304 key up G
+360 wheel up
+420 key down T
+424 key up T
+480 wheel down
+540 key down Space
+543 key up Space
+546 key down G
+550 key up G
+700 key down Escape
+704 key up Escape
+760 key down G
+764 key up G
+800 key down Escape
+804 key up Escape
+900 key down G
+904 key up G

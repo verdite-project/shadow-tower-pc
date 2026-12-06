@@ -38,6 +38,8 @@ enum {
     PORT_ACT_LEFT_HAND,    /* left hand (SQUARE) */
     PORT_ACT_CAST_RIGHT,   /* right hand's magic: CIRCLE, then TRIANGLE once the game has seen CIRCLE */
     PORT_ACT_CAST_LEFT,    /* left hand's magic: CIRCLE, then SQUARE */
+    PORT_ACT_SWAP_RIGHT,   /* right hand <-> its reserve: CROSS, then TRIANGLE (pad_read's PAD_COMBO_SWAP_RIGHT) */
+    PORT_ACT_SWAP_LEFT,    /* left hand <-> its reserve: CROSS, then SQUARE */
     PORT_ACT_INTERACT,     /* examine, take, use, talk; confirm (CROSS) */
     PORT_ACT_QUICK_ITEMS,  /* the quick items; cancel (CIRCLE) */
     PORT_ACT_MENU,         /* the menu (SELECT); out of play back (CIRCLE) */
@@ -144,6 +146,12 @@ void port_controls_applied(int yaw, int pitch, int view_yaw, int view_pitch);
 unsigned int st_controls_game_button(int pad_action);
 unsigned int st_controls_game_held(void);
 int st_controls_menu_open(void);
+/* (game side, for the host's combination keys) pad_read's combination window is open (pad_state.combo_timer:
+ * a hand, event or magic/menu button was pressed in the last combo_window vblanks, so the next such press would
+ * end it), and a hand's action is under way (viewer.action_timers.word != -1: player_update_hands swaps no
+ * hand then) */
+int st_controls_combo_open(void);
+int st_controls_hands_busy(void);
 /* (game side) --kbm-log: one line per player_update_look */
 extern int port_controls_log;
 

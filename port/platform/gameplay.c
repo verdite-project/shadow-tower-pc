@@ -31,6 +31,12 @@ static int parse_step(const char *text, PortAutoKeyStep *s) {
         s->op = op[0] == 'g' ? PORT_AUTO_KEY_GIVE : op[0] == 'd' ? PORT_AUTO_KEY_DROP : PORT_AUTO_KEY_USE;
         return sscanf(text, ":%d", &s->arg[0]) == 1 && s->arg[0] >= 0 && s->arg[0] < 314 ? 0 : -1;
     }
+    if (strcmp(op, "equip") == 0) {
+        s->op = PORT_AUTO_KEY_EQUIP;
+        return sscanf(text, ":%d:%d", &s->arg[0], &s->arg[1]) == 2 &&
+                (s->arg[0] == 3 || s->arg[0] == 4 || s->arg[0] == 16 || s->arg[0] == 17) &&
+                ((s->arg[1] >= 0 && s->arg[1] < 314) || s->arg[1] == 65535) ? 0 : -1;
+    }
     if (strcmp(op, "report") == 0) {
         s->op = PORT_AUTO_KEY_REPORT;
         return 0;
@@ -63,7 +69,8 @@ int port_auto_key_parse_option(int argc, char **argv, int *i) {
 const char *port_auto_key_usage(void) {
     return "gameplay (docs/GAMEPLAY.md):\n"
            "  --auto-key-test STEP[,...]  tests: in play, at or after vblank V and in order: V:warp:AREA:X:Y:Z:YAW,\n"
-           "                    V:give:ITEM, V:drop:ITEM, V:use:ITEM (as the item menu), V:report (the area's locks)\n";
+           "                    V:give:ITEM, V:drop:ITEM, V:use:ITEM (as the item menu), V:report (the area's locks),\n"
+           "                    V:equip:SLOT:ITEM (a hand or reserve: slot 3, 4, 16, 17)\n";
 }
 
 int port_auto_key_test_take(unsigned int vblank, PortAutoKeyStep *out) {

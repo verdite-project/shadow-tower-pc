@@ -32,6 +32,7 @@ front end, dialogue and door scenes.
 | `right_hand` | Space, Mouse Left | right hand: attack (TRIANGLE) | TRIANGLE (Mouse Left: CROSS) |
 | `left_hand` | Left Ctrl, Mouse Right | left hand (SQUARE) | SQUARE (Mouse Right: CIRCLE) |
 | `cast_right` / `cast_left` | 1, Mouse X2 / 2, Mouse X1 | a hand's magic: CIRCLE, then the hand | nothing |
+| `swap_right` / `swap_left` | G, Wheel Up / T, Wheel Down | swap the hand with its reserve: CROSS, then the hand | nothing |
 | `interact` | F, Mouse Middle | examine, take, use, talk (CROSS) | CROSS: confirm |
 | `quick_items` | X | the quick items (CIRCLE) | CIRCLE: cancel |
 | `menu` | Escape | the menu (SELECT) | CIRCLE: back |
@@ -48,6 +49,23 @@ front end, dialogue and door scenes.
 - **Magic.** Retail casts a hand's spell with CIRCLE and then the hand's button within the combination window
   (`pad_read`, `PAD_COMBO_CAST_*`). `cast_right` and `cast_left` press CIRCLE first. They add the hand once the game
   has read CIRCLE (`pad_state.held`), and hold both while the key is down.
+- **Swapping a hand with its reserve.** Retail swaps the right hand's item with the right reserve's (the left with
+  the left) with CROSS (event) and then the hand's button within the combination window (`PAD_COMBO_SWAP_*`;
+  `player_update_hands` calls `player_swap_hand_items` when no hand's action is under way and the reserve holds
+  something). `swap_right` and `swap_left` press CROSS, add the hand once the game has read CROSS, and let both go
+  once it has read the hand (a held hand would raise the shield). One press is one swap, carried through even
+  when the key is let go first (a wheel notch lasts 6 vblanks).
+- **The combination window.** `pad_read` pairs a press of a hand, CROSS or CIRCLE with the press before it if that
+  came within `combo_window` (20) vblanks. Pressed inside a window an attack, an examine or the quick items opened,
+  CROSS or CIRCLE would close that window instead of starting a combination, and would examine or open the quick
+  items. So the magic and swap keys wait for the window to close before their first press (a third of a second at
+  most), and a swap also waits for the hands' action to end (a swing) and for the game to hold neither CROSS nor
+  the hand, giving up after 90 vblanks (1.5 seconds). Press swap during an attack, and the swap comes when the
+  swing is over.
+- **Why G, T and the wheel.** They were free: no default binding, host key (F1, F2, F4 to F11, Tab) or Alt+Enter
+  uses them. G and T sit next to F (interact) and R (look up) under the left hand's index finger, G for the hand
+  swapped more often. The wheel was unbound, and weapon switching on the wheel is the PC habit; up is the right
+  hand, down the left. Out of play the swap keys and the wheel press nothing.
 - **Menus are found from the game's state.** Every screen that is not play gets the menu mapping, with no list of
   screens: a nested menu loop (the main menu and its pages, the pause screen, the memory card screens, game over,
   the end-game and save prompts) stops calling `player_update_look`, and so do the shops (`VIEWER_STATE_SHOP`),
@@ -63,7 +81,7 @@ front end, dialogue and door scenes.
   screen also flips pages with L1/R1 but moves its cursor with LEFT/RIGHT, so it keeps Z/C for its pages. A gamepad
   is unchanged everywhere.
 - **Changing modes.** A key or button held while play starts or stops is ignored until it is let go, but only if
-  its buttons differ between the two modes (A, Escape, the mouse buttons, the magic keys). The key that closed a
+  its buttons differ between the two modes (A, Escape, the mouse buttons, the magic and swap keys). The key that closed a
   menu does not act in play. A click in play does not confirm in the menu it opened. W held across a load or a
   door keeps walking, since it is UP either way.
 - **Unchanged.** Gamepads work as before (SDL's standard layout as the PS1 pad, the left stick as the d-pad), and
@@ -77,6 +95,25 @@ front end, dialogue and door scenes.
   Controls tab's help text mentions it. It is not rebindable.
 - **The Controls tab** highlights a key or button bound to more than one action (each press does both, e.g.
   interact = E with turn_right = E), with a tooltip naming the other actions.
+
+### Combinations and holds the game reads
+
+Every place the game (ST.EXE) reads two buttons together, two in a row, or a hold, and how the keyboard does it.
+The decomp's `src/game/input/pad.c` (`pad_read`) makes the combinations; the rest are in the places named.
+
+| What | Retail | Keyboard and mouse | Dedicated key |
+| --- | --- | --- | --- |
+| The main menu (`PAD_COMBO_MENU`, `player_update`) | CIRCLE twice, or SELECT | Escape (SELECT) | already: `menu` |
+| Swap a hand with its reserve (`PAD_COMBO_SWAP_*`) | CROSS, then the hand | G / T, the wheel | `swap_right`, `swap_left` (new) |
+| A hand's magic (`PAD_COMBO_CAST_*`) | CIRCLE, then the hand | 1 / 2, Mouse X2 / X1 | already: `cast_right`, `cast_left` |
+| Level the view (`player_update_look`) | L2 and R2 together | Home | already: `look_center` |
+| Guard, the weapon gauge (`player_hands.c`) | hold the hand: the shield stays up, the gauge refills only when let go | hold Left Ctrl / Space | none needed |
+| Scripted sequences, messages and warps (`objects_update.c`) | hold CROSS standing in or facing them | hold F | none needed |
+| Quick items (`player_update`, `VIEWER_STATE_QUICK_ITEM`) | CIRCLE opens (once the window has closed), the hands choose, CROSS uses, CIRCLE closes | X, Space / Left Ctrl, F, X | suggestion: a key per quick slot |
+| Arrange items as icons (`menu_main.c`) | hold R1 while choosing ARRANGE ITEMS (else the list) | hold C, then F | suggestion |
+| Scroll a list by pages (arrange items, the creature book) | hold SQUARE with UP / DOWN | hold Left Ctrl with W / S | suggestion: the wheel in menus |
+| The equipment's values (EQUIP INFO) | hold TRIANGLE | hold Space | none needed |
+| The pause screen | START | Return | already: `pause` |
 
 ## 2. Settings (`settings.ini`, `[controls]`)
 
@@ -209,7 +246,8 @@ The controls' host state (what is held, the movement waiting) is not in a save s
   the real event path. The lines are `<vblank> key down|up NAME`, `button down|up Mouse Left`, `motion DX DY`,
   `wheel up|down` and `focus lost|gained`.
 - `--kbm-log` prints one line per `player_update_look`: the vblank, the view's yaw and signed pitch, the position,
-  `pad_state.held`, and the mouse's turn this tick.
+  `pad_state.held`, and the mouse's turn this tick. Each time the hands or their reserves change it also prints
+  `[kbm] vblank V hands right R reserve RR left L reserve LR` (the item ids, 65535 for none).
 - ctest `kbm_headless` (`cmake/kbm_check.cmake`, events in `tools/kbm/kbm_events.txt`):
   - W walks (UP held, x grows 3360 in 20 ticks);
   - 100 counts right turns 170 units at the next tick, and 50 counts up looks 85 up;
@@ -225,6 +263,11 @@ The controls' host state (what is held, the movement waiting) is not in a save s
   list; there D is R1 (the list shown), S is DOWN, A is L1; Backspace goes back, where D is RIGHT again and S
   moves the cursor; Escape closes the menu and W walks. `state_kbm_menus`: a save-state round trip saved with the
   area list open.
+- `kbm_swap` (`cmake/kbm_swap_check.cmake`, events in `tools/kbm/swap_events.txt`): a LONG SWORD put in the right
+  reserve, a SMALL SHIELD in the left hand and a BUCKLER in its reserve (`--auto-key-test`'s `equip` steps), then
+  G swaps the right hand, the wheel up swaps it back, T and the wheel down do the same for the left; G pressed 6
+  vblanks after an attack swaps when the swing and the window are over, with no CROSS before; G in the main menu
+  presses nothing.
 - `kbm_input_look` (comparison build): an `--input` script's `look` lines turn the view.
 
 ## 6. Notes for later
