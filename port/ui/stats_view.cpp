@@ -1,0 +1,626 @@
+// The extended stats' panels (port/include/port/stats.h, docs/STATS.md): beside the game's item screens, what the
+// game keeps from you about the item in focus.
+//
+// - Compare: the item in focus against what is worn in its slot, as the figures would be with it on (the model,
+//   port/stats/stats_model.c, the game's own formulas: max HP and MP, the three attacks, the element attacks the
+//   damage code uses, the defences, the weight against the limit, the attributes that change).
+// - Special: what the item does that no screen shows (regeneration, double damage, drain, light, seal, its element
+//   and what that element does from this slot, the shield's figures that count only while raised), its durability
+//   and repair price. Our own words; the game's names (items, attributes, elements) come off the disc at run time
+//   (port/include/port/names.h).
+//
+// Placement: in a picture wider than 4:3 the panels sit in the side margins beside the 4:3 page (Compare right,
+// Special left; stats_side puts both on one side). In 4:3 the Stats key (I, Controls tab) shows them over the page's
+// right part. Read only: the game side (game/st_stats.c) copies what is needed at the vblank.
+#include <cfloat>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "imgui.h"
+#include "imgui_internal.h" // (FindWindowByName: one panel under the other)
+
+#include "stats_view.h"
+
+extern "C" {
+#include <port/names.h>
+#include <port/stats.h>
+#include "../stats/stats_model.h"
+void port_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern unsigned int port_vblank_count;
+}
+
+namespace {
+
+ImU32 col(int r, int g, int b, float a = 1.0f) {
+    return IM_COL32(r, g, b, (int)(a * 255.0f));
+}
+
+// the automap's labels' look (port/ui/automap_view.cpp)
+const ImVec4 c_text(240 / 255.0f, 230 / 255.0f, 210 / 255.0f, 1.0f);
+const ImVec4 c_dim(170 / 255.0f, 160 / 255.0f, 140 / 255.0f, 1.0f);
+const ImVec4 c_title(0.95f, 0.8f, 0.45f, 1.0f);
+const ImVec4 c_good(0.55f, 0.85f, 0.55f, 1.0f);
+const ImVec4 c_bad(0.95f, 0.45f, 0.4f, 1.0f);
+
+PortStatsGame game; // (big: kept here, not on the stack)
+StatsItem items[STATS_ITEMS];
+
+// --stats-shot
+std::vector<unsigned int> shot_vblanks;
+size_t shot_next;
+char shot_name[64];
+
+// --stats-log: the panel's lines, logged when they change
+std::string logged;
+std::vector<std::string> log_lines;
+
+void log_line(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void log_line(const char *format, ...) {
+    if (!port_stats_logging()) {
+        return;
+    }
+    char buf[256];
+    va_list a;
+    va_start(a, format);
+    std::vsnprintf(buf, sizeof buf, format, a);
+    va_end(a);
+    log_lines.push_back(buf);
+}
+
+// ---- the game's names (off the disc) and our labels -------------------------------------------------------------
+const char *attribute_short(int i) { // STR .. SOL (STAT.T member 1, 202..215)
+    const char *s = st_names_message(1, 202 + i);
+    static const char *const fallback[14] = {"STR", "SPD", "DEF", "BAL", "SLA", "SMH", "PIR",
+                                             "SPR", "FOC", "HAM", "PUR", "PAR", "MEL", "SOL"};
+    return s != nullptr && s[0] != 0 ? s : fallback[i];
+}
+
+const char *element_name(int e) { // FIRE .. DARK (member 0, 26..31)
+    const char *s = st_names_message(0, 26 + e);
+    static const char *const fallback[6] = {"Fire", "Cold", "Poison", "Acid", "Holy", "Dark"};
+    return s != nullptr && s[0] != 0 ? s : fallback[e];
+}
+
+const char *item_name(int id) {
+    const char *s = id >= 0 && id < STATS_ITEMS ? st_names_item(id) : nullptr;
+    return s != nullptr ? s : "?";
+}
+
+std::string weight_text(unsigned int w) {
+    unsigned int whole, tenths;
+    stats_weight_shown(w, &whole, &tenths);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%u.%u", whole, tenths);
+    return buf;
+}
+
+std::string seconds(double ticks) {
+    char buf[32];
+    double s = ticks / STATS_TICKS_PER_SECOND;
+    std::snprintf(buf, sizeof buf, s < 10.0 ? "%.1f s" : "%.0f s", s);
+    return buf;
+}
+
+// ---- the model's input from the snapshot ------------------------------------------------------------------------
+void load_items() {
+    for (int i = 0; i < STATS_ITEMS; i++) {
+        StatsItem &it = items[i];
+        std::memcpy(it.attributes, game.items[i].attributes, 14);
+        std::memcpy(it.kind, game.items[i].kind, 3);
+        std::memcpy(it.amount, game.items[i].amount, 3);
+        it.weight = game.items[i].weight;
+        it.category = game.items[i].category;
+        it.max_durability = game.items[i].max_durability;
+        it.durability = game.items[i].durability;
+        it.price = game.items[i].price;
+        it.repair_price = game.items[i].repair_price;
+    }
+}
+
+void input_from(StatsInput &in, const uint16_t *equipment) {
+    std::memset(&in, 0, sizeof in);
+    in.items = items;
+    std::memcpy(in.equipment, equipment, sizeof in.equipment);
+    std::memcpy(in.base_attributes, game.base_attributes, sizeof in.base_attributes);
+    in.status_flags = game.status_flags;
+    std::memcpy(in.spell_element_damage, game.spell_element_damage, sizeof in.spell_element_damage);
+    std::memcpy(in.prev_weapon_element_attack, game.weapon_element_attack, sizeof in.prev_weapon_element_attack);
+    in.prev_shield_element_defence = game.shield_element_defence;
+}
+
+bool is_equipment(int category) {
+    return stats_slot_for_category(category) >= 0;
+}
+
+// the equip screen's slot list rows (menu_equip_draw_slots) -> equipment slots
+const int row_slot[15] = {8, 9, 2, 10, 3, 4, 16, 17, 1, 14, 7, 0, 6, 13, 12};
+
+// ---- what is in focus -------------------------------------------------------------------------------------------
+struct Focus {
+    int item = -1;      // the item the panels are about
+    int slot = -1;      // the slot it would go to (compare), -1 none
+    bool compare = false;
+    bool take_off = false; // the equip list's "none": the slot emptied
+    const char *where = "";
+};
+
+Focus focus_now() {
+    Focus f;
+    const PortStatsGame &g = game;
+    switch (g.screen) {
+    case PORT_FOCUS_EQUIP_ITEM:
+        f.where = "equip";
+        f.slot = g.slot;
+        f.compare = g.slot >= 0;
+        f.item = g.id;
+        f.take_off = g.id < 0;
+        break;
+    case PORT_FOCUS_EQUIP_SLOT:
+        f.where = "equip slots";
+        if (g.id >= 0 && g.id < 15 && g.id != 12 && g.id != 14) {
+            int s = row_slot[g.id];
+            f.item = g.equipment[s] != STATS_NONE ? g.equipment[s] : -1;
+            f.slot = s;
+        }
+        break;
+    case PORT_FOCUS_SHOP_BUY:
+    case PORT_FOCUS_SHOP_TRADE:
+    case PORT_FOCUS_SHOP_REPAIR:
+    case PORT_FOCUS_SHOP_CONFIRM:
+    case PORT_FOCUS_ARRANGE:
+    case PORT_FOCUS_EQUIP_INFO_ITEM:
+        f.where = port_stats_focus_name(g.screen);
+        f.item = g.id >= 0 && g.id < STATS_ITEMS ? g.id : -1;
+        break;
+    default:
+        if (g.held_item >= 0) {
+            f.where = "pick-up";
+            f.item = g.held_item;
+        }
+        break;
+    }
+    if (f.item >= 0 && f.slot < 0 && g.screen != PORT_FOCUS_EQUIP_SLOT && is_equipment(items[f.item].category)) {
+        f.slot = stats_slot_for_category(items[f.item].category);
+        f.compare = true;
+    }
+    return f;
+}
+
+bool want_now(Focus *out) {
+    if (!port_stats_option("stats_overlay")) {
+        return false;
+    }
+    st_stats_read(&game);
+    if (!game.ready) {
+        return false;
+    }
+    load_items();
+    Focus f = focus_now();
+    if (out != nullptr) {
+        *out = f;
+    }
+    return f.item >= 0 || f.take_off;
+}
+
+// ---- drawing ----------------------------------------------------------------------------------------------------
+struct Panel {
+    float x, y, w;
+    const char *id;
+};
+
+void begin_panel(const Panel &p, float font_scale) {
+    ImGui::SetNextWindowPos(ImVec2(p.x, p.y));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(p.w, 0.0f), ImVec2(p.w, FLT_MAX));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(col(20, 17, 12, 0.92f)));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(col(200, 180, 130, 0.9f)));
+    ImGui::PushStyleColor(ImGuiCol_Text, c_text);
+    ImGui::PushStyleColor(ImGuiCol_Separator, ImGui::ColorConvertU32ToFloat4(col(120, 105, 80, 0.8f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * font_scale, 6.0f * font_scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f * font_scale, 1.0f * font_scale));
+    ImGui::Begin(p.id, nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::SetWindowFontScale(font_scale);
+}
+
+void end_panel() {
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(4);
+}
+
+void title(const char *text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, c_title);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+void note(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void note(const char *format, ...) {
+    char buf[256];
+    va_list a;
+    va_start(a, format);
+    std::vsnprintf(buf, sizeof buf, format, a);
+    va_end(a);
+    ImGui::PushStyleColor(ImGuiCol_Text, c_dim);
+    ImGui::TextWrapped("%s", buf);
+    ImGui::PopStyleColor();
+    log_line("%s", buf);
+}
+
+void line(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void line(const char *format, ...) {
+    char buf[256];
+    va_list a;
+    va_start(a, format);
+    std::vsnprintf(buf, sizeof buf, format, a);
+    va_end(a);
+    ImGui::TextWrapped("%s", buf);
+    log_line("%s", buf);
+}
+
+// one compare row: label, the value with the item, and the change (green better, red worse)
+void row(const char *label, int now, int then, bool higher_better = true, const char *shown = nullptr) {
+    int d = then - now;
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::TextColored(c_dim, "%s", label);
+    ImGui::TableSetColumnIndex(1);
+    if (shown != nullptr) {
+        ImGui::TextUnformatted(shown);
+    } else {
+        ImGui::Text("%d", then);
+    }
+    ImGui::TableSetColumnIndex(2);
+    if (d != 0) {
+        bool better = (d > 0) == higher_better;
+        ImGui::TextColored(better ? c_good : c_bad, "%+d", d);
+    }
+    std::string v = shown != nullptr ? shown : std::to_string(then);
+    if (d != 0) {
+        log_line("%s %s %+d", label, v.c_str(), d);
+    } else {
+        log_line("%s %s", label, v.c_str());
+    }
+}
+
+void compare_panel(const Panel &p, float fs, const Focus &f, const StatsDerived &a, const StatsDerived &b) {
+    const StatsRetail &x = a.retail, &y = b.retail;
+    begin_panel(p, fs);
+    int worn = f.slot >= 0 ? game.equipment[f.slot] : STATS_NONE;
+    char head[160];
+    if (f.take_off) {
+        std::snprintf(head, sizeof head, "Without %s", worn != STATS_NONE ? item_name(worn) : "anything");
+    } else {
+        std::snprintf(head, sizeof head, "%s", item_name(f.item));
+    }
+    title(head);
+    log_line("%s", head);
+    if (!f.take_off) {
+        if (worn == f.item) {
+            note("worn now");
+        } else {
+            note("against %s", worn != STATS_NONE ? item_name(worn) : "nothing worn");
+        }
+    }
+    if (f.slot == STATS_SLOT_RIGHT_RESERVE || f.slot == STATS_SLOT_LEFT_RESERVE) {
+        note("A reserve slot weighs nothing and adds nothing until it is swapped into the hand.");
+    }
+    ImGui::Separator();
+    if (ImGui::BeginTable("cmp", 3, ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("l", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("d", ImGuiTableColumnFlags_WidthFixed);
+        row("Max HP", x.max_hp, y.max_hp);
+        row("Max MP", x.max_mp, y.max_mp);
+        for (int i = 0; i < 3; i++) {
+            char label[48];
+            std::snprintf(label, sizeof label, "%s atk", attribute_short(4 + i));
+            row(label, x.weapon_attack[i], y.weapon_attack[i]);
+        }
+        // the element attacks the damage code adds to a swing (only the first is ever set; see docs/STATS.md)
+        for (int e = 0; e < 6; e++) {
+            int u = e == 0 ? x.weapon_element_attack[0] : 0, v = e == 0 ? y.weapon_element_attack[0] : 0;
+            if (u != 0 || v != 0) {
+                char label[48];
+                std::snprintf(label, sizeof label, "%s atk", element_name(e));
+                row(label, u, v);
+            }
+        }
+        row("Defence", x.armour_defence, y.armour_defence);
+        row("Magic def", x.magic_defence, y.magic_defence);
+        if (x.shield_defence != 0 || y.shield_defence != 0) {
+            row("Shield up", x.shield_defence, y.shield_defence);
+        }
+        for (int e = 0; e < 6; e++) {
+            char label[48];
+            std::snprintf(label, sizeof label, "%s def", element_name(e));
+            row(label, x.element_defence[e], y.element_defence[e]);
+        }
+        if (b.truth.magic_attack_right != 0 || a.truth.magic_attack_right != 0) {
+            row("Magic (right)", a.truth.magic_attack_right, b.truth.magic_attack_right);
+        }
+        if (b.truth.magic_attack_left != 0 || a.truth.magic_attack_left != 0) {
+            row("Magic (left)", a.truth.magic_attack_left, b.truth.magic_attack_left);
+        }
+        ImGui::EndTable();
+    }
+    // the weight in the game's units (as the equip screen shows it), against the limit
+    {
+        int tenths = (int)(y.equip_weight * 1000 / 454) - (int)(x.equip_weight * 1000 / 454);
+        std::string wt = weight_text(y.equip_weight) + " / " + weight_text(y.equip_weight_limit);
+        ImGui::TextColored(c_dim, "Weight");
+        ImGui::SameLine();
+        ImGui::TextUnformatted(wt.c_str());
+        if (tenths != 0) {
+            ImGui::SameLine();
+            ImGui::TextColored(tenths < 0 ? c_good : c_bad, "%+.1f", tenths / 10.0);
+        }
+        log_line("Weight %s %+.1f", wt.c_str(), tenths / 10.0);
+    }
+    if (y.equip_weight > y.equip_weight_limit) {
+        ImGui::PushStyleColor(ImGuiCol_Text, c_bad);
+        line("Over the limit: slower walk, HP lost every second.");
+        ImGui::PopStyleColor();
+    }
+    // the attributes that change
+    bool any = false;
+    for (int i = 0; i < 14; i++) {
+        if (x.attributes[i] != y.attributes[i]) {
+            any = true;
+        }
+    }
+    if (any) {
+        ImGui::Separator();
+        if (ImGui::BeginTable("attr", 3, ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("l", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("d", ImGuiTableColumnFlags_WidthFixed);
+            for (int i = 0; i < 14; i++) {
+                if (x.attributes[i] != y.attributes[i]) {
+                    row(attribute_short(i), x.attributes[i], y.attributes[i]);
+                }
+            }
+            ImGui::EndTable();
+        }
+    }
+    if (game.max_hp > y.max_hp && game.hp > y.max_hp) {
+        ImGui::PushStyleColor(ImGuiCol_Text, c_bad);
+        line("HP would drop to %d.", y.max_hp);
+        ImGui::PopStyleColor();
+    }
+    end_panel();
+}
+
+// what an item does that no screen shows: our words, from its record
+void special_panel(const Panel &p, float fs, const Focus &f, const StatsDerived &with, const StatsDerived &without) {
+    const StatsItem &it = items[f.item];
+    begin_panel(p, fs);
+    title("Special");
+    log_line("Special");
+    int shown = 0;
+    int spoilers = port_stats_option("stats_spoilers");
+    int cat = it.category;
+    bool equipment = is_equipment(cat);
+    if (spoilers >= 1 && equipment) {
+        for (int j = 0; j < 3; j++) {
+            int k = it.kind[j], n = it.amount[j];
+            if (k == 0 || (n == 0 && k != STATS_BONUS_SEAL)) {
+                continue;
+            }
+            shown++;
+            switch (k) {
+            case STATS_BONUS_HP_REGEN:
+            case STATS_BONUS_MP_REGEN: {
+                int sum = k == STATS_BONUS_HP_REGEN ? with.truth.hp_regen_sum : with.truth.mp_regen_sum;
+                int interval = sum ? 100 / sum : 0;
+                line("%s regeneration %d: with your gear 1 %s every %s while below half.",
+                     k == STATS_BONUS_HP_REGEN ? "HP" : "MP", n, k == STATS_BONUS_HP_REGEN ? "HP" : "MP",
+                     seconds(interval).c_str());
+                break;
+            }
+            case STATS_BONUS_DOUBLE_DAMAGE:
+                line("Double damage: %d%% a hit (with your gear %d%%).", n * 5, with.retail.double_damage_chance);
+                break;
+            case STATS_BONUS_LIGHT:
+                line(n == 2 ? "Darkens what you see (over any brighter gear)." : "Lights what you see a little.");
+                break;
+            case STATS_BONUS_AILMENT_SHORTEN:
+                line("Ailments shorter: %d (with your gear they last %d%% of their time).", n,
+                     with.retail.status_time_scale);
+                break;
+            case STATS_BONUS_HP_DRAIN:
+                line("Drains HP: heals %d%% of the damage you deal.", n);
+                break;
+            case STATS_BONUS_MP_DRAIN:
+                line("Drains MP: %d%% of the damage you deal back as MP.", n);
+                break;
+            case STATS_BONUS_SEAL:
+                line("Seals magic: no spells while worn (while %s works, you can).", item_name(296));
+                break;
+            default:
+                if (j == 2 && k >= 9 && k <= 14) {
+                    int e = k - 9;
+                    if (cat == STATS_CAT_HELMET || cat == STATS_CAT_ARMOR || cat == STATS_CAT_FULL_PLATE ||
+                        cat == STATS_CAT_GLOVES || cat == STATS_CAT_BOOTS || cat == STATS_CAT_BRACELET) {
+                        line("%s %d: %s defence %+d.", element_name(e), n, element_name(e),
+                             with.retail.element_defence[e] - without.retail.element_defence[e]);
+                    } else if (cat == STATS_CAT_SHIELD) {
+                        line("%s %d: %s defence +%d while the shield is raised.", element_name(e), n,
+                             element_name(e), n / 2);
+                    } else if (cat == STATS_CAT_WEAPON || cat == STATS_CAT_TWO_HANDED) {
+                        if (e == 5) {
+                            line("%s %d: adds %d to each swing's %s level.", element_name(e), n,
+                                 with.retail.weapon_element_attack[0], element_name(0));
+                        } else {
+                            line("%s %d: adds nothing to a swing.", element_name(e), n);
+                        }
+                    } else {
+                        line("%s %d: no effect worn here.", element_name(e), n);
+                    }
+                } else {
+                    shown--;
+                }
+                break;
+            }
+        }
+        if (cat == STATS_CAT_SHIELD && (it.attributes[2] != 0 || it.attributes[9] != 0)) {
+            shown++;
+            line("Its %s %d and %s %d count only while the shield is raised.", attribute_short(2), it.attributes[2],
+                 attribute_short(9), it.attributes[9]);
+        }
+        int hp = 0, mp = 0;
+        for (int i = 0; i < 7; i++) {
+            hp += it.attributes[i] * (i == 0 ? 5 : 1);
+            mp += it.attributes[7 + i] * (i == 0 ? 5 : 1);
+        }
+        if (hp != 0 || mp != 0) {
+            shown++;
+            line("Worn, its attributes add %d max HP and %d max MP.", hp, mp);
+        }
+    }
+    if (shown == 0) {
+        note(equipment ? "Nothing hidden." : "Not something you wear.");
+    }
+    if (it.max_durability != 0) {
+        ImGui::Separator();
+        line("Durability %d / %d", it.durability, it.max_durability);
+        if (it.durability < it.max_durability) {
+            line("Repair: %d HP%s", stats_repair_cost(&it), it.durability == 0 ? " (broken: double)" : "");
+        }
+    } else if (equipment) {
+        ImGui::Separator();
+        note("Never wears out.");
+    }
+    end_panel();
+}
+
+} // namespace
+
+bool stats_view_wanted() {
+    return want_now(nullptr) || (!shot_vblanks.empty() && shot_next < shot_vblanks.size());
+}
+
+void stats_view_draw(int w, int h, float ui_scale) {
+    Focus f;
+    if (!want_now(&f)) {
+        return;
+    }
+    log_lines.clear();
+    float fs = (float)h / 720.0f * 0.75f * (float)port_stats_option("stats_scale") / 100.0f;
+    (void)ui_scale;
+    float page_w = (float)h * 4.0f / 3.0f;
+    float margin = ((float)w - page_w) * 0.5f;
+    float pad = 6.0f * fs;
+    int side = port_stats_option("stats_side");
+    std::vector<Panel> places;
+    bool wide = margin >= 110.0f * fs;
+    if (!wide && !port_stats_toggled()) {
+        return;
+    }
+    float pw = wide ? margin - pad * 2.0f : page_w * 0.42f;
+    // the text shrinks until the compare's widest line fits (the margin is 0.22 of the height in 16:9, and the disc's
+    // element and attribute names set the label column)
+    {
+        float label = ImGui::CalcTextSize("Magic (right)").x;
+        for (int e = 0; e < 6; e++) {
+            label = std::max(label, ImGui::CalcTextSize((std::string(element_name(e)) + " def").c_str()).x);
+        }
+        float table = label + ImGui::CalcTextSize("9999").x + ImGui::CalcTextSize("+9999").x + 8.0f;
+        float weight = ImGui::CalcTextSize("Weight 99.9 / 99.9 +99.9").x + 8.0f;
+        float need = std::max(table, weight) + 16.0f; // (scale 1: the item spacing and the window padding)
+        if (need * fs > pw) {
+            fs = pw / need;
+        }
+    }
+    float left_x = wide ? pad : (float)w - pw - pad, right_x = wide ? (float)w - margin + pad : (float)w - pw - pad;
+    if (side == 1) {
+        right_x = left_x;
+    } else if (side == 2) {
+        left_x = right_x;
+    }
+    float top = (float)h * 0.06f;
+
+    StatsInput in;
+    StatsDerived now, with;
+    input_from(in, game.equipment);
+    stats_derive(&in, &now);
+    uint16_t eq[STATS_SLOTS];
+    std::memcpy(eq, game.equipment, sizeof eq);
+    if (f.compare) {
+        stats_put(items, eq, f.slot, f.take_off ? (uint16_t)STATS_NONE : (uint16_t)f.item);
+    }
+    input_from(in, eq);
+    stats_derive(&in, &with);
+
+    // the item's own part: the figures with it against those with its slot empty
+    StatsDerived without = with;
+    int own_slot = f.slot >= 0 ? f.slot : f.item >= 0 ? stats_slot_for_category(items[f.item].category) : -1;
+    if (own_slot >= 0 && !f.take_off) {
+        uint16_t bare[STATS_SLOTS];
+        std::memcpy(bare, eq, sizeof bare);
+        if (bare[own_slot] == (uint16_t)f.item) {
+            bare[own_slot] = STATS_NONE;
+        }
+        input_from(in, bare);
+        stats_derive(&in, &without);
+    }
+
+    bool compare = f.compare && port_stats_option("stats_compare");
+    if (compare) {
+        compare_panel(Panel{right_x, top, pw, "##stats_compare"}, fs, f, now, with);
+    }
+    if (f.item >= 0 && port_stats_option("stats_special")) {
+        float y = top;
+        if (left_x == right_x && compare) {
+            ImGuiWindow *cw = ImGui::FindWindowByName("##stats_compare");
+            y = cw != nullptr ? top + cw->Size.y + pad : (float)h * 0.6f;
+        }
+        special_panel(Panel{left_x, y, pw, "##stats_special"}, fs, f, with, without);
+    }
+    if (port_stats_logging()) {
+        std::string all = std::string(f.where) + " " + std::to_string(f.item) + ": ";
+        for (size_t i = 0; i < log_lines.size(); i++) {
+            all += (i ? " | " : "") + log_lines[i];
+        }
+        if (all != logged) {
+            logged = all;
+            port_log("[stats] panel %s\n", all.c_str());
+        }
+    }
+}
+
+int stats_view_parse_option(int argc, char **argv, int *i) {
+    if (std::strcmp(argv[*i], "--stats-shot") != 0 || *i + 1 >= argc) {
+        return 0;
+    }
+    char text[1024];
+    std::snprintf(text, sizeof text, "%s", argv[++*i]);
+    for (char *item = std::strtok(text, ","); item != nullptr; item = std::strtok(nullptr, ",")) {
+        shot_vblanks.push_back((unsigned int)std::strtoul(item, nullptr, 10));
+    }
+    return 1;
+}
+
+bool stats_view_has_shots() {
+    return !shot_vblanks.empty();
+}
+
+const char *stats_view_shot_due() {
+    if (shot_next >= shot_vblanks.size() || port_vblank_count < shot_vblanks[shot_next]) {
+        return nullptr;
+    }
+    std::snprintf(shot_name, sizeof shot_name, "stats_%06u", shot_vblanks[shot_next]);
+    return shot_name;
+}
+
+void stats_view_shot_done() {
+    shot_next++;
+}

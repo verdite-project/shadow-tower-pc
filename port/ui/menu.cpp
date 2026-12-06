@@ -28,6 +28,7 @@
 #include "imgui_internal.h" // (the context's windowing keys)
 
 #include "menu_rows.h"
+#include "stats_view.h"
 
 #include <port/menu.h>
 #include <port/platform.h>
@@ -263,12 +264,32 @@ const Row audio_rows[] = {
      5, "%d%%"},
 };
 
+// the extended stats (port/stats/stats_options.c's keys, docs/STATS.md)
+const Choice stats_spoilers[] = {{"Figures only", "0"}, {"Hidden effects", "1"}, {"Everything", "2"}};
+const Choice stats_sides[] = {{"Both margins", "auto"}, {"Left", "left"}, {"Right", "right"}};
+
 const Row gameplay_rows[] = {
     {nullptr, "Conveniences", "", RowKind::heading},
     {"auto_key", "Unlock With Keys You Carry",
      "Examining a locked door or gate whose key is in your bag unlocks and opens it, as using the key from the "
      "item menu would (a key the menu uses up is used up). Off: use the key from the menu, as on the PS1.",
      RowKind::toggle},
+    {nullptr, "Extended Stats", "", RowKind::heading},
+    {"stats_overlay", "Stats Panels",
+     "Panels beside the item screens with what the game works out but never shows: what an item would change if "
+     "you wore it, its hidden effects, its repair price. In 4:3 the Stats key (I) shows them. Off: the PS1's "
+     "screens alone.",
+     RowKind::toggle},
+    {"stats_compare", "Compare", "The item against what you wear in its slot: max HP and MP, attacks, defences, "
+     "weight, the attributes that change.", RowKind::toggle},
+    {"stats_special", "Special", "The item's hidden effects (regeneration, double damage, drain, light, seal, its "
+     "element), its durability and repair price.", RowKind::toggle},
+    {"stats_spoilers", "Spoilers", "How much the panels tell: the item's own figures and the compare; then also its "
+     "hidden effects; then also the weaknesses of creatures you have not met.", RowKind::choice, stats_spoilers,
+     COUNT(stats_spoilers)},
+    {"stats_side", "Panel Side", "Where the panels sit in a wide picture: the compare right and the rest left, or "
+     "both on one side.", RowKind::choice, stats_sides, COUNT(stats_sides)},
+    {"stats_scale", "Panel Text Size", "The panels' text size.", RowKind::slider, nullptr, 0, 50, 200, 10, "%d%%"},
 };
 
 const Row menu_rows[] = {
@@ -848,7 +869,16 @@ void draw_fps_counter() {
 // ---- --ui-shot ----------------------------------------------------------------------------------------------------
 typedef void(APIENTRYP BindFramebufferProc)(GLenum target, GLuint framebuffer);
 
+void shot_write_named(unsigned int fbo, int w, int h, const char *name);
+
 void shot_write(unsigned int fbo, int w, int h) {
+    char name[64];
+    std::snprintf(name, sizeof name, "ui_%s_%06u", shots[shot_next].tab, shots[shot_next].vblank);
+    shot_write_named(fbo, w, h, name);
+}
+
+// the window's picture as DIR/NAME.png
+void shot_write_named(unsigned int fbo, int w, int h, const char *name) {
     static BindFramebufferProc bind_framebuffer;
     if (bind_framebuffer == nullptr) {
         bind_framebuffer = (BindFramebufferProc)SDL_GL_GetProcAddress("glBindFramebuffer");
@@ -870,7 +900,7 @@ void shot_write(unsigned int fbo, int w, int h) {
         std::memcpy(b, row, (size_t)w * 4);
     }
     char path[1100];
-    std::snprintf(path, sizeof path, "%s/ui_%s_%06u.png", shot_dir, shots[shot_next].tab, shots[shot_next].vblank);
+    std::snprintf(path, sizeof path, "%s/%s.png", shot_dir, name);
     if (render_write_png(path, rgba, w, h) == 0) {
         port_log("[menu] vblank %u: %dx%d, %s\n", port_vblank_count, w, h, path);
     } else {
@@ -928,6 +958,9 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
 
     if (next == nullptr) {
         return 0;
+    }
+    if (stats_view_parse_option(argc, argv, i)) {
+        return 1; // (--stats-shot: port/ui/stats_view.cpp)
     }
     if (std::strcmp(arg, "--ui-open") == 0) {
         if (tab_index(next) < 0) {
@@ -996,7 +1029,7 @@ extern "C" int menu_init(void *sdl_window, void *sdl_gl_context, int es, int is_
         return 0;
     }
     headless = is_headless != 0;
-    if (headless && open_tab_at_start == nullptr && shot_count == 0) {
+    if (headless && open_tab_at_start == nullptr && shot_count == 0 && !stats_view_has_shots()) {
         return -1; // (headless: only for --ui-open and --ui-shot; tests and comparisons never start it)
     }
     window = static_cast<SDL_Window *>(sdl_window);
@@ -1136,7 +1169,8 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
     }
     last_draw_ns = now;
     bool fps = int_of("show_fps") != 0;
-    if (!is_open && !fps) {
+    bool stats = stats_view_wanted(); // (the extended stats' panels: port/ui/stats_view.cpp)
+    if (!is_open && !fps && !stats) {
         return;
     }
     float scale = wanted_scale(h);
@@ -1153,6 +1187,9 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
     }
     ImGui::NewFrame();
     help_text = nullptr;
+    if (stats) {
+        stats_view_draw(w, h, scale); // (under the menu's windows)
+    }
     if (is_open) {
         draw_menu(w, h);
     }
@@ -1171,6 +1208,10 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
         bind_framebuffer(0x8D40 /* GL_FRAMEBUFFER */, fbo);
     }
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (const char *name = stats_view_shot_due()) {
+        shot_write_named(fbo, w, h, name); // (--stats-shot: the picture with the panels as they are)
+        stats_view_shot_done();
+    }
     if (shot_opened && ++shot_draws >= SHOT_SETTLE) {
         shot_write(fbo, w, h);
         shot_opened = false;

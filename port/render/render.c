@@ -16,6 +16,7 @@
 
 #include <port/controls.h>
 #include <port/gameplay.h>
+#include <port/stats.h>
 #include <port/host.h>
 #include <port/platform.h>
 #include <port/savestate.h>
@@ -361,7 +362,7 @@ static int set_option(const char *key, const char *value) {
     } else if (strcmp(key, "auto_key") == 0) {
         return on_off(value, &render_settings.auto_key);
     } else {
-        return -1;
+        return port_stats_set_option(key, value) == 0 ? 0 : -1; /* (stats_*: port/stats/stats_options.c) */
     }
     return 0;
 }
@@ -376,6 +377,8 @@ static const char *const option_names[] = {
     "display_hz", "volume", "menu_pause", "show_fps", "ui_scale", "texture_aa", "sharpness",
     "smooth_shading", "texture_deband", "dither", "fog_shape", "darkness", "ssao", "vignette", "film_grain",
     "message_dim", "auto_key",
+    /* the extended stats' (port/stats/stats_options.c keeps them) */
+    "stats_overlay", "stats_compare", "stats_special", "stats_spoilers", "stats_side", "stats_scale",
 };
 static int print_settings; /* --print-settings 1 (render_settings_print) */
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
@@ -497,6 +500,8 @@ int render_get_option(const char *key, char *out, int size) {
         snprintf(out, (size_t)size, "%d", s->message_dim);
     } else if (strcmp(key, "auto_key") == 0) {
         snprintf(out, (size_t)size, "%d", s->auto_key);
+    } else if (port_stats_get_option(key, out, size) == 0) {
+        /* (a stats_* key) */
     } else {
         if (size > 0) {
             out[0] = 0;
@@ -731,6 +736,17 @@ static const char settings_template[] =
     "# gameplay (docs/GAMEPLAY.md): examining a door locked with a key you carry unlocks it, as using the key from\n"
     "# the item menu would (1); 0: use the key from the menu, as on the PS1\n"
     "auto_key = 1\n"
+    "# the extended stats (docs/STATS.md): panels beside the item screens with the figures the game keeps from you\n"
+    "# (1; 0: none); the compare against what you wear; the hidden effects box; how much they tell (0: the item's\n"
+    "# own figures and the compare, 1: + hidden effects and formulas, 2: + creatures' weaknesses before you meet\n"
+    "# them); where (auto: the side margins in a wide picture, the Stats key over the page in 4:3; left; right);\n"
+    "# the text size in percent\n"
+    "stats_overlay = 1\n"
+    "stats_compare = 1\n"
+    "stats_special = 1\n"
+    "stats_spoilers = 1\n"
+    "stats_side = auto\n"
+    "stats_scale = 100\n"
     "# the sound's volume, 0..100\n"
     "volume = 100\n"
     "# the F1 menu: the game holds still while it is open (1), a pictures-a-second counter (show_fps), its size\n"
