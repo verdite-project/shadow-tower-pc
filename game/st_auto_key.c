@@ -189,6 +189,16 @@ void st_auto_key_frame(void) {
         case PORT_AUTO_KEY_REPORT:
             report();
             break;
+        case PORT_AUTO_KEY_EQUIP: {
+            /* EQUIP_SLOT_RIGHT_HAND, _RIGHT_RESERVE, _LEFT_HAND, _LEFT_RESERVE: model slots 0, 2, 1, 3 */
+            u8 model = s.arg[0] == 3 ? 0 : s.arg[0] == 4 ? 2 : s.arg[0] == 16 ? 1 : 3;
+
+            viewer.equipment[s.arg[0]] = (u16)s.arg[1];
+            player_load_equipment_model((u16)s.arg[1], model, 0);
+            player_recalc_stats();
+            port_log("[autokey] test: equipment slot %d = item %d\n", s.arg[0], s.arg[1]);
+            break;
+        }
         }
     }
 }
