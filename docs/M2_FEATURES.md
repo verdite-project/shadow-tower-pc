@@ -77,6 +77,14 @@ picture is N x 240 lines at that shape.
     picture's edge;
   - stretched: an automatic item that covers the screen's whole width (fades, tints, flashes, the
     loading screen's darken) covers the wide picture's.
+  - fills (modern, any aspect): the 2D is drawn half a logical pixel right and down (the shader's
+    `PIX`: the PS1 samples a pixel at its corner). At 1x that moves no edge, but at 2560x1440 it left
+    4 columns at the left and 3 rows at the top uncovered, so the world showed through the black
+    screen between areas and through the menus' darkened backdrop. A screen-space primitive that spans
+    the logical screen's width or height is a fill: `render_build` (`extend_fill`) moves its corners at
+    or past the left and top edges one logical pixel further out, carrying the UVs and Gouraud colours
+    along the primitive's gradients, so every pixel inside samples what it did and the edges are
+    covered. The PS1 look is unchanged. `st_render_test`'s `test_fills`.
 - **The HUD** (plan section 2.7): the 46 `hud_sprites` records. The world hook passes the records as
   the tick drew them (`render_rec_hud`); the ordering-table walk matches each primitive against them
   exactly (a sprite: position, UV, size, CLUT; a scaled sprite (FT4): position, UV, CLUT, width and
@@ -144,6 +152,7 @@ Every key of `set_option` (`render.c`) is a command-line option and a line of th
 | `draw_distance` | `--draw-distance` | 1 .. 16 | 1 (retail's fog and range) |
 | `smooth_shading`, `texture_deband`, `dither`, `ssao`, `darkness`, `fog_shape`, `vignette`, `film_grain` | `--smooth-shading` ... | see [M2_LIGHTING.md](M2_LIGHTING.md) | 1, 1, 1, 0, 0, planar, 0, 0 |
 | `debug` | `--render-debug` | none, vram, lighting, albedo, occlusion ([M2_LIGHTING.md](M2_LIGHTING.md)) | none |
+| `message_dim` | `--message-dim` | 0, 1 | 1 (the screen stays dimmed behind an inscription's text; 0: retail's, [M2_2D.md](M2_2D.md) section 4a) |
 | `volume` | (the F1 menu) | 0..100 | 100 |
 | `menu_pause`, `show_fps`, `ui_scale` | (the F1 menu) | 0/1, 0/1, 50..300 | 1, 0, 100 |
 

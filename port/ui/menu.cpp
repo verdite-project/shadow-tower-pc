@@ -239,6 +239,11 @@ const Row graphics_rows[] = {
      NEEDS_NATIVE | NEEDS_MODERN},
     {"film_grain", "Film Grain", "Moving grain over the 3D. 0 is off.", RowKind::slider, nullptr, 0, 0, 100, 5, "%d",
      NEEDS_NATIVE | NEEDS_MODERN},
+    {nullptr, "PS1 Quirks", "", RowKind::heading},
+    {"message_dim", "Dim Behind Inscriptions",
+     "The screen stays dimmed while a wall's inscription is read, as it does behind spoken lines. Off: the PS1's, "
+     "where the screen brightens behind the text and flashes dark as it closes.",
+     RowKind::toggle, nullptr, 0, 0, 0, 1, "%d", NEEDS_NATIVE | NEEDS_MODERN},
 };
 
 const Row frame_rows[] = {

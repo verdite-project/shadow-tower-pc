@@ -1,0 +1,5 @@
+# The message dim's test (CMakeLists.txt, message_dim_*; docs/M2_2D.md "The message dim"): a wall's inscription in
+# area 4, reached by the save point warp (the --poke lines in CMakeLists.txt put viewer.save_point in front of it,
+# facing it), examined (CROSS: talk_show_message), then closed. Frames as s_tablet's (--input-sync 1528).
+2300 press CROSS 6
+2700 press CROSS 6

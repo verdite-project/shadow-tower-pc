@@ -79,6 +79,9 @@ typedef struct {
     int ssao;             /* 0..100: ambient occlusion on the world (corners, pillar bases); 0: off */
     int vignette;         /* 0..100: darker picture corners */
     int film_grain;       /* 0..100: animated grain */
+    /* retail quirks (docs/M2_2D.md); the PS1 look restores retail */
+    int message_dim;      /* the screen stays dimmed while an inscription's text shows, as behind a spoken line's
+                             (1, default); 0: retail's (bright behind the text, a dark flash as it closes) */
 } RenderSettings;
 
 extern RenderSettings render_settings;
@@ -146,6 +149,7 @@ typedef struct {
     int base_rect[4];     /* R_BASE_VRAM: x, y, w, h (x in halfwords, w in pixels) */
     r_u8 base_24;         /* M2f: R_BASE_VRAM is a 24-bit display (the movies) */
     r_u8 front_end;       /* M2g: a front-end program's record (its pictures are 4:3: pillarboxed) */
+    r_u8 message_dim;     /* the tick shows an inscription's text (render_rec_message_dim): modern dims behind it */
     r_u32 saved_id;       /* R_BASE_SNAPSHOT: the saved screen's number (render_saved) */
     /* M2e: VRAM as it was when the record closed, when a texture transfer came after it (the next
      * area's textures loading under the last picture): its pictures are drawn with this copy */
@@ -328,7 +332,24 @@ void render_world_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *p
 /* render_model.c: R_EMIT_MODEL, M2d */
 void render_model_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
 /* render_2d.c: R_EMIT_2D, M2e */
+/* an R_EMIT_2D chunk: an R2DHeader, then `count` items, each an R2DItem followed by its nwords words */
+typedef struct {
+    r_u8 nwords;           /* the packet's words after its tag */
+    r_u8 layer;            /* R_LAYER_* */
+    r_u8 front_end;        /* M2f: a front-end program's DrawPrim (R_PATH_FRONTEND) */
+    r_u8 anchor;           /* M2g: R_ANCHOR_* in a widescreen picture (the HUD's records: an edge) */
+    r_u32 mode;            /* the E1h draw mode in force before it */
+    int ot_key;            /* its OT entry (0 for ot2 and tables of one entry) */
+} R2DItem;                 /* followed by nwords words */
+
+typedef struct {
+    r_u32 count;
+    r_u32 words;           /* the payload's size in words after this header */
+} R2DHeader;
+
 void render_2d_draw(const RDrawCtx *ctx, const RChunk *chunk, const RChunk *prev, RDrawList *out);
+/* the message dims render_2d_draw has added (docs/M2_2D.md "The message dim"; the exit report) */
+unsigned long render_2d_message_dims(void);
 /* M2f: one DrawPrim packet's words (after its tag; at most R2D_ITEM_WORDS) as a front-end R_EMIT_2D chunk of the
  * open record, drawn with E1h draw mode `mode`; returns the draw mode after it */
 #define R2D_ITEM_WORDS 16
