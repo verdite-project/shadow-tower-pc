@@ -19,6 +19,34 @@
 #include <port/host.h>
 #include "render.h"
 
+/* a record draws the world (play, a shop, a dialogue over the live world) */
+static int record_has_world(const RFrame *f) {
+    r_u32 i;
+
+    for (i = 0; i < f->chunk_count; i++) {
+        if (render_chunk(f, i)->emitter == R_EMIT_WORLD) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int render_record_pillar(const RFrame *f, int last, int saved) {
+    if (f == NULL || f->front_end || f->base == R_BASE_VRAM || f->screen_w != 320) {
+        return 1;
+    }
+    if (f->base == R_BASE_SNAPSHOT) {
+        return saved >= 0 ? saved : 1; /* (no saved screen of ours: the game's 320x240 copy, 4:3) */
+    }
+    if (record_has_world(f)) {
+        return 0;
+    }
+    if (f->base == R_BASE_KEEP || f->clip_empty) {
+        return last >= 0 ? last : 1;
+    }
+    return 1;
+}
+
 RPrim *render_list_add(RDrawList *l, int path) {
     if (path < 0 || path >= 32 || !(l->path_mask & R_PATH_BIT(path))) {
         return NULL;

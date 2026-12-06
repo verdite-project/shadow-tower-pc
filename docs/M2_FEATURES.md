@@ -99,12 +99,25 @@ picture is N x 240 lines at that shape.
   - the front end's records (`RFrame.front_end`: movies, the title, the logos, the opening text,
     the ending; their `DrawPrim` items stay inside the box, over their picture);
   - a picture shown from VRAM (`R_BASE_VRAM`: the loading picture, the warp's arrival picture);
-  - the menus and shops over the saved screen (`R_BASE_SNAPSHOT`): the saved screen is drawn at the
-    box's size, 4:3, and the menu over it;
   - the 640x240 menu pages;
   - any other record without the world (the memory card screens, the window after a game over).
   A record drawn over the last picture (`R_BASE_KEEP`, or a 0x0 clip) without the world keeps the
   last picture's shape. Play, dialogue over the live world and the quick item menu are widescreen.
+  The rule is `render_record_pillar` (`render_pipeline.c`; `st_render_test`'s `test_record_shape`).
+- **The menus over the saved screen** (`R_BASE_SNAPSHOT`: the pause menu and its 320-wide pages, the
+  pause screen, the shops, the equip screen) take the saved screen's shape (`saved_shape` in
+  `render.c`, fixed per saved screen). Retail copies the shown picture into RAM when a menu opens
+  (`gfx_store_screen`), then each menu tick loads it back as its backdrop and darkens it with a
+  full-screen subtractive 32 (`menu_draw_backdrop`). The port keeps the saved record instead of the
+  copy and draws it natively (M2e), so over a picture of play the saved screen is drawn at the whole
+  widescreen picture's size, Hor+ with its lighting pass, as play showed it; the menu's darken covers
+  the screen's width, so it is stretched over the whole picture, and the menu's 4:3 panels stay
+  centred. Until 2026-12-05 the saved screen was drawn 4:3 into the pillarbox, which shrank the world
+  behind the menu (the owner's report at 2560x1440). Over a 4:3 saved screen (a menu page, the game's
+  own copy after a state loaded in a menu) the menu is pillarboxed as before. The PS1 look and the
+  comparison are 4:3 and unchanged. The disc test `render_native_wide_menu_backdrop`
+  (`cmake/menu_wide_check.cmake`, comparison build: it needs `--input`) checks the columns beside the
+  4:3 box against the play picture before SELECT, darkened by 32.
 - **Culling** (`render_world.c`, `block_in_view`): retail's world drawer cuts blocks by its yaw wedge
   (`vis_build_planes`) and range (`vis_cull_by_range`). The world hook already records the PVS blocks
   retail did not draw (`n_extra`, M2e). In modern with `wide` > 1 (or an extended draw distance) the
@@ -276,8 +289,8 @@ real iGPU (Linux) is still the check the plan asks for (not possible here).
 - Reversed-Z float depth (`ARB_clip_control`): no z-fighting was seen in the captures at 4K (the
   near plane is 16 units and the world's far range a few tens of thousands), so it was left out.
 - FXAA/SMAA: MSAA covers the 3D's edges; the 2D is pixel art drawn at the output's resolution.
-- A blurred extension of the 4:3 pictures instead of black bars; a widescreen backdrop for the menus
-  (the menus would need their full-screen tints stretched; the plan's alternative).
+- A blurred extension of the 4:3 pictures instead of black bars. (The widescreen backdrop for the
+  menus is done: section 4, "The menus over the saved screen".)
 - The in-game settings menu (QoL): done, the F1 menu ([F1_MENU.md](F1_MENU.md)).
 
 ## 11. For M2h (high frame rate)
