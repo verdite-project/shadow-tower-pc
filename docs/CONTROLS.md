@@ -81,8 +81,10 @@ front end, dialogue and door scenes.
 
 ## 2. Settings (`settings.ini`, `[controls]`)
 
-`[controls]` is a section of the renderer's `settings.ini`, which lives in the data folder. The renderer's reader
-skips the section, and the controls read only the section. With a window, a file that has no `[controls]` section
+`[controls]` is a section of the renderer's `settings.ini`, which lives in the data folder, after the general keys
+([M2_FEATURES.md](M2_FEATURES.md), "The settings file's layout"). The controls read only the section's keys; the
+renderer's reader skips them, but takes a general key found in the section (earlier builds appended the menu's new
+keys after it). With a window, a file that has no `[controls]` section
 gets one at start, with the defaults. Headless runs read only the file that `--render-settings` names, and never
 write.
 
@@ -116,7 +118,7 @@ right_hand = Space, Mouse Left
 | `port_controls_listen(a, slot)`, `_listening()` | Rebind: the next key, mouse button or wheel notch goes into the slot (Escape cancels). The game sees nothing of that press |
 | `port_controls_mouse_sensitivity()` / `_set_...`, `_mouse_invert_y`, `_mouse_look`, `_mouse_lead` | The mouse settings |
 | `port_controls_reset_defaults()` | Section 1's defaults |
-| `port_controls_save()` | Rewrite the file's `[controls]` section and keep the rest of the file as it is |
+| `port_controls_save()` | Rewrite the file's `[controls]` section and keep the rest of the file, in its layout (`render.c`'s one writer) |
 | `port_controls_set_blocked(1/0)` | The overlay opened or closed: the mouse is let go, the game gets nothing from the keyboard and mouse, and keys held when it closes are ignored until let go |
 
 `port_controls_event(const SDL_Event *)` sees every event first, in `platform_pump`. It returns 1 only for the

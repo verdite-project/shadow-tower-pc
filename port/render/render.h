@@ -82,6 +82,9 @@ typedef struct {
     /* retail quirks (docs/M2_2D.md); the PS1 look restores retail */
     int message_dim;      /* the screen stays dimmed while an inscription's text shows, as behind a spoken line's
                              (1, default); 0: retail's (bright behind the text, a dark flash as it closes) */
+    /* gameplay (docs/GAMEPLAY.md); not part of the PS1 look */
+    int auto_key;         /* examining a door locked with a key in the bag unlocks it as the item menu would (1,
+                             default; game/st_auto_key.c); 0: retail's (use the key from the menu) */
 } RenderSettings;
 
 extern RenderSettings render_settings;
@@ -99,9 +102,14 @@ int render_set_option(const char *key, const char *value);
 /* the key's current value as the settings file writes it; 0: a key */
 int render_get_option(const char *key, char *out, int size);
 /* writes the keys render_set_option changed into the settings file, keeping its other lines (comments, the keys
- * not changed, the order); 0: written or nothing to write, -1: no settings file (headless without
- * --render-settings, or none) or it cannot be written */
+ * not changed, the order) and its layout (the general keys, then each [section]: render.c, settings_write); 0:
+ * written or nothing to write, -1: no settings file (headless without --render-settings, or none) or it cannot be
+ * written */
 int render_settings_save(void);
+/* the whole settings file rewritten with the [controls] section written afresh (port_controls_save); 0, or -1 */
+int render_settings_write_controls(void);
+/* --print-settings 1: prints every general key's value and the [controls] section (after port_controls_init) */
+void render_settings_print(void);
 /* the settings file's path, or NULL when there is none */
 const char *render_settings_file(void);
 
@@ -313,6 +321,7 @@ typedef struct {
     int count, cap;
     unsigned int path_mask;   /* only these paths are kept (draw_only) */
     int dropped;
+    unsigned int build;       /* counts render_build's pictures (an emitter's per-picture cache: render_model.c) */
 } RDrawList;
 
 /* a slot for one more primitive of `path` (NULL when the path is filtered out or the list is
@@ -379,6 +388,16 @@ void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniform
  * resolved before the 2D; the multisampled colour starts as clear_rgb, or (NULL) as the target's picture */
 void render_draw_out_ms(const RenderBackend *b, const RDrawOut *out, const RUniforms *u, int samples,
     const float clear_rgb[3]);
+
+/* M2g: a record whose picture is 4:3 in a widescreen picture (1: drawn pillarboxed, into the 4:3 box): the front
+ * end's (movies, the title, the logos, the opening text, the ending), a picture shown from VRAM (the loading
+ * picture), the high-resolution menu pages, and any other without the world (the memory card screens, the
+ * window after a game over). Play (the world, the HUD at the edges) is widescreen. A record drawn over the
+ * last picture with no world of its own keeps that picture's shape (`last`: 1 pillarboxed, 0 wide, -1 none).
+ * A record over the saved screen (R_BASE_SNAPSHOT: the menus, the shops, the pause screen) takes the saved
+ * screen's shape (`saved`, the same values): over a picture of play it is widescreen, the saved screen drawn
+ * at the full width and the menu's 4:3 panels centred over it (its full-screen darken stretched). */
+int render_record_pillar(const RFrame *f, int last, int saved);
 
 /* ---- presentation (render.c) ----------------------------------------------------------------- */
 

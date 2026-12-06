@@ -3,6 +3,7 @@
 // binding, then press the key, mouse button or controller button for it (Escape cancels). Changes save to [controls] at once.
 // A key or button bound to more than one action is highlighted (both act at each press).
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -145,6 +146,28 @@ void bindings() {
 void controls_tab() {
     mouse_settings();
     bindings();
+}
+
+int controls_apply(const char *key, const char *value) {
+    if (std::strcmp(key, "mouse_sensitivity") == 0) {
+        port_controls_set_mouse_sensitivity(std::atof(value));
+    } else if (std::strcmp(key, "mouse_look") == 0) {
+        port_controls_set_mouse_look(std::atoi(value) != 0);
+    } else if (std::strcmp(key, "mouse_invert_y") == 0) {
+        port_controls_set_mouse_invert_y(std::atoi(value) != 0);
+    } else if (std::strcmp(key, "mouse_lead") == 0) {
+        port_controls_set_mouse_lead(std::atoi(value) != 0);
+    } else {
+        int a = 0;
+        while (a < port_controls_action_count() && std::strcmp(port_controls_action_id(a), key) != 0) {
+            a++;
+        }
+        if (a == port_controls_action_count() || port_controls_set_binding(a, 0, value) != 0) {
+            return -1;
+        }
+    }
+    save();
+    return 0;
 }
 
 } // namespace menu

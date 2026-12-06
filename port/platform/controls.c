@@ -815,6 +815,21 @@ static const char *settings_path(void) {
     return p != NULL && strcmp(p, "none") != 0 ? p : NULL;
 }
 
+int port_controls_is_key(const char *key) {
+    int a;
+
+    if (strcmp(key, "mouse_sensitivity") == 0 || strcmp(key, "mouse_invert_y") == 0 || strcmp(key, "mouse_look") == 0
+        || strcmp(key, "mouse_lead") == 0) {
+        return 1;
+    }
+    for (a = 0; a < PORT_ACT_COUNT; a++) {
+        if (strcmp(key, actions[a].id) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* "key = value" of the [controls] section (value: the rest of the line, trimmed) */
 static void set_key(const char *path, const char *key, const char *value) {
     int a;
@@ -881,13 +896,16 @@ static int read_settings(const char *path) {
         for (end = eq + strlen(eq); end > eq && isspace((unsigned char)end[-1]);) {
             *--end = 0;
         }
-        set_key(path, p, eq);
+        if (port_controls_is_key(p)) {
+            set_key(path, p, eq);
+        } /* (else a general key an earlier build appended after the section: port/render/render.c reads it) */
     }
     fclose(f);
     return found;
 }
 
-static void write_section(FILE *f) {
+void port_controls_write_section(void *file) {
+    FILE *f = file;
     int a, s;
 
     fprintf(f, "[controls]\n"
@@ -918,54 +936,10 @@ static void write_section(FILE *f) {
 }
 
 int port_controls_save(void) {
-    const char *path = settings_path();
-    FILE *f;
-    char *keep = NULL, line[512];
-    size_t keep_len = 0, keep_cap = 0;
-    int in_section = 0;
-
-    if (path == NULL) {
+    if (settings_path() == NULL) {
         return -1;
     }
-    /* the file without its [controls] section, then the section at its end */
-    if ((f = fopen(path, "r")) != NULL) {
-        while (fgets(line, sizeof line, f)) {
-            const char *p = line;
-            size_t n = strlen(line);
-
-            while (isspace((unsigned char)*p)) {
-                p++;
-            }
-            if (*p == '[') {
-                in_section = strncmp(p, "[controls]", 10) == 0;
-            }
-            if (in_section) {
-                continue;
-            }
-            if (keep_len + n + 1 > keep_cap) {
-                keep_cap = (keep_len + n + 1) * 2;
-                keep = realloc(keep, keep_cap);
-            }
-            memcpy(keep + keep_len, line, n);
-            keep_len += n;
-        }
-        fclose(f);
-    }
-    if ((f = fopen(path, "w")) == NULL) {
-        free(keep);
-        port_log("[controls] cannot write %s\n", path);
-        return -1;
-    }
-    if (keep_len > 0) {
-        fwrite(keep, 1, keep_len, f);
-        if (keep[keep_len - 1] != '\n') {
-            fputc('\n', f);
-        }
-        fputc('\n', f);
-    }
-    free(keep);
-    write_section(f);
-    return fclose(f) == 0 ? 0 : -1;
+    return render_settings_write_controls(); /* (the whole file, [controls] afresh, in the file's layout) */
 }
 
 /* ---- --kbm-events ------------------------------------------------------------------------------------ */
@@ -1119,15 +1093,8 @@ void port_controls_init(void) {
         mouse_lead = cl_mouse_lead;
     }
     /* a window's settings file (the data folder's, which the renderer writes when missing) gets the section */
-    if (path != NULL && !has_section && !port_options.headless) {
-        FILE *f = fopen(path, "a");
-
-        if (f != NULL) {
-            fputc('\n', f);
-            write_section(f);
-            fclose(f);
-            port_log("[controls] wrote the default controls to %s\n", path);
-        }
+    if (path != NULL && !has_section && !port_options.headless && render_settings_write_controls() == 0) {
+        port_log("[controls] wrote the default controls to %s\n", path);
     }
     if (synth_path != NULL && load_synthetic(synth_path) != 0) {
         port_exit(1, "--kbm-events");

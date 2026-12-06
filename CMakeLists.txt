@@ -386,6 +386,7 @@ add_library(st_sdk STATIC
     game/st_fdat.c
     game/st_automap.c
     game/st_controls.c
+    game/st_auto_key.c
     game/render/st_render_world.c
     game/render/st_render_model.c
     ${CMAKE_BINARY_DIR}/gen/overlay_table.c)
@@ -494,6 +495,7 @@ add_library(st_platform STATIC
     port/platform/osd.c
     port/platform/keys.c
     port/platform/quicksave.c
+    port/platform/gameplay.c
     port/platform/savestate.c
     port/platform/state_file.c
     port/platform/stubs.c
@@ -776,11 +778,17 @@ if(ST_STATE_COMPARE)
         --render-compare ${CMAKE_BINARY_DIR}/test_render/compare_features_menu)
     set_tests_properties(render_compare_features_menu PROPERTIES PASS_REGULAR_EXPRESSION
         "compare: [1-9][0-9]* pictures, 0 over the limit")
-    # M2g: the pause menu and its pages shown natively at 16:9 (pillarboxed over the saved screen)
+    # M2g: the pause menu and its pages shown natively at 16:9 (widescreen over the saved screen of play)
     st_disc_test(render_native_dump_wide_menu COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
         --start st --input ${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt --input-sync 1528
         --frames 900 --max-vblanks 8000 --renderer native --window 1280x720
         --dump-frames ${CMAKE_BINARY_DIR}/test_render/dump_wide_menu --dump-every 100)
+    # the pause menu at 16:9 keeps the widescreen world behind it, darkened as retail darkens its saved screen
+    # (cmake/menu_wide_check.cmake: the columns beside the 4:3 box against the play picture before SELECT)
+    st_disc_test(render_native_wide_menu_backdrop
+        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${CMAKE_BINARY_DIR}/test_render/wide_menu_backdrop
+            -DDISC=${ST_TEST_DISC} -DINPUT=${CMAKE_SOURCE_DIR}/tools/state_tests/menu_select.txt
+            -P ${CMAKE_SOURCE_DIR}/cmake/menu_wide_check.cmake)
 endif()
 # M2f: the front end shown natively (movies 24-bit, the logo, the title), in modern at 3x
 st_disc_test(render_native_dump_fe COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
@@ -1189,6 +1197,12 @@ set_tests_properties(state_audio_movie PROPERTIES FIXTURES_REQUIRED state_audio_
 st_disc_test(kbm_headless
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC} -DDIR=${CMAKE_BINARY_DIR}/test_kbm
         -DEVENTS=${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt -P ${CMAKE_SOURCE_DIR}/cmake/kbm_check.cmake)
+# unlock with keys you carry (docs/GAMEPLAY.md): area 6's BRASS KEY door built from the disc (a new game, the game's
+# warp, the key given), interacted with: unlocked and opened exactly as after the item menu's use of the key, also
+# with the PS1 look; nothing with auto_key 0 or without the key
+st_disc_test(auto_key
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC}
+        -DDIR=${CMAKE_BINARY_DIR}/test_auto_key -DSRC=${CMAKE_SOURCE_DIR} -P ${CMAKE_SOURCE_DIR}/cmake/auto_key_check.cmake)
 # a save state round trip across the same events (saved before them; the loaded run replays them from its vblank)
 st_state_test(kbm 280 700 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/kbm_events.txt")
 st_state_test(kbm_highfps 280 700

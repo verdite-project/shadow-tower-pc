@@ -4416,7 +4416,7 @@ effect	position	skipped				uninitialised: effect_spawn copies the caller's VECTO
 effect	velocity	skipped				uninitialised: the same, the caller's SVECTOR direction	0
 sound_listener	listener.vx	stgte_long	0x10	0x10	4	raw	3
 sound_listener	listener_rot.vx	int16_t	0x20	0x20	2	raw	3
-sound_listener	slots[*].block	skipped				pointer	0
+sound_listener	slots[*].buf	skipped				pointer	0
 sound_listener	bufs[*].data	skipped				pointer	0
 sound_listener	listener	skipped				uninitialised local (game_loop)	0
 lighting	unk0	u8	0x0	0x0	1	raw	12

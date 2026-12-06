@@ -10,6 +10,7 @@
 #include <port/asan.h>
 #include <port/controls.h>
 #include <port/disc.h>
+#include <port/gameplay.h>
 #include <port/host.h>
 #include <port/images.h>
 #include <port/memory.h>
@@ -77,6 +78,7 @@ static void usage(void) {
     fputs(audio_usage(), stderr);
     fputs(port_state_usage(), stderr);
     fputs(port_quick_usage(), stderr);
+    fputs(port_auto_key_usage(), stderr);
     fputs(port_keys_usage(), stderr);
     fputs(port_controls_usage(), stderr);
     fputs(render_usage(), stderr);
@@ -218,6 +220,8 @@ int main(int argc, char **argv) {
             /* port/platform/controls.c: --kbm-events, --kbm-log, --mouse-* */
         } else if (port_quick_parse_option(argc, argv, &i)) {
             /* port/platform/quicksave.c: --quick-save-at, --quick-load, --teleport */
+        } else if (port_auto_key_parse_option(argc, argv, &i)) {
+            /* port/platform/gameplay.c: --auto-key-test */
         } else if (port_state_parse_option(argc, argv, &i)) {
             /* port/platform/savestate.c: --load-state, --save-state-at, --build-id */
         } else if (audio_parse_option(argc, argv, &i)) {
@@ -276,6 +280,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     port_controls_init(); /* (the settings file's [controls] section: after the renderer's options name it) */
+    render_settings_print();
     if (platform_init(port_options.headless ? PLATFORM_HEADLESS : 0) != 0) {
         return 1;
     }

@@ -63,6 +63,9 @@ void menu_set_help(const char *text);
 // The Controls tab (port/ui/menu_controls.cpp): key bindings and mouse settings, filled in by the keyboard and
 // mouse controls' work
 void controls_tab();
+// --ui-set's controls.KEY=VALUE (tests): a [controls] key changed as the Controls tab changes it (an action's first
+// binding, mouse_*), then saved as the tab saves; 0, or -1 for no such key or value
+int controls_apply(const char *key, const char *value);
 
 } // namespace menu
 

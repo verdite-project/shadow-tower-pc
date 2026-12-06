@@ -81,8 +81,14 @@ void port_controls_set_mouse_look(int on);
 int port_controls_mouse_lead(void);
 void port_controls_set_mouse_lead(int on);
 
-/* writes the [controls] section of the settings file (the rest of the file is kept as it is); 0, or -1 */
+/* writes the [controls] section of the settings file afresh (the rest of the file is kept, in its layout:
+ * port/render/render.c, settings_write); 0, or -1 */
 int port_controls_save(void);
+/* 1: key is one of the [controls] section's (an action's id, mouse_*); the settings file's other keys found in
+ * [controls] are general keys */
+int port_controls_is_key(const char *key);
+/* the [controls] section ("[controls]" and its lines) as the controls stand into f (a FILE *) */
+void port_controls_write_section(void *f);
 /* rebinding: the next key or mouse button pressed is bound to (action, slot) (Escape cancels); the game sees
  * nothing of that press. port_controls_listening: 1 while waiting */
 void port_controls_listen(int action, int slot);

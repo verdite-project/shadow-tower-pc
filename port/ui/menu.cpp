@@ -106,7 +106,7 @@ struct Set {
     unsigned int vblank;
     char key[48], value[80];
 };
-const int MAX_SETS = 16;
+const int MAX_SETS = 32;
 Set sets[MAX_SETS];
 int set_count, set_next;
 
@@ -270,6 +270,14 @@ const Row audio_rows[] = {
      5, "%d%%"},
 };
 
+const Row gameplay_rows[] = {
+    {nullptr, "Conveniences", "", RowKind::heading},
+    {"auto_key", "Unlock With Keys You Carry",
+     "Examining a locked door or gate whose key is in your bag unlocks and opens it, as using the key from the "
+     "item menu would (a key the menu uses up is used up). Off: use the key from the menu, as on the PS1.",
+     RowKind::toggle},
+};
+
 const Row menu_rows[] = {
     {nullptr, "This Menu", "", RowKind::heading},
     {"menu_pause", "Pause While Open", "The game holds still while this menu is open.", RowKind::toggle},
@@ -336,6 +344,7 @@ const Tab tabs[] = {
     {"graphics", "Graphics", graphics_rows, COUNT(graphics_rows), nullptr},
     {"framerate", "Frame Rate", frame_rows, COUNT(frame_rows), nullptr},
     {"audio", "Audio", audio_rows, COUNT(audio_rows), nullptr},
+    {"gameplay", "Gameplay", gameplay_rows, COUNT(gameplay_rows), nullptr},
     {"controls", "Controls", nullptr, 0, controls_tab},
     {"map", "Map", map_rows, COUNT(map_rows), nullptr},
     {"tools", "Tools", nullptr, 0, tools_tab},
@@ -1086,7 +1095,8 @@ extern "C" const char *menu_usage(void) {
            "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too;\n"
            "                    TAB:end@VBLANK: the tab scrolled to its end, DIR/ui_TAB_end_VBLANK.png)\n"
            "  --ui-shot-dir DIR where --ui-shot writes (default .)\n"
-           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n"
+           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests);\n"
+           "                    controls.KEY: a [controls] key as the Controls tab changes it\n"
            "  --automap-shot full@VBLANK|mini@VBLANK|tower@VBLANK[,...]  with --automap: open the full map (or wait\n"
            "                    for the minimap, or open the Tower view) once in play from that vblank and write\n"
            "                    DIR/amap_KIND_VBLANK.png\n"
@@ -1230,7 +1240,13 @@ extern "C" int menu_paused(void) {
 
 extern "C" void menu_vblank(void) {
     while (set_next < set_count && sets[set_next].vblank <= port_vblank_count) {
-        menu::menu_apply(sets[set_next].key, sets[set_next].value);
+        const char *key = sets[set_next].key;
+        if (std::strncmp(key, "controls.", 9) == 0) {
+            int r = menu::controls_apply(key + 9, sets[set_next].value);
+            port_log("[menu] %s = %s%s\n", key, sets[set_next].value, r == 0 ? "" : ": not a choice");
+        } else {
+            menu::menu_apply(key, sets[set_next].value);
+        }
         set_next++;
     }
     if (!ready || shot_next >= shot_count || shot_opened || port_vblank_count < shots[shot_next].vblank) {

@@ -142,6 +142,117 @@ faces of the world and of every model part compared for coplanar overlap within 
 pitching down by `look` lines) and fails a picture where the writing's red pixels drop under a
 quarter of those three pictures before and after: before the fix 15 pictures fail, after it none.
 
+**Doors (door-zfight, 2026-12-05).** A closed wooden door (model 131; the doors are creatures, slots
+of `vis_table_a`) stands in its doorway with its front in the plane of the doorway's own world faces:
+the door block's frame and, where the door is closed, the block's own picture of the closed door. The
+owner saw the door's frame replaced by a slightly offset copy (the block's faces) at a corridor's end
+and at the stairwell's door to the Solitary Region. Retail has the same flip: the world's OT key is a
+face's farthest corner, the model's its mean depth, and both land in the same few OT slots (119-121
+at 3,800), so the PS1 look and the oracle draw the doorway's faces over the door's frame in some views
+and the door in others, as the view turns (`pictures/` of the bug folder). Modern had it too, through
+the GTE pose's wobble: in a turn on the spot the door lay from 2.5 units in front of its doorway to
+1.1 behind it, and the doorway won the depth test in those pictures (the frame's right stile and top
+went missing for a picture). A whole door is not flat, so the decal rule did not take it.
+
+The fix extends the rule from flat parts to faces (`render_model.c`, `face_on_surface`): a face of a
+creature, area object or ground item that lies in an opaque world face of the picture (facing the
+same way within 6 degrees, every corner within 3 units of its plane, their boxes overlapping) is
+pulled toward the eye like a decal (`4 + z/512` units along the view ray: the picture does not move).
+The world is drawn before the models (`world_render_frame`), so its faces are in the draw list when
+the parts come; the list's opaque world faces are gathered once a picture (`RDrawList.build`) and each
+part tests only those near its box. Only faces lying in a world face move, into the open space in
+front of that face; the part's other faces keep their depth, so nothing shows through a wall: the
+`st_render_test` case now has a solid part whose front lies a unit behind the wall (drawn, as a door
+in its doorway) and the same part 8 units behind (hidden), with the flat cases as before. The PS1 look
+replays the OT and is unchanged (the owner's spots in the PS1 look: every picture identical).
+
+The sweep (the 36-area tour's 57 arrival points and both owner spots, the player turning on the spot,
+every 4th picture; and a scan of the stairwell, areas 0, 1, 40 and 41, from its six arrival points and
+the owner's spot by the Solitary Region's door, three full turns at three pitches, every 2nd picture;
+camera-space faces of the world and of every model part compared for coplanar overlap within 3 units):
+
+- before the fix, model faces from 3 units in front of to 3 behind a world face: the doors at the
+  owner's spots (model 131: from 3.5 in front to 2.9 behind its doorway in the stairwell, 3.0 to 1.3 at
+  the corridor's end), area 2's door (402, edge faces 1 unit inside the frame), areas 24 (303, up to
+  1.0 behind), 26 (392, 0.6), 27 (264, 0.7), 25 (415), 30 (308), 33 (322), 37 (131), 3 (454) and the
+  shops' 410 (areas 44 and 46, up to 1.6); the stairwell's arrival points showed no other door in a
+  world face (area 41's model 45 lies 12 units in front of its wall);
+- after it, no model face lies behind a world face within the band anywhere (each is pulled at least
+  4 units in front); the dumped pictures (every 40th of each tour leg, every 10th of each scan, 960x540)
+  are the same before and after within 24 levels but for the owner's two doors, where the frame's
+  stile and top come back in the turning views (`pictures/` of the bug folder): nothing pulled shows
+  through anything.
+
+`zspot_test.py` has the two doors (cover test, section 7): with the owner's view turning a little both
+passed before and after (the door was in front there); turning on the spot, before the fix the corridor's
+door lost to its doorway in 2 of 319 pictures and the stairwell's in 5 of 224, after it in none.
+
+**Decals set into their wall (decal-embed, 2026-12-05).** Area 27's red writing (object model 477, the
+picture of area 4's writing, a flat decal) was missing altogether in the owner's quick save, at every
+angle; models alone (`--draw-only model`) showed it, and so did the oracle. It is not in its wall's plane:
+the wall steps out under the upper wall by about 128 units, and the writing lies in the upper wall's plane,
+120 units behind the face of the lower part, where it shows (camera space: wall faces 167 and 184 of the
+picture at plane distance 1,484, the writing's 14 corners all 119.9 to 120.4 units behind it). Retail draws it
+there by the object's OT depth bias: its area record's `depth_bias` is -5, so `world_draw_objects` sets
+`sp->ot` 5 slots nearer (`ot_base` -5 in the record: 160 units of camera z, 32 a slot), and the wall's key
+(its farthest corner) always comes before the writing's (its mean depth less 160). The depth buffer knows no
+OT: the plain decal pull (4 + z/512, 7 units there) left it 113 units behind the wall, which won. Area 12's
+writing (model 476) had the same trouble in part: its first glyphs were cut off behind the uneven rock face
+in front of them (the tour's arrival point 12:1, the player turning).
+
+The fix (`render_model.c`, `decal_embed_depth`): a decal (a flat area object or ground item part) with a
+negative `ot_base` that lies behind an opaque world face of the picture, parallel to it (within about 6
+degrees), seen through it (its corners' view rays meet the face's plane inside the face's box) and no deeper
+than its bias (each corner's camera z behind the face's plane along its view ray, at most 32 units a slot),
+is pulled toward the eye by that depth on top of the usual 4 + z/512: it lands just in front of the face, as a
+decal lying in it would, and the picture does not move. Only decals the game itself lifts move, only out of a
+face they are set into and by no more than the game's own lift; a decal behind a face it does not run parallel
+to (a corner, a pillar's side), a deeper one, an unbiased one and a solid part stay hidden (`st_render_test`).
+Shadows keep the plain pull (their -4/-5 slots lift them over the floor they lie on). The PS1 look replays the
+OT and is unchanged.
+
+The sweep (the tour's 65 arrival points, the player turning on the spot, every 4th picture at 960x540,
+before and after): every picture the same but area 12's writing, which is now whole, as in the oracle
+(`pictures/area12_*.png` in the bug folder). `zspot_test.py`'s `walltext_area27` (the owner's view
+pitching down) fails before the fix (the writing missing in 167 of 349 pictures) and passes after it.
+
+**Ground items and decorations sunk into the floor (ground-embed, 2026-12-06).** In the owner's quick
+save in area 12 a Cune (money a creature dropped; ground item model 663, 175 vertices) was missing in modern
+at every angle; models alone, the oracle and the PS1 look show it on the floor. A second save in area 12 had a
+bone pile (object models 440 and 441) mostly gone under the floor. They lie under the floor face they rest
+on: the Cune wholly, 56 to 74 units under faces 88 and 89 of the picture (their normals 1.00 with the world's
+up); the bone pile up to 147 under, the rest above. The game places ground items by its collision floor
+(`ground_items_update`'s fall stops on `next_floor_dist`), not by the faces drawn. Retail shows them whole by
+the OT alone, with no bias (`ot_base` 0): the floor's key is its farthest corner (72 for the Cune's faces), a
+model face's its mean depth (60 to 63 for the Cune; 69 to 87 for the bone pile against the floor's 100), so
+the whole part comes after the floor. The depth buffer has no OT and the floor won.
+
+The fix (`render_model.c`, `ground_embed_depth`): a part of a ground item or area object seen through a
+floor face (an opaque world face of the picture, facing the eye, within 60 degrees of level: its normal
+against the world's up in camera space, from the picture's camera; a corner counts when its view ray meets the
+face's plane inside the face, before the corner) is pulled toward the eye by its deepest such corner's camera
+z behind the face, on top of the usual 4 + z/512, when
+- retail draws the whole part after that face: the face's OT key is above every face key of the part (the
+  keys the drawers give: the face's farthest corner, the part's faces' mean depth plus their biases), and
+- the part lies on the floor: every corner within 256 units of the face's plane, above or below (half the
+  512-unit body a falling item has in the collision test). Not an item on the floor of a room below, and
+  not a pillar, a tablet or a hanging sheet standing on the floor with its foot in it (area 0's object 410,
+  2,450 units tall with a corner 46 under the floor, and the shop tablets of areas 11 and 32 keep their
+  depth).
+
+Every other world face in front of the part (a wall, a pillar's side, a floor retail draws after the part)
+keeps hiding what it hid: the pull stops a unit short of the nearest corner it hides. So nothing shows
+through a wall, and nothing retail's own order hides is shown. Creatures keep their depth. The PS1 look
+replays the OT and is unchanged.
+
+The sweep (the tour's 65 arrival points, the player turning on the spot, every 8th picture at 960x540,
+before and after): every picture the same but area 25's arrival point, where a ground item (model 708, a
+blade lying half in the floor) is now whole. Two items of area 3 (points 3:5 and 3:6, item models 663 and
+699) lie 84 to 256 units under the floor across the lava; their keys (297 to 327) are above the floor's (283),
+so retail hides them (the oracle does not show them) and they stay hidden. `zspot_test.py`'s `cune_area12` and `skeleton_area12` (the owner's
+two saves, the view pitching down) fail before the fix (1.2% and 26% of the models' pixels shown) and pass
+after it (at least 94% and 85%).
+
 Camera-space parts (`camera` set: effects with no view matrix) always use the PS1-look replay; they
 only appear when effects are drawn.
 
@@ -230,10 +341,20 @@ area banner over black at 100), dies, and the title shows from 125. Both are in
   with the VRAM the shop has already loaded; from 182 on the pictures are exact).
 - `st_render_test` (no disc, GL): a wall block and an area object through the world and model
   emitters in modern with 4x MSAA: a flat object a unit behind the wall's plane is drawn over it
-  (decal-zfight), a solid one a unit behind and a flat one 60 units behind stay hidden.
-- Local, not in ctest (the quick save is a player's): `tools/zspots/zspot_test.py --exe
-  out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder of zfight-decal-1205/>`
-  (section 4).
+  (decal-zfight), so is a solid one whose front lies a unit behind it (door-zfight); a solid one 8
+  units behind and a flat one 60 units behind stay hidden; with an OT bias of -5 a flat object 120 units
+  behind is drawn (decal-embed), one 200 behind, one without the bias and a solid one stay hidden.
+  ground-embed: a floor 600 units under the eye and a part on it: a ground item 60 units under the floor
+  and an area object 120 under are drawn over it; one 300 under, a creature 60 under, and an item whose OT
+  key is above the floor's (retail draws the floor last) stay hidden.
+- Local, not in ctest (the quick saves are a player's): `tools/zspots/zspot_test.py --exe
+  out/windows-clang-compare/shadowtower.exe --disc ... --saves <folder holding zfight-decal-1205/ and
+  zfight-door-1205/, walltext-invisible-1205/ and cune-underfloor-1206/>` (section 4): area 4's writing, and the two doors, each
+  with the owner's view turning a little (`door_look.txt`) and with the player turning on the spot
+  (`door_turn.txt`), area 27's writing set into its wall (`walltext_area27`, which must also be seen
+  in half the pictures), and area 12's Cune and bone pile sunk into the floor (`cune_area12`,
+  `skeleton_area12`, from `cune-underfloor-1206/`: at least 60% of the models' pixels shown in every
+  picture).
 
 ## 8. Performance
 
