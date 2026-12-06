@@ -1048,6 +1048,9 @@ static struct {
     r_u32 snap_id;
     int snap;
     int snap_w, snap_h;   /* the size the saved screen was drawn at */
+    float snap_wide;      /* M2g: and its 3D's width over a 4:3 picture's (1: 4:3) */
+    r_u32 shape_id;       /* M2g: the saved screen whose shape `shape` holds (saved_shape) */
+    int shape;
     int pillar;           /* M2g: the picture it holds is pillarboxed (a record drawn over it keeps that) */
 } slots[2];
 
@@ -1246,9 +1249,29 @@ static int draw_record(int target, int w, int h, const RenderSettings *s, const 
     return 0;
 }
 
+/* the saved screen's shape in slot `slot` (render_record_pillar: 1 pillarboxed, 0 wide; -1: no saved screen of
+ * ours), fixed when it is first asked for: the shape of the picture the game saved (a picture of play: wide; a
+ * menu page: 4:3; a menu over an earlier saved screen: that one's) */
+static int saved_shape(int slot) {
+    r_u32 id;
+    const RFrame *f = render_saved(&id);
+
+    if (f == NULL) {
+        return -1;
+    }
+    if (slots[slot].shape_id != id) {
+        int earlier = slots[slot].shape_id != 0 ? slots[slot].shape : -1;
+
+        slots[slot].shape = render_record_pillar(f, slots[slot].valid ? slots[slot].pillar : -1, earlier);
+        slots[slot].shape_id = id;
+    }
+    return slots[slot].shape;
+}
+
 /* the saved screen as slot `slot` draws it (built once per saved screen, at w x h: the 4:3 box of the
- * pillarboxed menus): the target that holds it, or -1 */
-static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msaa) {
+ * pillarboxed menus, or the whole widescreen picture `wide` (M2g: a saved picture of play, Hor+)): the target
+ * that holds it, or -1 */
+static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msaa, float wide) {
     r_u32 id;
     const RFrame *f = render_saved(&id);
     int old = 2 + slot * 2 + slots[slot].snap, next = 2 + slot * 2 + (1 - slots[slot].snap);
@@ -1257,11 +1280,11 @@ static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msa
     if (f == NULL) {
         return -1;
     }
-    if (slots[slot].snap_id == id && slots[slot].snap_w == w && slots[slot].snap_h == h) {
+    if (slots[slot].snap_id == id && slots[slot].snap_w == w && slots[slot].snap_h == h && slots[slot].snap_wide == wide) {
         return old;
     }
-    /* the newest picture when the game saved it, drawn as it was then (its VRAM copy), 4:3 */
-    v.wide = 1.0f;
+    /* the newest picture when the game saved it, drawn as it was then (its VRAM copy), at the shape it had */
+    v.wide = wide;
     v.box_x = 0;
     v.box_w = 0;
     v.msaa = msaa;
@@ -1272,40 +1295,8 @@ static int saved_screen(int slot, int w, int h, const RenderSettings *s, int msa
     slots[slot].snap_id = id;
     slots[slot].snap_w = w;
     slots[slot].snap_h = h;
+    slots[slot].snap_wide = wide;
     return next;
-}
-
-/* a record draws the world (play, a shop, a dialogue over the live world) */
-static int has_world(const RFrame *f) {
-    r_u32 i;
-
-    for (i = 0; i < f->chunk_count; i++) {
-        if (render_chunk(f, i)->emitter == R_EMIT_WORLD) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* M2g: a record whose picture is 4:3 in a widescreen picture: the front end's (movies, the title, the logos,
- * the opening text, the ending), a picture shown from VRAM (the loading picture), the menus and shops over
- * the saved screen, the high-resolution menu pages, and any other without the world (the memory card
- * screens, the window after a game over). A record drawn over the last picture with no world of its own
- * keeps that picture's shape. Play (the world, the HUD at the edges) is widescreen. */
-static int record_pillar(const RFrame *cur, int slot) {
-    if (cur == NULL) {
-        return 1;
-    }
-    if (cur->front_end || cur->base == R_BASE_VRAM || cur->base == R_BASE_SNAPSHOT || cur->screen_w != 320) {
-        return 1;
-    }
-    if (has_world(cur)) {
-        return 0;
-    }
-    if (cur->base == R_BASE_KEEP || cur->clip_empty) {
-        return slots[slot].valid ? slots[slot].pillar : 1;
-    }
-    return 1;
 }
 
 /* a record (the newest, or `which`) into target `slot` (0 the picture, 1 the comparison's) at w x h, `wide`
@@ -1314,7 +1305,7 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     float wide) {
     RenderSettings s = render_settings;
     const RFrame *cur = which != NULL ? which : render_latest(), *prev = which != NULL ? NULL : render_previous();
-    int snap = -1, pillar;
+    int snap = -1, pillar, saved = -1;
     RView v;
 
     s.ps1_look = ps1_look;
@@ -1327,7 +1318,10 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
     v.msaa = !ps1_look && s.msaa > 1 ? s.msaa : 0;
     v.box_w = 0;
     v.box_x = 0;
-    pillar = v.wide > 1.0f && record_pillar(cur, slot);
+    if (cur != NULL && cur->base == R_BASE_SNAPSHOT) {
+        saved = saved_shape(slot);
+    }
+    pillar = v.wide > 1.0f && render_record_pillar(cur, slots[slot].valid ? slots[slot].pillar : -1, saved);
     if (pillar) {
         v.box_w = (h * 4 + 1) / 3;
         if (v.box_w < w) {
@@ -1337,7 +1331,10 @@ static int draw_picture(int slot, int w, int h, int ps1_look, unsigned int draw_
         }
     }
     if (cur != NULL && cur->base == R_BASE_SNAPSHOT) {
-        snap = saved_screen(slot, v.box_w > 0 ? v.box_w : w, h, &s, v.msaa);
+        /* M2g: a menu over a saved picture of play is widescreen: the saved screen at the whole picture's size,
+         * Hor+ (the world beside the 4:3 view, as in play), the menu's panels centred over it; over a 4:3 saved
+         * screen the menu is pillarboxed and the saved screen drawn at the box's size */
+        snap = saved_screen(slot, v.box_w > 0 ? v.box_w : w, h, &s, v.msaa, v.box_w > 0 ? 1.0f : v.wide);
     }
     if (draw_record(slot, w, h, &s, cur, prev, now_ns, slot, snap, &v) != 0) {
         return -1;

@@ -380,6 +380,16 @@ void render_draw_out(const RenderBackend *b, const RDrawOut *out, const RUniform
 void render_draw_out_ms(const RenderBackend *b, const RDrawOut *out, const RUniforms *u, int samples,
     const float clear_rgb[3]);
 
+/* M2g: a record whose picture is 4:3 in a widescreen picture (1: drawn pillarboxed, into the 4:3 box): the front
+ * end's (movies, the title, the logos, the opening text, the ending), a picture shown from VRAM (the loading
+ * picture), the high-resolution menu pages, and any other without the world (the memory card screens, the
+ * window after a game over). Play (the world, the HUD at the edges) is widescreen. A record drawn over the
+ * last picture with no world of its own keeps that picture's shape (`last`: 1 pillarboxed, 0 wide, -1 none).
+ * A record over the saved screen (R_BASE_SNAPSHOT: the menus, the shops, the pause screen) takes the saved
+ * screen's shape (`saved`, the same values): over a picture of play it is widescreen, the saved screen drawn
+ * at the full width and the menu's 4:3 panels centred over it (its full-screen darken stretched). */
+int render_record_pillar(const RFrame *f, int last, int saved);
+
 /* ---- presentation (render.c) ----------------------------------------------------------------- */
 
 /* the platform's GL context is current: start the backend (es: GLES 3.0); 0: ready */
