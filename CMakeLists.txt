@@ -384,6 +384,7 @@ add_library(st_sdk STATIC
     game/st_quicksave.c
     game/st_teleport.c
     game/st_controls.c
+    game/st_menu_mouse.c
     game/st_auto_key.c
     game/render/st_render_world.c
     game/render/st_render_model.c
@@ -1002,6 +1003,21 @@ st_state_test(kbm_menus 450 900 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR
 st_disc_test(kbm_swap
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDISC=${ST_TEST_DISC} -DDIR=${CMAKE_BINARY_DIR}/test_kbm_swap
         -DEVENTS=${CMAKE_SOURCE_DIR}/tools/kbm/swap_events.txt -P ${CMAKE_SOURCE_DIR}/cmake/kbm_swap_check.cmake)
+# the mouse in menus (tools/kbm/menu_mouse_events.txt; docs/CONTROLS.md, "Mouse in menus"), the pointer in a 16:9
+# window: hover moves the main menu's cursor (down, then up), a click beside the rows does nothing, a click opens
+# EQUIP, hover and the wheel move and scroll its slot list, right-click goes back, a click on OPTIONS from another
+# row goes there first, hover in the options, EQUIP INFO's 640-wide slot grid by its own moves, the area list's
+# arrows (R1, L1) and wheel; play again after Escape. With menu_mouse 0 a click is CROSS wherever it is (retail)
+st_disc_test(kbm_menu_mouse COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/menu_mouse_events.txt --kbm-window 1280x720 --kbm-log --max-vblanks 2700)
+set_tests_properties(kbm_menu_mouse PROPERTIES
+    PASS_REGULAR_EXPRESSION "screen main cursor 4 scroll 0 target 4 .*screen main cursor 1 scroll 0 target 1 .*screen main cursor 1 scroll 0 target -1 kind 0 at 46 200.*press 4000 confirm.*screen equip cursor 0 .*screen equip cursor 2 scroll 0 target 2 .*screen equip cursor 4 scroll 1 .*pad 2000 menu.*screen main cursor 1 scroll 0 target 5 .*step .click..*screen main cursor 5 scroll 0 target 5 .*press 4000 confirm.*screen options cursor 2 scroll 0 target 2 .*screen equip_info cursor 8 scroll 0 target 8 .*screen area_info cursor 0 .*press 0800 button.*screen area_info cursor 1 scroll 2 .*press 0400 button.*screen area_info cursor 0 scroll 2 .*pad 0000 play"
+    FAIL_REGULAR_EXPRESSION "vblank 6[0-5][0-9] press")
+st_disc_test(kbm_menu_mouse_off COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+    --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/menu_mouse_events.txt --kbm-log --menu-mouse 0 --max-vblanks 700)
+set_tests_properties(kbm_menu_mouse_off PROPERTIES PASS_REGULAR_EXPRESSION "vblank 611 pad 4000 menu"
+    FAIL_REGULAR_EXPRESSION "press [0-9a-f]+ (step|confirm|wheel|button)|screen main cursor")
+st_state_test(kbm_menu_mouse 450 900 "--skip-frontend;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/menu_mouse_events.txt")
 # the keys themselves (--press): F5 in play into slot 1, then F7 in the boot movie's first frames
 st_disc_test(state_keys_save COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
     --skip-frontend --max-vblanks 1002 --press 1000:F5)
