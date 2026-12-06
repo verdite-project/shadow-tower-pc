@@ -11,6 +11,10 @@
  * quick save, in each save state's "amap" section and in a sidecar per card save (named by the save data's hash,
  * seen in port/sdk/card.c). A new game starts empty; loading any of those brings its fog back.
  *
+ * The map browser and the Tower view (M5): other areas' plans and markers off the disc, as the player would find
+ * them (game/st_automap.c st_automap_disc_records, st_automap_browse_things), under his fog; every area's explored part
+ * and the game's own kill percent (automap_tower.c).
+ *
  * --automap-dump DIR: once ST.EXE is in play, every area's plan is built from the disc (FDAT.T members
  * area * 10 + 1, the map blocks, and area * 10 + 5, the collision model) and written as DIR/area_NN.png (the top
  * view: screen up is +z, right +x; floors shaded by height, lighter is higher) and DIR/area_NN.txt (its counts);
@@ -35,6 +39,7 @@
 #include "automap_fog.h"
 #include "automap_markers.h"
 #include "automap_plan.h"
+#include "automap_tower.h"
 
 #define MEMBER_MAX (256 * 1024)
 #define RECORDS_BYTES 0xF800 /* member area * 10 + 1: vis_records, vis_source_masks, vis_axis_masks */
@@ -243,6 +248,9 @@ void port_automap_set_full_open(int open) {
     if (open && (!port_automap.enabled || !player.in_play)) {
         return;
     }
+    if (!open) {
+        port_automap_browse_home(); /* (closed, the map shows the player's own when it opens again) */
+    }
     if (open != full_open) {
         full_open = open;
         port_log("[automap] full map %s (vblank %u)\n", open ? "open" : "closed", port_vblank_count);
@@ -300,6 +308,12 @@ static void update_markers(const PortAutomapGame *g) {
     marker_count = amap_markers_build(things, n, g->area, &game_names, port_automap.items, port_automap.creatures, markers,
         PORT_AUTOMAP_THINGS);
     marker_count = amap_markers_place(markers, marker_count, port_automap_plan(), port_automap.reveal);
+    for (int i = 0; i < marker_count; i++) { /* (a way into another area: the full map can show it, M5) */
+        if (markers[i].kind == PORT_AUTOMAP_MARK_EXIT && markers[i].area != g->area && markers[i].area >= 0 &&
+            markers[i].area < 48 && real_area(markers[i].area)) {
+            markers[i].flags |= PORT_AUTOMAP_MARK_BROWSE;
+        }
+    }
     if (marker_area != g->area) {
         census_last[0] = 0; /* (a new area: its markers are logged at once) */
     }
@@ -841,6 +855,395 @@ static void fog_session(const PortAutomapGame *g) {
     }
 }
 
+/* ---- the map browser (docs/AUTOMAP.md "Browsing other areas") -------------------------------------------------- */
+/* After holyland's game/automap.c map browser: a history of the areas shown, each built off the disc as the player
+ * would find it (st_automap_disc_records: the doors' part swaps as the game makes them on entering it; the objects and
+ * items as game_progress keeps them), under the fog the player has of it. Read only, on the host's stack. */
+#define BROWSE_HISTORY 16
+typedef struct {
+    int area, from;
+} BrowseStop;
+static BrowseStop browse_history[BROWSE_HISTORY];
+static int browse_depth;
+static int browse_area = -1;           /* the area built in browse_plan_, -1 none */
+static PortAutomapPlan browse_plan_ = { .area = -1 };
+static unsigned char *browse_records;  /* its map blocks (the fog is made from them) */
+static unsigned char *disc_records, *disc_collision; /* scratch for plans off the disc */
+static PortAutomapThing browse_list[PORT_AUTOMAP_THINGS];
+static PortAutomapMarker browse_marks[PORT_AUTOMAP_THINGS], browse_placed[PORT_AUTOMAP_THINGS];
+static int browse_mark_count;
+static PortAutomapPlayer browse_focus_ = { .area = -1 };
+
+static int disc_buffers(void) {
+    if (browse_records == NULL) {
+        browse_records = malloc(MEMBER_MAX);
+        disc_records = malloc(MEMBER_MAX);
+        disc_collision = malloc(MEMBER_MAX);
+    }
+    return browse_records != NULL && disc_records != NULL && disc_collision != NULL ? 0 : -1;
+}
+
+/* an area's plan off the disc, its doors as the player would find them, under the player's fog; 0, or -1 */
+static int disc_plan(int area, PortAutomapPlan *plan, unsigned char *records) {
+    int size;
+
+    if (disc_buffers() != 0 || st_automap_disc_records(area, records, MEMBER_MAX) < RECORDS_BYTES) {
+        return -1;
+    }
+    size = st_fdat_read_member(area * 10 + 5, disc_collision, MEMBER_MAX);
+    if (size <= 0 || amap_plan_build(plan, area, records, disc_collision, (unsigned int)size) != 0) {
+        return -1;
+    }
+    amap_fog_apply(&fog, plan, records);
+    return 0;
+}
+
+/* the floor of the plan at (x, z) nearest height y (the highest with y NO_Y); NO_Y none */
+static int floor_at(const PortAutomapPlan *p, float x, float z, int y) {
+    long cell = amap_plan_cell(p, x, z);
+    int n, best = PORT_AUTOMAP_NO_Y;
+
+    if (cell < 0) {
+        return PORT_AUTOMAP_NO_Y;
+    }
+    for (n = 0; n < PORT_AUTOMAP_LAYERS && p->layers[cell * PORT_AUTOMAP_LAYERS + n].y != PORT_AUTOMAP_NO_Y; n++) {
+        int ly = p->layers[cell * PORT_AUTOMAP_LAYERS + n].y;
+
+        if (best == PORT_AUTOMAP_NO_Y || (y != PORT_AUTOMAP_NO_Y && abs(ly - y) < abs(best - y))) {
+            best = ly;
+        }
+    }
+    return best;
+}
+
+static int browse_build(const BrowseStop *s) {
+    int n, count, placed, i, ways = 0, seen, floor;
+    float fx = 0.0f, fy = 0.0f, fz = 0.0f;
+
+    if (!st_fdat_ready()) {
+        return 0;
+    }
+    browse_area = -1;
+    browse_mark_count = 0;
+    amap_plan_free(&browse_plan_);
+    memset(&browse_focus_, 0, sizeof browse_focus_);
+    browse_focus_.area = s->area;
+    browse_focus_.has_map = area_has_map(s->area);
+    snprintf(browse_focus_.title, sizeof browse_focus_.title, "%s", automap_area_name(s->area));
+    if (!browse_focus_.has_map) {
+        browse_area = s->area; /* (the stairwell and the shops: the title only) */
+        port_log("[automap] browse: area %d (%s): no map, the title only (vblank %u)\n", s->area, browse_focus_.title,
+            port_vblank_count);
+        return 1;
+    }
+    if (disc_buffers() != 0 || disc_plan(s->area, &browse_plan_, browse_records) != 0) {
+        port_log("[automap] browse: area %d cannot be read\n", s->area);
+        return 0;
+    }
+    n = st_automap_browse_things(s->area, browse_list, PORT_AUTOMAP_THINGS);
+    count = amap_markers_build(browse_list, n < 0 ? 0 : n, s->area, &game_names, port_automap.items, 0, browse_marks,
+        PORT_AUTOMAP_THINGS);
+    /* the markers the player has seen (all with the reveal cheat); a way into another area can be clicked */
+    memcpy(browse_placed, browse_marks, sizeof browse_marks[0] * (size_t)count);
+    browse_mark_count = amap_markers_place(browse_marks, count, &browse_plan_, port_automap.reveal);
+    for (i = 0; i < browse_mark_count; i++) {
+        PortAutomapMarker *m = &browse_marks[i];
+
+        if (m->kind == PORT_AUTOMAP_MARK_EXIT && m->area != s->area && m->area >= 0 && m->area < 48 &&
+            real_area(m->area)) {
+            m->flags |= PORT_AUTOMAP_MARK_BROWSE;
+        }
+    }
+    /* the point it is shown from (the level the full map shows first): its ways back to where it was reached from
+     * that the player has seen, on their floors; else the seen floor nearest its way back (or any seen floor); else
+     * its way back, its first way out, the middle of the plan */
+    placed = amap_markers_place(browse_placed, count, &browse_plan_, 1);
+    for (i = 0; i < browse_mark_count; i++) {
+        if (browse_marks[i].kind == PORT_AUTOMAP_MARK_EXIT && browse_marks[i].area == s->from) {
+            fx += browse_marks[i].x;
+            fy += browse_marks[i].y;
+            fz += browse_marks[i].z;
+            ways++;
+        }
+    }
+    if (ways == 0) {
+        float bx = 0.0f, bz = 0.0f, best = -1.0f;
+        int back = 0;
+        long c, cells = (long)browse_plan_.width * browse_plan_.height;
+
+        for (i = 0; i < placed && !back; i++) {
+            if (browse_placed[i].kind == PORT_AUTOMAP_MARK_EXIT && (browse_placed[i].area == s->from || s->from < 0)) {
+                bx = browse_placed[i].x;
+                bz = browse_placed[i].z;
+                fy = browse_placed[i].y;
+                back = 1;
+            }
+        }
+        for (c = 0; c < cells; c++) {
+            const PortAutomapLayer *l = &browse_plan_.layers[c * PORT_AUTOMAP_LAYERS];
+            float cx = browse_plan_.x0 + ((float)(c % browse_plan_.width) + 0.5f) * PORT_AUTOMAP_CELL;
+            float cz = browse_plan_.z0 + ((float)(c / browse_plan_.width) + 0.5f) * PORT_AUTOMAP_CELL;
+            float d = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
+            int n;
+
+            for (n = 0; n < PORT_AUTOMAP_LAYERS && l[n].y != PORT_AUTOMAP_NO_Y; n++) {
+                if (!(l[n].flags & PORT_AUTOMAP_WALL) && (browse_plan_.seen[c] >> n & 1) && (best < 0.0f || (back && d < best))) {
+                    best = d;
+                    fx = cx;
+                    fz = cz;
+                    fy = (float)l[n].y;
+                }
+            }
+        }
+        if (best >= 0.0f) {
+            ways = 1;
+        } else if (back) {
+            fx = bx;
+            fz = bz;
+            ways = 1;
+        }
+    }
+    for (i = 0; i < placed && ways == 0; i++) {
+        if (browse_placed[i].kind == PORT_AUTOMAP_MARK_EXIT) {
+            fx = browse_placed[i].x;
+            fy = browse_placed[i].y;
+            fz = browse_placed[i].z;
+            ways = 1;
+        }
+    }
+    if (ways == 0) {
+        fx = browse_plan_.x0 + (float)browse_plan_.width * PORT_AUTOMAP_CELL * 0.5f;
+        fz = browse_plan_.z0 + (float)browse_plan_.height * PORT_AUTOMAP_CELL * 0.5f;
+        fy = (float)browse_plan_.min_y;
+        ways = 1;
+    }
+    browse_focus_.x = fx / (float)ways;
+    browse_focus_.z = fz / (float)ways;
+    browse_focus_.y = fy / (float)ways;
+    i = floor_at(&browse_plan_, browse_focus_.x, browse_focus_.z, (int)browse_focus_.y);
+    if (i != PORT_AUTOMAP_NO_Y) {
+        browse_focus_.y = (float)i;
+    }
+    browse_area = s->area;
+    amap_explored(&browse_plan_, &seen, &floor);
+    port_log("[automap] browse: area %d (%s): plan %d x %d cells (%d blocks), %d markers, %d of %d floor cells seen, "
+             "shown from %.0f %.0f %.0f (vblank %u)\n",
+        s->area, browse_focus_.title, browse_plan_.width, browse_plan_.height, browse_plan_.blocks, browse_mark_count,
+        seen, floor, (double)browse_focus_.x, (double)browse_focus_.y, (double)browse_focus_.z, port_vblank_count);
+    return 1;
+}
+
+int port_automap_browse(int area, int from) {
+    BrowseStop stop;
+
+    if (!port_automap.enabled || area < 0 || area >= 48 || !real_area(area)) {
+        return 0;
+    }
+    if (area == player.area) { /* (the way back into the player's own area: home) */
+        port_automap_browse_home();
+        return 1;
+    }
+    stop.area = area;
+    stop.from = from;
+    if (!browse_build(&stop)) {
+        return 0;
+    }
+    if (browse_depth == BROWSE_HISTORY) {
+        memmove(browse_history, browse_history + 1, sizeof browse_history[0] * (BROWSE_HISTORY - 1));
+        browse_depth--;
+    }
+    browse_history[browse_depth++] = stop;
+    return 1;
+}
+
+void port_automap_browse_back(void) {
+    while (browse_depth > 1) {
+        browse_depth--;
+        if (browse_build(&browse_history[browse_depth - 1])) {
+            return;
+        }
+    }
+    port_automap_browse_home();
+}
+
+void port_automap_browse_home(void) {
+    if (browse_depth > 0) {
+        port_log("[automap] browse: home (vblank %u)\n", port_vblank_count);
+    }
+    browse_depth = 0;
+}
+
+int port_automap_browsing(void) {
+    return port_automap.enabled && browse_depth > 0 && browse_area >= 0 ? browse_area : -1;
+}
+
+const PortAutomapPlan *port_automap_browse_plan(void) {
+    return port_automap_browsing() >= 0 && browse_plan_.layers != NULL ? &browse_plan_ : NULL;
+}
+
+int port_automap_browse_markers(const PortAutomapMarker **list) {
+    *list = browse_marks;
+    return port_automap_browsing() >= 0 ? browse_mark_count : 0;
+}
+
+void port_automap_browse_focus(PortAutomapPlayer *out) {
+    *out = browse_focus_;
+}
+
+int port_automap_browse_self_test(void) {
+    PortAutomapPlan plan = { .area = -1 };
+    const PortAutomapPlan *live = port_automap_plan();
+    long cells, c;
+    int differ = 0, lost = 0, shared = 0, n;
+
+    if (live == NULL || disc_buffers() != 0 || disc_plan(live->area, &plan, disc_records) != 0) {
+        port_log("[automap] browse self: no plan\n");
+        return -1;
+    }
+    if (plan.width != live->width || plan.height != live->height || plan.x0 != live->x0 || plan.z0 != live->z0) {
+        port_log("[automap] browse self: area %d: %d x %d cells off the disc, %d x %d live\n", live->area, plan.width,
+            plan.height, live->width, live->height);
+        amap_plan_free(&plan);
+        return -1;
+    }
+    /* the plan's cells: the same floors (height, kind, wall) of the same blocks. The seen bits are compared apart: the
+     * fog keeps a bit per block cell, so a disc plan made from it shows both floors of a block in a cell where the
+     * live plan marked only the one the player saw (docs/AUTOMAP.md "The fog of war") */
+    cells = (long)plan.width * plan.height;
+    for (c = 0; c < cells; c++) {
+        for (n = 0; n < PORT_AUTOMAP_LAYERS; n++) {
+            const PortAutomapLayer *a = &plan.layers[c * PORT_AUTOMAP_LAYERS + n], *b = &live->layers[c * PORT_AUTOMAP_LAYERS + n];
+
+            if (a->y != b->y || (a->y != PORT_AUTOMAP_NO_Y && (a->kind != b->kind || a->block != b->block ||
+                                                               (a->flags & PORT_AUTOMAP_WALL) != (b->flags & PORT_AUTOMAP_WALL)))) {
+                if (differ < 8) {
+                    port_log("[automap] browse self: cell %ld layer %d: disc y %d kind %d flags %d block %d, live y %d "
+                             "kind %d flags %d block %d\n",
+                        c, n, a->y, a->kind, a->flags, a->block, b->y, b->kind, b->flags, b->block);
+                }
+                differ++;
+                break;
+            }
+            if (a->y != PORT_AUTOMAP_NO_Y && (live->seen[c] >> n & 1) && !(plan.seen[c] >> n & 1)) {
+                lost++; /* (seen live, not off the disc: the fog lost it) */
+            }
+            if (a->y != PORT_AUTOMAP_NO_Y && !(live->seen[c] >> n & 1) && (plan.seen[c] >> n & 1)) {
+                shared++;
+            }
+        }
+    }
+    port_log("[automap] browse self: area %d: %ld cells, %d differ from the live plan; seen: %d floors lost, %d more "
+             "(a block's floors in one cell share a fog bit)\n", live->area, cells, differ, lost, shared);
+    differ += lost;
+    amap_plan_free(&plan);
+    return differ;
+}
+
+/* ---- the Tower view (docs/AUTOMAP.md "The Tower view") ------------------------------------------------------------ */
+static PortAutomapTowerArea tower[48];
+static int tower_count;
+static int tower_links_read;
+static int tower_links[48][PORT_AUTOMAP_TOWER_LINKS], tower_link_count[48];
+static int tower_fog_at[48] = { -1 }; /* the fog's cell count of the area when its explored part was counted */
+static int tower_seen[48], tower_floor[48];
+static unsigned int tower_vblank;
+static int tower_area = -1;
+
+static void tower_read_links(void) {
+    static PortAutomapThing list[PORT_AUTOMAP_THINGS];
+    static PortAutomapMarker marks[PORT_AUTOMAP_THINGS];
+    int g, k;
+
+    tower_links_read = 1;
+    for (g = 0; g < AMAP_TOWER_GROUPS; g++) {
+        for (k = 0; k < amap_tower_groups[g].count; k++) {
+            int area = amap_tower_groups[g].areas[k];
+            int n = st_automap_disc_things(area, list, PORT_AUTOMAP_THINGS), count;
+
+            if (n < 0) {
+                continue;
+            }
+            count = amap_markers_build(list, n, area, &game_names, 1, 0, marks, PORT_AUTOMAP_THINGS);
+            tower_link_count[area] = amap_links_add(tower_links[area], 0, PORT_AUTOMAP_TOWER_LINKS, marks, count, area);
+        }
+    }
+}
+
+int port_automap_tower(const PortAutomapTowerArea **list) {
+    static int started;
+    int g, k;
+
+    *list = tower;
+    if (!st_fdat_ready()) {
+        return 0;
+    }
+    if (!started) {
+        started = 1;
+        for (k = 0; k < 48; k++) {
+            tower_fog_at[k] = -1;
+        }
+    }
+    if (!tower_links_read) {
+        tower_read_links();
+    }
+    if (tower_count > 0 && port_vblank_count - tower_vblank < 30 && tower_area == player.area) {
+        return tower_count; /* (counted again twice a second at most: the explored parts scan the plans) */
+    }
+    tower_vblank = port_vblank_count;
+    tower_area = player.area;
+    tower_count = 0;
+    for (g = 0; g < AMAP_TOWER_GROUPS; g++) {
+        for (k = 0; k < amap_tower_groups[g].count; k++) {
+            int area = amap_tower_groups[g].areas[k];
+            PortAutomapTowerArea *t = &tower[tower_count++];
+            PortAutomapAreaState st;
+
+            memset(t, 0, sizeof *t);
+            t->area = area;
+            t->group = g;
+            if (st_automap_area_state(area, &st) == 0) {
+                t->visited = st.visited;
+                t->kill_pct = amap_kill_percent(area, st.kills);
+            } else {
+                t->kill_pct = -1;
+            }
+            t->here = area == player.area;
+            t->has_map = area_has_map(area);
+            memcpy(t->links, tower_links[area], sizeof t->links);
+            t->link_count = tower_link_count[area];
+            if (!t->has_map) {
+                t->explored_pct = -1;
+                continue;
+            }
+            /* the explored part: the player's area from the live plan, the others off the disc, counted again only
+             * when their fog changed */
+            if (t->here && port_automap_plan() != NULL) {
+                amap_explored(port_automap_plan(), &tower_seen[area], &tower_floor[area]);
+                tower_fog_at[area] = -1;
+            } else {
+                int fog_now = amap_fog_count(&fog, area, 0);
+
+                if (fog_now != tower_fog_at[area]) {
+                    PortAutomapPlan plan = { .area = -1 };
+
+                    tower_fog_at[area] = fog_now;
+                    tower_seen[area] = 0;
+                    if (fog_now > 0 && disc_buffers() == 0 && disc_plan(area, &plan, disc_records) == 0) {
+                        amap_explored(&plan, &tower_seen[area], &tower_floor[area]);
+                        amap_plan_free(&plan);
+                    } else if (tower_floor[area] == 0) {
+                        tower_floor[area] = 1; /* (nothing seen: 0 %, its size not needed) */
+                    }
+                }
+            }
+            t->seen = tower_seen[area];
+            t->floor = tower_floor[area];
+            t->explored_pct = amap_percent(t->seen, t->floor);
+        }
+    }
+    return tower_count;
+}
+
 /* ---- the poll ----------------------------------------------------------------------------------------------- */
 
 void port_automap_vblank(void) {
@@ -875,6 +1278,7 @@ void port_automap_vblank(void) {
         fog_replaced("a new game: the fog starts empty");
     }
     if (g.area != player.area) {
+        port_automap_browse_home(); /* (the player's own area changed under the map browser) */
         player.area = g.area;
         player.has_map = area_has_map(g.area);
         snprintf(player.title, sizeof player.title, "%s", automap_area_name(g.area));

@@ -481,6 +481,7 @@ add_library(st_platform STATIC
     port/automap/automap_fog.c
     port/automap/automap_markers.c
     port/automap/automap_plan.c
+    port/automap/automap_tower.c
     port/platform/data_dir.c
     port/platform/disc.c
     port/platform/fiber.c
@@ -595,8 +596,8 @@ target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 # the on-screen line the save states' messages use (port/platform/osd.c)
 # the automap's floor plan builder on synthetic collision parts (docs/AUTOMAP.md, "Tests")
 add_executable(st_automap_test port/automap/tests/test_plan.c port/automap/tests/test_fog.c
-    port/automap/tests/test_markers.c port/automap/automap_plan.c port/automap/automap_fog.c
-    port/automap/automap_markers.c)
+    port/automap/tests/test_markers.c port/automap/tests/test_tower.c port/automap/automap_plan.c
+    port/automap/automap_fog.c port/automap/automap_markers.c port/automap/automap_tower.c)
 target_include_directories(st_automap_test PRIVATE port/include port/automap)
 target_compile_options(st_automap_test PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -905,6 +906,38 @@ if(ST_SDL3)
         --automap-hover creature --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/oracle)
     set_tests_properties(automap_hover_creature PROPERTIES PASS_REGULAR_EXPRESSION
         "area 12 markers: [^|]* 3 creatures.*hover: Creature[|]HP [0-9]+ / [0-9]+[|]Not in your creature book yet")
+    # the map browser (M5) from area 12 with the reveal cheat: its way into POISONOUS CAVERN (27) shows that area's
+    # title and plan off the disc; area 12 built as a browsed area is the live plan cell for cell ("self"); the
+    # shop beside the arrival point, with no cheat, shows its title only
+    foreach(d browse browse/shop browse/tower browse/tower_cheats)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/${d})
+    endforeach()
+    st_disc_test(automap_browse COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1100 --renderer native --window 1280x720 --automap --automap-cheat reveal
+        --automap-browse 27,self,27/back --automap-shot full@900,full@950,full@1000
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/browse)
+    set_tests_properties(automap_browse PROPERTIES PASS_REGULAR_EXPRESSION
+        "browse: area 27 .[A-Z][A-Z' ]+.: plan [1-9][0-9]* x [1-9][0-9]* cells .[1-9][0-9]* blocks., [1-9][0-9]* markers.*amap_full_000900.png.*browse self: area 12: [0-9]+ cells, 0 differ from the live plan; seen: 0 floors lost.*browse: home"
+        FAIL_REGULAR_EXPRESSION "browse: area 27 .Area|cannot be read|cannot be shown|no way into")
+    st_disc_test(automap_browse_shop COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --window 800x600 --automap --automap-browse 47 --automap-shot full@900
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/browse/shop)
+    set_tests_properties(automap_browse_shop PROPERTIES PASS_REGULAR_EXPRESSION
+        "browse: area 47 .SHOP [^)]*..: no map, the title only.*amap_full_000900.png")
+    # the Tower view (M5): with no cheat, area 12's neighbours not visited yet are "???"; with the reveal cheat they
+    # are named; the oracle and the native renderer
+    st_disc_test(automap_tower COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --window 800x600 --automap --automap-browse point:12
+        --automap-shot tower@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/browse/tower)
+    set_tests_properties(automap_tower PROPERTIES PASS_REGULAR_EXPRESSION
+        "tower: [A-Z][A-Z' ]+: to [?][?][?], [?][?][?].*amap_tower_000900.png")
+    st_disc_test(automap_tower_cheats COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --renderer native --window 1280x720 --automap --automap-cheats
+        --automap-browse point:12,tower/27 --automap-shot tower@900,full@950
+        --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/browse/tower_cheats)
+    set_tests_properties(automap_tower_cheats PROPERTIES PASS_REGULAR_EXPRESSION
+        "tower: [A-Z][A-Z' ]+: to [A-Z][A-Z' ]+, SHOP .*amap_tower_000900.png.*browse: area 27 .[A-Z][A-Z' ]+.: plan.*amap_full_000950.png"
+        FAIL_REGULAR_EXPRESSION "tower: [^|]*[?][?][?]")
 endif()
 # texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
 # line (bicubic, texture AA 4)

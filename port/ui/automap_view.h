@@ -18,4 +18,11 @@ void automap_view_set_test_level(int level);
 // locked, exit, save, healing, message, item, person, creature); its label is logged. false: not one of those
 bool automap_view_set_test_hover(const char *what);
 
+// (menu.cpp's --automap-shot) a test picture's full map has just opened: the Tower view when tower, then the next of
+// --automap-browse's steps
+void automap_view_shot_opened(bool tower);
+// --automap-browse STEPS[,...]: for each test picture of the full map in turn, its steps ('/' between them): an area's
+// number (click the way into it, or its row in the Tower view), back, home, tower, self. false: none
+bool automap_view_set_test_browse(const char *steps);
+
 #endif

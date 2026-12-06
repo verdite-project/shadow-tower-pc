@@ -128,7 +128,7 @@ Floor, wall and ceiling are decided by the flag bits alone (1, 2 and 4). A face 
 - **What the game keeps per area.**
   - `game_progress.objects_removed`, `objects_unlocked` and `objects_finished` (`[48][8]` bits each) are written
     only by `area_save_snapshot` (`save.c:171-190`), from table B.
-  - A browsed area off the disc (M5) applies the finished doors' swaps from them.
+  - A browsed area off the disc (M5) applies the finished doors' swaps from them ("Browsing other areas").
 - **The kill table.** The Triangle page's per-area kill % divides by a hard-coded
   `u8 total[48]` (`src/game/menu/menu_draw.c:290-338`).
   - Its value is 255 for every area without a total: 0, 30, 40, 41, 44-46, and the unused ids 7, 16, 19, 22, 29,
@@ -215,7 +215,8 @@ either renderer and at the window's resolution.
   - F1 closes it and opens the menu.
 - **Its controls.** The wheel zooms at the cursor and a drag moves the map; a right click fits the area again.
   PgUp and PgDn (or Shift+wheel, or the controller's L1 and R1) show the level above or below, and Home goes back
-  to the player's level.
+  to the player's own area at his level. A click on a way out shows the area it leads to and Backspace goes back
+  ("Browsing other areas"); Tab shows the Tower view ("The Tower view").
 - **Levels.** A level is the floor the player can walk to from where he stands without climbing more than 400 units
   per cell. It is found by filling outwards from the player's cell (`slice_of`). Floors of other levels are drawn
   dimmed underneath, lower ones darker. Floors more than 1800 over the player count as above his head.
@@ -225,6 +226,9 @@ either renderer and at the window's resolution.
   `--automap-cheat NAME[,...]` sets some. `reveal` shows the whole map and every marker through the fog (M3, M4),
   `items` the items hidden until their gate opens, `creatures` the creatures (M4). `secrets` and `hints` come with M6.
 - **Markers and hover labels** (M4): see "Markers" below.
+- **The ways' names** on the full map are kept clear of each other, of the other markers' icons and of the player's
+  arrow: each is tried beside its way on the right, the left, above and below, then a line lower or higher, and
+  takes the first place that is clear (else, as in M4, the first that clears the other names).
 - **Walked floor** is drawn a little lighter and warmer than the floor around it: the way the player came.
 
 ### Settings
@@ -293,6 +297,63 @@ markers and their labels, then places them on the plan.
 whenever the area's census changes; `--automap-hover X,Z|KIND[:N]` puts the full map's mouse on a world point or on
 the N-th marker of a kind, and logs the label shown.
 
+## Browsing other areas
+
+On the full map a way out can be clicked to show the area it leads to, and its ways in turn (M5, after holyland's
+map browser: `port_automap_browse`, `browse_buttons`, `browse_way`). The browsed areas are a history: Back
+(Backspace, or the button in the top right corner) shows the one before, the last one the player's own; Home (the
+key or the button) the player's own at once. Closing the map, or the player going into another area, goes home too.
+A way back into the player's own area is home.
+
+**What a browsed area shows** (`port/automap/automap.c` `browse_build`, read only):
+- **The plan**, built off the disc by the same builder: the map blocks (FDAT.T member `area * 10 + 1`) and the
+  collision model (`area * 10 + 5`). The doors' part swaps are made as the game makes them on entering the area
+  (`st_automap_disc_records`, `game/st_automap.c`): `objects_load` swaps every door's blocks, then
+  `area_restore_snapshot` swaps back those of the doors the player left open (`game_progress.objects_finished`;
+  the door's record has `block_a`, `block_b` and `n_blocks` at bytes 18-22).
+- **The fog** the player has of it (`amap_fog_apply`): a browsed area shows only what he has seen of it. One he has
+  not been to shows its title and "Not explored yet". The `reveal` cheat shows all of it.
+- **The markers** (`st_automap_browse_things`): its objects off the disc (member `area * 10 + 3`) as
+  `game_progress` keeps them since the player left (`area_save_snapshot`): removed ones left out, doors and gates
+  unlocked (`objects_unlocked`) or standing open (`objects_finished`); and its 32 ground items, as
+  `ground_items_load` puts them (the first 28 only while not collected, `vis_table_c.collected_bits`) less the ones
+  gone when he left (`ground_items_gone`). Drops (entries 32-63) and creatures are not shown on a browsed area. The
+  fog and the `items` cheat apply as on the player's own area.
+- **Where it is shown from:** its ways back to the area it was reached from that the player has seen; else the
+  seen floor nearest its way back; else the way back, its first way out, the middle of its plan. The level shown
+  first is that place's. The player's arrow is not drawn on a browsed area.
+- **The stairwell and the shops** show their title only, as the player's own map does.
+- A way into an area of the game (not area 39, which has no data) is clickable (`PORT_AUTOMAP_MARK_BROWSE`), on the
+  player's own map and on browsed ones.
+
+`game_progress` holds an area's objects as the player last left it. The area he is in is shown live, not browsed.
+
+## The Tower view
+
+Tab on the full map (or `--automap-shot tower@VBLANK`) shows every area at once (M5, new for Shadow Tower):
+
+- **Grouped by world** as the game's Triangle page lists them (`menu_area_info_run`'s list, `src/game/menu/options.c`):
+  HUMAN WORLD (4, 5, 1, 6), EARTH (11, 27, 12, 28, 15, 33), FIRE (3, 20, 24, 18), WATER (10, 21, 32, 37),
+  ILLUSION (9, 8, 13, 38), MONSTER (2, 17) and DEATH (25, 26, 14, 23), in its order; then a group of the areas the
+  page leaves out, named after area 0: the stairwell (0, 40, 41), VOID (30) and the four shops. The table is
+  `amap_tower_groups` (`port/automap/automap_tower.c`); the names are the game's (`st_names_world`,
+  `st_names_area`). The stairwell's three sections share one name, so their numbers are added: "SHADOW TOWER (40)".
+- **Not visited yet** (`game_progress.areas_visited`, bit 0): an area's name is "???" and a world with none of its
+  areas visited is "UNKNOWN WORLD", as on the game's page (`MSG_AREA_UNKNOWN`, `MSG_WORLD_UNKNOWN`). The `reveal`
+  cheat names them all. A "???" area cannot be opened.
+- **Explored**: the share of the area's open floor cells (a floor not flagged wall) the player has seen
+  (`amap_explored`): the live plan for the area he is in, else its plan off the disc under the fog, counted again
+  only when that area's fog changes. "-" for one not visited, nothing for the stairwell and the shops (no map).
+- **Kills**: the game's own number from its Triangle page, `game_progress.area_kills[area] * 100 / total[area]`,
+  rounded down as it draws it, with its own totals (`menu_area_info_draw`'s `u8 total[48]`, "The kill table"
+  above, copied in `automap_tower.c`). Only for the 28 areas the page lists.
+- **How they connect**: the ways out of every area off the disc (its exit markers, read once), drawn as curves
+  between the rows. The ways between the worlds' areas are drawn faint once either end has been visited (all with
+  `reveal`); the many ways to the stairwell and the shops only for the area under the mouse. The area under the mouse
+  is lit with the areas it leads to, which the line at the bottom names ("???" for ones not visited).
+- **A click** on an area opens its map in the browser (shown from its way into the player's area, if it has one).
+  Back from it returns to the Tower view. In the Tower view, Tab or Backspace goes back to the map.
+
 ## The fog of war
 
 The map shows only what the player has seen (`port/automap/automap_fog.c`, after holyland's `game/automap.c`
@@ -359,7 +420,8 @@ save state holds.
 | `--automap-markers-log` | every marker and its label in the log whenever the area's markers change ("Markers") |
 | `--automap-hover X,Z\|KIND[:N]` | the full map's mouse on a world point, or on the N-th marker of KIND (`door`, `locked`, `exit`, `save`, `healing`, `message`, `item`, `person`, `creature`; gates count as doors): its label is drawn and logged (`[automap] hover: ...`, lines split by `\|`) |
 | `--automap-fog-reach N` | the `automap_fog_reach` key: blocks around the player the fog clears (1..6) |
-| `--automap-shot full@VBLANK\|mini@VBLANK[,...]` | the full map opened (or the minimap waited for) once in play from that vblank; the window's picture written 4 pictures later as `DIR/amap_KIND_VBLANK.png`. Headless too; needs `--automap` |
+| `--automap-shot full@VBLANK\|mini@VBLANK\|tower@VBLANK[,...]` | the full map opened (or the minimap waited for, or the full map opened on the Tower view) once in play from that vblank; the window's picture written 4 pictures later as `DIR/amap_KIND_VBLANK.png`. Headless too; needs `--automap` |
+| `--automap-browse STEPS[,...]` | for each full map or Tower picture in turn, its steps, `/` between them: an area's number clicks the way into it on the map shown (in the Tower view, its row), `back` and `home` the buttons, `tower` shows the Tower view, `point:N` puts the Tower view's mouse on area N's row (its line at the bottom logged: `[automap] tower: ...`), `self` builds the player's own area as a browsed one and compares it with the live plan (`[automap] browse self: ...`). Each browse is logged: `[automap] browse: area N (TITLE): plan W x H cells ...` |
 | `--automap-shot-dir DIR` | where (the same as `--ui-shot-dir`) |
 | `--automap-level N` | the level `--automap-shot`'s full map shows: 0 the player's, n above, -n below |
 | `--automap-dump DIR[@VBLANK]` | once in play (and not before VBLANK), every area's plan built from the disc as `DIR/area_NN.png` and `DIR/area_NN.txt`, with its marker census off the disc; then the player's area built from memory, which must match the disc's within 5% and have the player on a floor 1600 under his eye, and its markers from memory, each one the disc has. Exits 1 if anything failed (also a way out with no way back) |
@@ -424,6 +486,19 @@ higher, coloured as follows:
     menu, aside). On the retail disc none is one-way.
 
   When the builder changes on purpose, look at the pictures, then write the new counts into the file.
+- `st_automap_test` also runs the Tower view's tests (`port/automap/tests/test_tower.c`): the groups hold the 36
+  areas once each (28 in the worlds, as the Triangle page lists them); the kill percent with the page's totals and
+  rounding, and none for the areas it does not list (totals 255 and 0); a world named once one of its areas is
+  visited; the explored share of a plan (open floors only, a wall not counted, a cell counted once); the ways between
+  areas (once each, not to the area itself, at most the room there is).
+- `automap_browse` (native, 1280x720, the reveal cheat): from area 12 the way into POISONOUS CAVERN (27) shows its
+  title (the game's name) and its plan off the disc, with its markers; then area 12 built as a browsed area is built
+  (`self`) and matches the live plan cell for cell (heights, kinds, walls, blocks: 0 differ) with no seen floor lost;
+  then a browse and Back goes home. Pictures in `test_automap/browse`.
+- `automap_browse_shop` (oracle, 800x600, no cheat): the shop beside area 12's arrival point (seen) shows its title
+  only.
+- `automap_tower` (oracle, 800x600, no cheat): the Tower view in area 12 names its neighbours "???" (not visited).
+  `automap_tower_cheats` (native, every cheat): they are named, and a click on area 27's row opens its map.
 - `automap_shot_native` and `automap_shot_oracle` take the full map and the minimap in area 12, at 1280x720 over
   the native renderer and at 800x600 over the oracle (the oracle's full map one level up, `--automap-level 1`).
 - `automap_off`: without `--automap` no plan is built and the map never opens.

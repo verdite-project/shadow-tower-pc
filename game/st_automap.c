@@ -17,6 +17,7 @@
 #include <game/menu/menu.h>
 #include <game/world/vis.h>
 #include <game/world/world_ids.h>
+#include <game/item/item_ids.h>
 #include <port/automap.h>
 #include <port/host.h>
 
@@ -162,12 +163,12 @@ static unsigned int le32(const u8 *p) {
     return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
 }
 
-int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
-    static u8 buf[256 * 1024];
-    int size = st_fdat_read_member(area * 10 + 3, buf, sizeof buf);
+/* the object records (240 x 24 bytes) and the area's own object types (from 300 on) of member area * 10 + 3 read
+ * into buf; then the ground item records (32 x 24) when items is not NULL. 0, or -1 */
+static int disc_objects(int area, u8 *buf, int max, const u8 **records, const u8 **types, const u8 **items) {
+    int size = st_fdat_read_member(area * 10 + 3, buf, max);
     unsigned int at = 0;
-    const u8 *types = NULL, *rec;
-    int chunk, r, n = 0;
+    int chunk;
 
     if (size < 0) {
         return -1;
@@ -177,23 +178,44 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
             return -1;
         }
         if (chunk == 2) {
-            types = buf + at + 4;
+            *types = buf + at + 4;
         }
         at += le32(buf + at) + 4;
     }
     if (at + 4 + 240 * 24 > (unsigned int)size) {
         return -1;
     }
-    rec = buf + at + 4;
+    *records = buf + at + 4;
+    if (items != NULL) {
+        at += le32(buf + at) + 4;
+        if (at + 4 + 32 * 24 > (unsigned int)size) {
+            return -1;
+        }
+        *items = buf + at + 4;
+    }
+    return 0;
+}
+
+/* an object record's kind (its type record's: the common types, then the area's own from 300) */
+static int record_kind(const u8 *rec, const u8 *types) {
+    unsigned int type = rec[4] | rec[5] << 8;
+
+    return type == 0xffff ? -1 : type < 300 ? vis_table_b.types[type].kind : type < 332 ? types[(type - 300) * 24] : -1;
+}
+
+static u8 disc_buf[256 * 1024];
+
+int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
+    const u8 *types = NULL, *rec;
+    int r, n = 0;
+
+    if (disc_objects(area, disc_buf, sizeof disc_buf, &rec, &types, NULL) != 0) {
+        return -1;
+    }
     for (r = 0; r < 240 && n < max; r++, rec += 24) {
-        unsigned int type = rec[4] | rec[5] << 8;
-        int kind;
+        int kind = record_kind(rec, types);
         PortAutomapThing *t;
 
-        if (type == 0xffff) {
-            continue;
-        }
-        kind = type < 300 ? vis_table_b.types[type].kind : type < 332 ? types[(type - 300) * 24] : -1;
         if (!object_marked(kind)) {
             continue;
         }
@@ -217,4 +239,126 @@ int st_automap_disc_things(int area, PortAutomapThing *out, int max) {
         }
     }
     return n;
+}
+
+/* ---- Another area, as the player would find it on entering it (the map browser, M5) ------------------------------ */
+
+static int bit_of(const u32 *bits, int i) {
+    return (bits[i / 32] >> (i % 32)) & 1;
+}
+
+int st_automap_area_state(int area, PortAutomapAreaState *out) {
+    int i;
+
+    memset(out, 0, sizeof *out);
+    if (port_program_current != 3 || area < 0 || area >= 48) {
+        return -1;
+    }
+    out->visited = game_progress.areas_visited[area] & 1;
+    out->kills = game_progress.area_kills[area];
+    for (i = 0; i < 8; i++) {
+        out->removed[i] = game_progress.objects_removed[area][i];
+        out->unlocked[i] = game_progress.objects_unlocked[area][i];
+        out->finished[i] = game_progress.objects_finished[area][i];
+    }
+    out->items_gone = game_progress.ground_items_gone[area][0];
+    return 0;
+}
+
+/* swaps the parts of n records from a with those from b (SWAP_RECORDS, objects_update.c) */
+static void swap_parts(unsigned char *records, unsigned int a, unsigned int b, unsigned int n) {
+    if (a + n > 512 || b + n > 512) {
+        return;
+    }
+    while (n--) {
+        u8 t = records[(b + n) * 12];
+
+        records[(b + n) * 12] = records[(a + n) * 12];
+        records[(a + n) * 12] = t;
+    }
+}
+
+int st_automap_disc_records(int area, unsigned char *buf, int max) {
+    PortAutomapAreaState st;
+    const u8 *types = NULL, *rec;
+    int size, r;
+
+    size = st_fdat_read_member(area * 10 + 1, buf, max);
+    if (size < 512 * 12 || st_automap_area_state(area, &st) != 0) {
+        return -1;
+    }
+    if (disc_objects(area, disc_buf, sizeof disc_buf, &rec, &types, NULL) != 0) {
+        return -1;
+    }
+    for (r = 0; r < 240; r++, rec += 24) {
+        int kind = record_kind(rec, types);
+        unsigned int a = rec[18] | rec[19] << 8, b = rec[20] | rec[21] << 8, n = rec[22];
+
+        if (kind != OBJECT_KIND_DOOR && kind != OBJECT_KIND_MODEL_DOOR) {
+            continue;
+        }
+        swap_parts(buf, a, b, n); /* objects_load: every door, as the area is loaded */
+        if (!bit_of(st.removed, r) && bit_of(st.finished, r)) {
+            swap_parts(buf, a, b, n); /* area_restore_snapshot: a door the player left open */
+        }
+    }
+    return size;
+}
+
+int st_automap_browse_things(int area, PortAutomapThing *out, int max) {
+    PortAutomapAreaState st;
+    const u8 *types = NULL, *rec, *items = NULL;
+    int n, k, r, kept = 0;
+
+    if (st_automap_area_state(area, &st) != 0) {
+        return -1;
+    }
+    n = st_automap_disc_things(area, out, max);
+    if (n < 0) {
+        return -1;
+    }
+    /* area_restore_snapshot: removed objects go, unlocked doors and gates are unlocked, finished ones stand open */
+    for (k = 0; k < n; k++) {
+        PortAutomapThing t = out[k];
+        int door = t.kind == OBJECT_KIND_DOOR || t.kind == OBJECT_KIND_MODEL_DOOR || t.kind == OBJECT_KIND_GATE ||
+                   t.kind == OBJECT_KIND_ITEM_GATE || t.kind == OBJECT_KIND_GROUP_GATE;
+
+        if (bit_of(st.removed, t.index)) {
+            continue;
+        }
+        if (door && bit_of(st.unlocked, t.index)) {
+            t.lock = 255;
+        }
+        if (door && bit_of(st.finished, t.index)) {
+            t.state = 255;
+        }
+        out[kept++] = t;
+    }
+    /* the ground items (ground_items_load): the area's 32, resting unless an item the player has already picked up
+     * (the last four always), then the ones gone when he left (area_restore_snapshot). Drops (32-63) are left out */
+    if (disc_objects(area, disc_buf, sizeof disc_buf, &rec, &types, &items) != 0) {
+        return kept;
+    }
+    for (r = 0; r < 32 && kept < max; r++, items += 24) {
+        unsigned int id = items[0] | items[1] << 8;
+        PortAutomapThing *t;
+
+        if (id == 0xffff || id >= 314 || bit_of(&st.items_gone, r)) {
+            continue;
+        }
+        if (r < 28 && id < ITEM_CUNES && (vis_table_c.collected_bits[id / 32] & (1u << (id % 32)))) {
+            continue;
+        }
+        t = &out[kept++];
+        memset(t, 0, sizeof *t);
+        t->source = PORT_AUTOMAP_THING_ITEM;
+        t->index = (unsigned char)r;
+        t->kind = (unsigned short)id;
+        t->x = (items[4] << 12) + (s16)(items[8] | items[9] << 8);
+        t->y = (items[5] << 12) + (s16)(items[10] | items[11] << 8);
+        t->z = (items[6] << 12) + (s16)(items[12] | items[13] << 8);
+        t->yaw = (items[16] | items[17] << 8) & 0xfff;
+        t->state = GROUND_ITEM_RESTING;
+    }
+    return kept;
 }

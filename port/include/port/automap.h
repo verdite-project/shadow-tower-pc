@@ -104,6 +104,23 @@ int st_automap_read_things(PortAutomapThing *out, int max);
 /* (game side) the marked objects of `area` off the disc (FDAT.T member area * 10 + 3), as at a first visit; their
  * count, or -1 */
 int st_automap_disc_things(int area, PortAutomapThing *out, int max);
+/* ---- Another area, off the disc, as the player would find it on entering it (the map browser and the Tower view,
+ * M5; game/st_automap.c, read only) ---------------------------------------------------------------------------- */
+typedef struct {
+    int visited;                 /* game_progress.areas_visited bit 0 */
+    int kills;                   /* game_progress.area_kills: the Triangle page's kill count */
+    unsigned int removed[8], unlocked[8], finished[8]; /* game_progress.objects_*: as the player left it */
+    unsigned int items_gone;     /* game_progress.ground_items_gone */
+} PortAutomapAreaState;
+/* (game side) what the game keeps of `area` (game_progress); 0, or -1 when ST.EXE does not run */
+int st_automap_area_state(int area, PortAutomapAreaState *out);
+/* (game side) the map blocks of `area` (FDAT.T member area * 10 + 1, into buf, at most max bytes) with the doors'
+ * part swaps as the game makes them on entering it: every door's (objects_load), then again the ones the player left
+ * open (area_restore_snapshot). The member's size, or -1 */
+int st_automap_disc_records(int area, unsigned char *buf, int max);
+/* (game side) the marked objects of `area` as the player would find them (removed ones left out, doors unlocked and
+ * open as he left them) and its ground items (ones he has picked up left out); their count, or -1 */
+int st_automap_browse_things(int area, PortAutomapThing *out, int max);
 /* (game side) FDAT.T member `member` into buf (at most max bytes): its size, or -1 (once ST.EXE's archive table is
  * filled: st_fdat_ready) */
 int st_fdat_read_member(int member, unsigned char *buf, int max);
@@ -178,6 +195,49 @@ typedef struct {
 } PortAutomapMarker;
 /* the player's area's markers, the ones seen (all with the reveal cheat); their count */
 int port_automap_markers(const PortAutomapMarker **list);
+
+#define PORT_AUTOMAP_MARK_BROWSE 16 /* a way into an area the full map can show (port_automap_browse): clicked, it does */
+
+/* ---- The map browser (port/automap/automap.c, docs/AUTOMAP.md "Browsing other areas") ---------------------------
+ * On the full map, a way into another area (a PORT_AUTOMAP_MARK_EXIT marker with PORT_AUTOMAP_MARK_BROWSE) can be
+ * clicked to show that area's map, read off the disc (st_automap_disc_records, the collision member, the objects
+ * and items as the game keeps them), under the fog the player has of it (all of it with the reveal cheat). Browsed
+ * areas are a history: back returns to the one before (the last, to the player's own), home to the player's. */
+/* shows `area` (from: the area it is reached from, whose ways back it is shown from; -1 none); 1, or 0 when it cannot
+ * be read. The player's own area is home. An area without a map (the stairwell, the shops) shows its title only */
+int port_automap_browse(int area, int from);
+void port_automap_browse_back(void);
+void port_automap_browse_home(void);
+/* the area browsed now; -1: the player's own is shown */
+int port_automap_browsing(void);
+/* its plan (NULL: an area without a map) and markers */
+const PortAutomapPlan *port_automap_browse_plan(void);
+int port_automap_browse_markers(const PortAutomapMarker **list);
+/* the browsed area as the full map shows it: x, y, z the point it is shown from (its way back, at its floor), area,
+ * title, has_map; in_play 0 */
+void port_automap_browse_focus(PortAutomapPlayer *out);
+/* (tests: --automap-browse self) the player's own area built as a browsed one is, and compared with the live plan
+ * cell for cell; the number of cells that differ (logged), or -1 */
+int port_automap_browse_self_test(void);
+
+/* ---- The Tower view (port/automap/automap.c, automap_tower.c; docs/AUTOMAP.md "The Tower view") ------------------
+ * Every area grouped by world as the Triangle page lists them, how they connect (the ways out off the disc), how much
+ * of each the player has explored (the fog) and the game's own kill percentage. */
+#define PORT_AUTOMAP_TOWER_LINKS 12
+typedef struct {
+    int area;
+    int group;          /* amap_tower_groups' index */
+    int visited;        /* the game's areas_visited */
+    int here;           /* the player is in it */
+    int has_map;        /* the stairwell and the shops: a title only */
+    int kill_pct;       /* game_progress.area_kills * 100 / the Triangle page's total; -1: the page does not list it */
+    int explored_pct;   /* the floor cells seen of its plan's, in percent; -1 no map */
+    int seen, floor;    /* those cells */
+    int links[PORT_AUTOMAP_TOWER_LINKS]; /* the areas its ways out lead to */
+    int link_count;
+} PortAutomapTowerArea;
+/* the areas (made again as the fog changes; the ways once, off the disc); their count, 0 before ST.EXE runs */
+int port_automap_tower(const PortAutomapTowerArea **list);
 
 /* ---- The host's side (port/automap/automap.c) ------------------------------------------------------------ */
 /* --automap (on for this run), --automap-cheats, --automap-dump DIR[@VBLANK]; 1 when taken */

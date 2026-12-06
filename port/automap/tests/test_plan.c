@@ -299,6 +299,7 @@ static void test_bad_input(void) {
 
 int test_fog_run(void);     /* test_fog.c */
 int test_markers_run(void); /* test_markers.c */
+int test_tower_run(void);   /* test_tower.c */
 
 int main(void) {
     make_parts();
@@ -309,6 +310,7 @@ int main(void) {
     test_bad_input();
     failures += test_fog_run();
     failures += test_markers_run();
+    failures += test_tower_run();
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

@@ -88,7 +88,7 @@ Uint64 last_draw_ns;
 
 // ---- --ui-open, --ui-shot, --ui-set -------------------------------------------------------------------------------
 const char *open_tab_at_start;
-enum ShotKind { SHOT_MENU, SHOT_MAP_FULL, SHOT_MAP_MINI }; // --ui-shot's, --automap-shot's two
+enum ShotKind { SHOT_MENU, SHOT_MAP_FULL, SHOT_MAP_MINI, SHOT_MAP_TOWER }; // --ui-shot's, --automap-shot's three
 struct Shot {
     char tab[32];
     unsigned int vblank;
@@ -992,16 +992,18 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
                 *at = 0;
             }
             if (at == nullptr || shot_count == MAX_SHOTS ||
-                (std::strcmp(item, "full") != 0 && std::strcmp(item, "mini") != 0)) {
-                std::fprintf(stderr, "--automap-shot wants full@VBLANK or mini@VBLANK[,...] (at most %d)\n",
+                (std::strcmp(item, "full") != 0 && std::strcmp(item, "mini") != 0 && std::strcmp(item, "tower") != 0)) {
+                std::fprintf(stderr, "--automap-shot wants full@VBLANK, mini@VBLANK or tower@VBLANK[,...] (at most %d)\n",
                              MAX_SHOTS);
                 std::exit(1);
             }
             std::snprintf(shots[shot_count].tab, sizeof shots[shot_count].tab, "%s", item);
             shots[shot_count].vblank = (unsigned int)std::strtoul(at + 1, nullptr, 10);
-            shots[shot_count].kind = item[0] == 'f' ? SHOT_MAP_FULL : SHOT_MAP_MINI;
+            shots[shot_count].kind = item[0] == 'f' ? SHOT_MAP_FULL : item[0] == 't' ? SHOT_MAP_TOWER : SHOT_MAP_MINI;
             shot_count++;
         }
+    } else if (std::strcmp(arg, "--automap-browse") == 0) {
+        automap_view_set_test_browse(next);
     } else if (std::strcmp(arg, "--automap-level") == 0) {
         automap_view_set_test_level(std::atoi(next));
     } else if (std::strcmp(arg, "--automap-hover") == 0) {
@@ -1044,8 +1046,11 @@ extern "C" const char *menu_usage(void) {
            "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too)\n"
            "  --ui-shot-dir DIR where --ui-shot writes (default .)\n"
            "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n"
-           "  --automap-shot full@VBLANK|mini@VBLANK[,...]  with --automap: open the full map (or wait for the\n"
-           "                    minimap) once in play from that vblank and write DIR/amap_KIND_VBLANK.png\n"
+           "  --automap-shot full@VBLANK|mini@VBLANK|tower@VBLANK[,...]  with --automap: open the full map (or wait\n"
+           "                    for the minimap, or open the Tower view) once in play from that vblank and write\n"
+           "                    DIR/amap_KIND_VBLANK.png\n"
+           "  --automap-browse STEPS[,...]  for each full map or Tower picture in turn, its steps ('/' between them):\n"
+           "                    an area's number (click the way into it, or its Tower row), back, home, tower, self\n"
            "  --automap-shot-dir DIR  the same as --ui-shot-dir\n"
            "  --automap-level N the level --automap-shot's full map shows (0 the player's, n above, -n below)\n"
            "  --automap-hover X,Z|KIND[:N]  the full map's mouse on a world point, or on the N-th marker of KIND\n"
@@ -1190,11 +1195,12 @@ extern "C" void menu_vblank(void) {
     if (!ready || shot_next >= shot_count || shot_opened || port_vblank_count < shots[shot_next].vblank) {
         return;
     }
-    if (shots[shot_next].kind == SHOT_MAP_FULL) { // (once in play: until then it does not open)
-        port_automap_set_full_open(1);
+    if (shots[shot_next].kind == SHOT_MAP_FULL || shots[shot_next].kind == SHOT_MAP_TOWER) {
+        port_automap_set_full_open(1); // (once in play: until then it does not open)
         if (!port_automap_full_open()) {
             return;
         }
+        automap_view_shot_opened(shots[shot_next].kind == SHOT_MAP_TOWER);
     } else if (shots[shot_next].kind == SHOT_MAP_MINI) {
         if (!automap_view_visible()) {
             return;
@@ -1262,7 +1268,7 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
     if (shot_opened && ++shot_draws >= SHOT_SETTLE) {
         shot_write(fbo, w, h);
         shot_opened = false;
-        if (shots[shot_next].kind == SHOT_MAP_FULL) {
+        if (shots[shot_next].kind == SHOT_MAP_FULL || shots[shot_next].kind == SHOT_MAP_TOWER) {
             port_automap_set_full_open(0);
         }
         shot_next++;

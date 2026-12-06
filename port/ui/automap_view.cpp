@@ -9,7 +9,12 @@
 // below; markers with icons and a label for the marker under the mouse (M4: doors and gates, locked or not, ways
 // out named by the area they lead to, save and healing points, message stones, items, people, and creatures with the
 // cheat). Shadow Tower's units are KF4's times about eight (a block is 4096, the eye 1600 over the floor). The KF4
-// marker kinds Shadow Tower has none of (chests, remains, levers, ladders...) and the browser (M5) are left out.
+// marker kinds Shadow Tower has none of (chests, remains, levers, ladders...) are left out.
+//
+// The map browser (M5, holyland's browse_buttons / browse_way / test_browse_step): a click on a way out shows the area
+// it leads to, read off the disc under the fog the player has of it (port_automap_browse); Back (Backspace) and Home
+// (Home) buttons. New for Shadow Tower, the Tower view (Tab): every area by world as the game's Triangle page lists
+// them, how they connect, how much of each is explored and the game's own kill percent; a click opens an area's map.
 //
 // The full map holds the game while it is open (the F1 menu's pause: menu_paused) and takes the keyboard, mouse and
 // controller: the wheel zooms toward the cursor, a left drag moves, a right click fits the map again, PgUp / PgDn
@@ -31,10 +36,12 @@
 extern "C" {
 #include <port/automap.h>
 #include <port/controls.h>
+#include <port/names.h>
 void port_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 }
 
 #include "automap_view.h"
+#include "../automap/automap_tower.h"
 
 namespace {
 
@@ -91,6 +98,14 @@ bool test_hover;
 float test_hover_x, test_hover_z;
 int test_hover_kind = -1, test_hover_nth;
 std::string hover_logged; // the label last written to the log
+// the map browser and the Tower view (M5)
+bool tower_shown;         // the full map shows the Tower view (Tab)
+bool from_tower;          // the area browsed was opened from the Tower view: Back returns to it
+int shown_browsed = -1;   // the area the full map showed last (port_automap_browsing), to fit it again when it changes
+std::vector<std::string> test_browse; // --automap-browse: the steps of each test picture of the full map
+int test_tower_point = -1;
+std::string tower_logged; // --automap-browse point:N: the Tower view's mouse on area N's row
+size_t test_browse_next;
 
 // the markers drawn (port_automap_markers)
 const PortAutomapMarker *shown_list;
@@ -98,6 +113,7 @@ int shown_count;
 
 // the colours of the cells, kept while nothing they depend on changes
 struct Cache {
+    const PortAutomapPlan *plan = nullptr;
     unsigned version = ~0u;
     int area = -1;
     int band = 0x7FFFFFFF;
@@ -438,8 +454,7 @@ long long amap_seed(const PortAutomapPlan *p, const PortAutomapPlayer &player) {
 
 // the plan, with the cells' colours made again when what they depend on changed: the minimap always shows the
 // player's level, the full map the level picked (view_level)
-const PortAutomapPlan *current_plan(const PortAutomapPlayer &player, bool full) {
-    const PortAutomapPlan *p = port_automap_plan();
+const PortAutomapPlan *current_plan(const PortAutomapPlan *p, const PortAutomapPlayer &player, bool full) {
     if (p == nullptr) {
         return nullptr;
     }
@@ -458,9 +473,10 @@ const PortAutomapPlan *current_plan(const PortAutomapPlayer &player, bool full) 
     // a move to another cell of the slice shown, at about the same height, keeps the slice
     bool same_slice = cache.seed == seed ||
                       (seed >= 0 && cache.seed >= 0 && (size_t)seed < cache.level.size() && cache.level[seed]);
-    if (cache.version != p->version || cache.area != p->area || cache.band != band ||
+    if (cache.plan != p || cache.version != p->version || cache.area != p->area || cache.band != band ||
         cache.reveal != port_automap.reveal || !same_slice) {
         rebuild_cache(p, py, seed);
+        cache.plan = p;
         cache.version = p->version;
         cache.area = p->area;
         cache.band = band;
@@ -756,9 +772,10 @@ bool on_level_shown(const PortAutomapPlan *p, const PortAutomapMarker &m) {
     return !drawn; // (nothing drawn there: no level to tell)
 }
 
-// full: the ways out labelled with the area they lead to
+// full: the ways out labelled with the area they lead to, kept off each other, off the other markers' icons and off
+// the player's arrow (avoid, avoid_r: its place and size on the screen; avoid_r 0 none)
 void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 c0, ImVec2 c1, bool full, float r,
-                  float ts) {
+                  float ts, ImVec2 avoid = ImVec2(0, 0), float avoid_r = 0.0f) {
     const PortAutomapMarker *list = shown_list;
     int count = shown_count;
     for (int pass = 0; pass < 3; pass++) {
@@ -789,6 +806,29 @@ void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec
         return;
     }
     std::vector<ImVec4> placed; // the labels written: x0, y0, x1, y1
+    std::vector<ImVec4> icons;  // what a label should not cover: the point markers' icons and the player's arrow
+    for (int i = 0; i < count; i++) {
+        const PortAutomapMarker &m = list[i];
+        if ((m.kind == PORT_AUTOMAP_MARK_DOOR || m.kind == PORT_AUTOMAP_MARK_LOCKED_DOOR) && m.length > 0.0f) {
+            continue;
+        }
+        ImVec2 q = v.at(m.x, m.z);
+        icons.push_back(ImVec4(q.x - r * 0.8f, q.y - r * 0.8f, q.x + r * 0.8f, q.y + r * 0.8f));
+    }
+    if (avoid_r > 0.0f) {
+        icons.push_back(ImVec4(avoid.x - avoid_r, avoid.y - avoid_r, avoid.x + avoid_r, avoid.y + avoid_r));
+    }
+    auto overlaps = [](const std::vector<ImVec4> &list, ImVec2 a, ImVec2 ext, const ImVec4 *skip) {
+        for (const ImVec4 &o : list) {
+            if (skip != nullptr && o.x == skip->x && o.y == skip->y && o.z == skip->z && o.w == skip->w) {
+                continue;
+            }
+            if (a.x < o.z && a.x + ext.x > o.x && a.y < o.w && a.y + ext.y > o.y) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (int i = 0; i < count; i++) {
         const PortAutomapMarker &m = list[i];
         if (m.kind != PORT_AUTOMAP_MARK_EXIT || std::strncmp(m.text, "To ", 3) != 0) {
@@ -806,21 +846,31 @@ void draw_markers(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec
         std::string label = first_line(m.text);
         ImVec2 q = v.at(m.x, m.z);
         ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts * 0.85f, FLT_MAX, 0.0f, label.c_str());
-        ImVec2 at(q.x + r * 1.3f, q.y - ext.y * 0.5f);
-        if (at.x + ext.x > c1.x) {
-            at.x = q.x - r * 1.3f - ext.x;
-        }
-        at.y = std::fmax(c0.y, std::fmin(at.y, c1.y - ext.y)); // (inside the map's area)
-        // not over a label already written: moved down a line until it is clear
-        for (int tries = 0; tries < 8; tries++) {
-            bool clear = true;
-            for (const ImVec4 &o : placed) {
-                if (at.x < o.z && at.x + ext.x > o.x && at.y < o.w && at.y + ext.y > o.y) {
-                    clear = false;
-                    break;
+        // its own icon is not in the way
+        ImVec4 own(q.x - r * 0.8f, q.y - r * 0.8f, q.x + r * 0.8f, q.y + r * 0.8f);
+        auto inside_area = [&](ImVec2 a) {
+            return ImVec2(std::fmax(c0.x, std::fmin(a.x, c1.x - ext.x)), std::fmax(c0.y, std::fmin(a.y, c1.y - ext.y)));
+        };
+        // beside it on the right, on the left, above, below, then those a line further down or up: the first clear
+        // of the labels written, the other markers and the player (a nudge; else the first place that clears the
+        // labels, as before)
+        ImVec2 tries_at[4] = {ImVec2(q.x + r * 1.3f, q.y - ext.y * 0.5f), ImVec2(q.x - r * 1.3f - ext.x, q.y - ext.y * 0.5f),
+                              ImVec2(q.x - ext.x * 0.5f, q.y - r * 1.2f - ext.y), ImVec2(q.x - ext.x * 0.5f, q.y + r * 1.2f)};
+        ImVec2 at = inside_area(tries_at[0].x + ext.x > c1.x ? tries_at[1] : tries_at[0]);
+        bool found = false;
+        for (int shift = 0; shift < 3 && !found; shift++) {
+            for (int k = 0; k < 4 && !found; k++) {
+                float dy = (shift == 0 ? 0.0f : shift == 1 ? 1.0f : -1.0f) * ext.y;
+                ImVec2 a = inside_area(ImVec2(tries_at[k].x, tries_at[k].y + dy));
+                if (!overlaps(placed, a, ext, nullptr) && !overlaps(icons, a, ext, &own)) {
+                    at = a;
+                    found = true;
                 }
             }
-            if (clear) {
+        }
+        // else: not over a label already written, moved down a line until it is clear
+        for (int tries = 0; tries < 8 && !found; tries++) {
+            if (!overlaps(placed, at, ext, nullptr)) {
                 break;
             }
             at.y += ext.y;
@@ -975,7 +1025,8 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float ts) 
     }
     y += ts * 0.8f;
     const char *help[] = {"Wheel: zoom    Drag: move", "Right click: fit", "PgUp / PgDn: levels    Home: yours",
-                          "Point at a marker for details", "M / Esc: close"};
+                          "Point at a marker for details", "Click a way out: that area's map",
+                          "Backspace: back    Tab: the Tower", "M / Esc: close"};
     for (const char *h : help) {
         text(dl, ImVec2(at.x, y), ts * 0.85f, palette.dim, h);
         y += ts * 1.15f;
@@ -996,7 +1047,7 @@ void minimap_square(ImVec2 g0, ImVec2 g1, ImVec2 &lo, ImVec2 &hi) {
 }
 
 void draw_minimap(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
-    const PortAutomapPlan *p = current_plan(player, false);
+    const PortAutomapPlan *p = current_plan(port_automap_plan(), player, false);
     if (p == nullptr) {
         return;
     }
@@ -1020,32 +1071,425 @@ void draw_minimap(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
     dl->AddRect(lo, hi, col(200, 180, 130, 0.8f), side * 0.04f, 0, 1.5f);
 }
 
-// ---- The full map -----------------------------------------------------------------------------------------------
-void draw_full(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
+// ---- The map browser's buttons (holyland's browse_buttons) -------------------------------------------------------
+// Back and Home in the full map's top right corner while another area is browsed, as label and rectangle; the one
+// under a click, -1 none
+struct Button {
+    const char *label;
+    ImVec2 lo, hi;
+};
+
+int browse_buttons(ImDrawList *dl, ImVec2 g0, ImVec2 g1, float ts, ImVec2 mouse, bool click, Button out[2]) {
+    float gh = g1.y - g0.y, pad = ts * 0.45f;
+    const char *labels[2] = {"Back (Backspace)", "Home (Home)"};
+    float x = g1.x - gh * 0.04f;
+    int hit = -1;
+    for (int k = 1; k >= 0; k--) {
+        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, labels[k]);
+        out[k].label = labels[k];
+        out[k].hi = ImVec2(x, g0.y + gh * 0.02f + ext.y + pad * 2.0f);
+        out[k].lo = ImVec2(x - ext.x - pad * 2.0f, g0.y + gh * 0.02f);
+        x = out[k].lo.x - ts * 0.6f;
+        bool over = mouse.x >= out[k].lo.x && mouse.x < out[k].hi.x && mouse.y >= out[k].lo.y && mouse.y < out[k].hi.y;
+        dl->AddRectFilled(out[k].lo, out[k].hi, over ? col(70, 60, 40, 0.95f) : col(30, 26, 20, 0.92f), pad);
+        dl->AddRect(out[k].lo, out[k].hi, palette.frame, pad, 0, 1.5f);
+        text(dl, ImVec2(out[k].lo.x + pad, out[k].lo.y + pad), ts, palette.text, labels[k]);
+        if (over && click) {
+            hit = k;
+        }
+    }
+    return hit;
+}
+
+// the area the full map shows now: the player's, or the one browsed
+int shown_area() {
+    int browsing = port_automap_browsing();
+    if (browsing >= 0) {
+        return browsing;
+    }
+    PortAutomapPlayer player;
+    port_automap_player(&player);
+    return player.area;
+}
+
+// a way out clicked (or named by --automap-browse): the area it leads to is shown, when it can be
+void browse_way(const PortAutomapMarker &m) {
+    if (m.kind != PORT_AUTOMAP_MARK_EXIT || !(m.flags & PORT_AUTOMAP_MARK_BROWSE)) {
+        return;
+    }
+    int from = shown_area();
+    if (!port_automap_browse(m.area, from)) {
+        port_log("[automap] area %d cannot be shown\n", m.area);
+    }
+}
+
+void go_back() {
+    if (tower_shown) {
+        tower_shown = false;
+    } else if (port_automap_browsing() >= 0 && from_tower) {
+        // (the first area opened from the Tower view: back to it)
+        port_automap_browse_back();
+        if (port_automap_browsing() < 0) {
+            tower_shown = true;
+            from_tower = false;
+        }
+    } else {
+        port_automap_browse_back();
+    }
+}
+
+void go_home() {
+    tower_shown = false;
+    from_tower = false;
+    port_automap_browse_home();
+    view_level = 0;
+    view_level_set = false;
+}
+
+// the Tower view's row of an area clicked (or named by --automap-browse): its map
+void open_from_tower(int area) {
+    PortAutomapPlayer player;
+    port_automap_player(&player);
+    if (area == player.area) {
+        go_home();
+        return;
+    }
+    port_automap_browse_home();
+    if (port_automap_browse(area, player.area)) {
+        tower_shown = false;
+        from_tower = true;
+    }
+}
+
+// whether the Tower view names an area and lets it be opened: visited, or the reveal cheat
+bool tower_known(const PortAutomapTowerArea &t) {
+    return t.visited || t.here || port_automap.reveal;
+}
+
+// --automap-browse: the steps for the test picture of the full map opening now ('/' between them): an area's number
+// clicks the way into it on the map shown (in the Tower view, its row), "back" and "home" the buttons, "tower" opens
+// the Tower view, "self" builds the player's own area as a browsed one and compares it with the live plan
+void test_browse_steps() {
+    if (test_browse_next >= test_browse.size()) {
+        return;
+    }
+    std::string steps = test_browse[test_browse_next++];
+    size_t at = 0;
+    while (at <= steps.size()) {
+        size_t end = steps.find('/', at);
+        std::string step = steps.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        at = end == std::string::npos ? steps.size() + 1 : end + 1;
+        if (step == "back") {
+            go_back();
+        } else if (step == "home") {
+            go_home();
+        } else if (step == "tower") {
+            tower_shown = true;
+        } else if (step.compare(0, 6, "point:") == 0) {
+            test_tower_point = std::atoi(step.c_str() + 6);
+        } else if (step == "self") {
+            port_automap_browse_self_test();
+        } else if (!step.empty()) {
+            int area = std::atoi(step.c_str());
+            if (tower_shown) {
+                open_from_tower(area);
+                continue;
+            }
+            const PortAutomapMarker *list;
+            int count = port_automap_browsing() >= 0 ? port_automap_browse_markers(&list) : port_automap_markers(&list);
+            bool done = false;
+            for (int i = 0; i < count && !done; i++) {
+                if (list[i].kind == PORT_AUTOMAP_MARK_EXIT && list[i].area == area) {
+                    if (!(list[i].flags & PORT_AUTOMAP_MARK_BROWSE)) {
+                        port_log("[automap] --automap-browse: the way into area %d is not clickable\n", area);
+                    }
+                    browse_way(list[i]);
+                    done = true;
+                }
+            }
+            if (!done) {
+                port_log("[automap] --automap-browse: no way into area %d on the map shown\n", area);
+            }
+        }
+    }
+}
+
+// ---- The Tower view ---------------------------------------------------------------------------------------------
+// every area by world (the Triangle page's groups), two rows of four groups; a row per area: its name ("???" until
+// visited, as the game's page, unless the reveal cheat), the explored part and the kill percent. The ways between
+// areas are drawn faint behind (those of the area under the mouse bright); a click opens an area's map
+void draw_tower(ImVec2 g0, ImVec2 g1, bool click) {
     float gw = g1.x - g0.x, gh = g1.y - g0.y;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(g0, g1, col(6, 5, 4, std::fmax(0.9f, (float)port_automap.full_opacity / 100.0f)));
+    float ts = text_size_for(gh);
+    const char *tower_name = automap_area_name(0);
+    text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.02f), ts * 1.4f, col(240, 220, 170), tower_name);
+    ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts * 1.4f, FLT_MAX, 0.0f, tower_name);
+    text(dl, ImVec2(g0.x + gh * 0.04f + ext.x + ts, g0.y + gh * 0.02f + ts * 0.35f), ts * 0.9f, palette.dim,
+         "every area: explored / kills (the game's own %)    Tab: back to the map");
+
+    const PortAutomapTowerArea *list;
+    int count = port_automap_tower(&list);
+    if (count == 0) {
+        text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.12f), ts, palette.dim, "Not in the game yet.");
+        return;
+    }
+    int visited[48] = {0};
+    for (int i = 0; i < count; i++) {
+        visited[list[i].area] = list[i].visited || list[i].here;
+    }
+    const char *unknown_area = st_names_message(0, 618); // MSG_AREA_UNKNOWN, the page's "???"
+    const char *unknown_world = st_names_world(7);       // MSG_WORLD_UNKNOWN
+    unknown_area = unknown_area != nullptr && unknown_area[0] ? unknown_area : "???";
+    unknown_world = unknown_world != nullptr && unknown_world[0] ? unknown_world : "???";
+
+    // the layout: two rows of four groups
+    float margin = gh * 0.04f, top = g0.y + gh * 0.10f, bottom = g1.y - ts * 2.4f;
+    float colw = (gw - margin * 2.0f) / 4.0f, rowh = ts * 1.3f, small = ts * 0.8f;
+    // the two number columns: kills at the right, explored left of it, each as wide as "100%"
+    float num_w = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, "100%").x;
+    float kills_r = ts * 0.3f, explored_r = kills_r + num_w + ts * 0.7f; // (from the row's right edge)
+    float half = (bottom - top) / 2.0f;
+    std::vector<ImVec4> boxes(48, ImVec4(0, 0, 0, 0)); // each area's row: x0, y0, x1, y1
+    int under = -1;
+    ImVec2 mouse = ImGui::GetIO().MousePos;
+    if (test_tower_point >= 0) {
+        mouse = ImVec2(-1.0f, -1.0f); // (--automap-browse point:N: the area under the mouse, below)
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < count; i++) {
+            const PortAutomapTowerArea &t = list[i];
+            int g = t.group, slot = 0;
+            for (int k = 0; k < i; k++) {
+                slot += list[k].group == g;
+            }
+            float x0 = g0.x + margin + (float)(g % 4) * colw, y0 = top + (float)(g / 4) * half;
+            float bx0 = x0 + ts * 0.3f, bx1 = x0 + colw - ts * 0.6f;
+            float by0 = y0 + rowh * 1.85f + (float)slot * rowh, by1 = by0 + rowh - 2.0f;
+            if (pass == 0) {
+                boxes[t.area] = ImVec4(bx0, by0, bx1, by1);
+                if ((mouse.x >= bx0 && mouse.x < bx1 && mouse.y >= by0 && mouse.y < by1) || test_tower_point == t.area) {
+                    under = t.area;
+                }
+                if (slot == 0) {
+                    // the group's heading: its world's name ("???" until one of its areas is visited), then the columns
+                    bool known = port_automap.reveal || amap_tower_group_known(g, visited);
+                    int world = amap_tower_groups[g].world;
+                    const char *name = world < 0 ? tower_name : known ? st_names_world(world) : unknown_world;
+                    text(dl, ImVec2(bx0, y0), ts, col(230, 200, 140), name != nullptr ? name : unknown_world);
+                    ImVec2 e1 = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, "kills");
+                    text(dl, ImVec2(bx1 - e1.x - kills_r, y0 + rowh * 0.9f), small, palette.dim, "kills");
+                    ImVec2 e2 = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, "explored");
+                    text(dl, ImVec2(bx1 - explored_r - e2.x, y0 + rowh * 0.9f), small, palette.dim, "explored");
+                }
+            }
+        }
+        if (pass == 0) {
+            // the ways between areas, behind the rows: a curve from side to side; those of the area under the mouse
+            // bright. Shown once either end has been visited (or with the reveal cheat)
+            std::vector<uint8_t> drawn_pair(48 * 48, 0);
+            for (int i = 0; i < count; i++) {
+                const PortAutomapTowerArea &t = list[i];
+                for (int k = 0; k < t.link_count; k++) {
+                    int to = t.links[k];
+                    if (to < 0 || to >= 48 || boxes[to].z == 0.0f) {
+                        continue;
+                    }
+                    int lo = std::min(t.area, to), hi = std::max(t.area, to);
+                    if (drawn_pair[lo * 48 + hi]) {
+                        continue; // (each way once, whichever end lists it)
+                    }
+                    drawn_pair[lo * 48 + hi] = 1;
+                    bool lit = under == t.area || under == to;
+                    bool seen = port_automap.reveal || visited[t.area] || visited[to];
+                    // (the ways to the tower's own group, its stairwell and shops, are many: shown for the area under
+                    // the mouse only)
+                    bool tower_way = amap_tower_groups[list[i].group].world < 0 ||
+                                     amap_tower_groups[amap_tower_group_of(to)].world < 0;
+                    if (!seen || (tower_way && !lit)) {
+                        continue;
+                    }
+                    const ImVec4 &a = boxes[t.area], &b = boxes[to];
+                    bool right = (b.x + b.z) * 0.5f >= (a.x + a.z) * 0.5f;
+                    float ay = (a.y + a.w) * 0.5f, by = (b.y + b.w) * 0.5f;
+                    ImVec2 pa(right ? a.z : a.x, ay), pb(right ? b.x : b.z, by);
+                    if (std::fabs(a.x - b.x) < 1.0f) { // (the same column: a loop out on the right)
+                        pa = ImVec2(a.z, ay);
+                        pb = ImVec2(b.z, by);
+                    }
+                    float bend = std::fabs(a.x - b.x) < 1.0f ? ts * 0.7f : std::fmax(ts * 2.0f, std::fabs(pb.x - pa.x) * 0.4f);
+                    ImVec2 ca(pa.x + (right || std::fabs(a.x - b.x) < 1.0f ? bend : -bend), pa.y);
+                    ImVec2 cb(pb.x + (std::fabs(a.x - b.x) < 1.0f ? bend : right ? -bend : bend), pb.y);
+                    ImU32 c = lit ? col(250, 220, 140, 0.95f) : col(200, 180, 130, visited[t.area] && visited[to] ? 0.22f : 0.12f);
+                    dl->AddBezierCubic(pa, ca, cb, pb, c, lit ? 2.5f : 1.2f);
+                }
+            }
+        }
+    }
+    // the rows
+    for (int i = 0; i < count; i++) {
+        const PortAutomapTowerArea &t = list[i];
+        const ImVec4 &bx = boxes[t.area];
+        bool known = tower_known(t);
+        bool lit = under == t.area;
+        bool linked = false;
+        if (under >= 0) {
+            for (int j = 0; j < count; j++) {
+                if (list[j].area == under) {
+                    for (int k = 0; k < list[j].link_count; k++) {
+                        linked |= list[j].links[k] == t.area;
+                    }
+                }
+            }
+            for (int k = 0; k < t.link_count; k++) {
+                linked |= t.links[k] == under;
+            }
+        }
+        ImU32 fill = t.here ? col(70, 55, 30, 0.95f) : lit ? col(60, 50, 36, 0.95f) : col(24, 21, 16, 0.92f);
+        dl->AddRectFilled(ImVec2(bx.x, bx.y), ImVec2(bx.z, bx.w), fill, ts * 0.2f);
+        ImU32 frame = t.here ? col(250, 220, 140) : linked ? col(250, 220, 140, 0.8f) : col(120, 105, 80, 0.6f);
+        dl->AddRect(ImVec2(bx.x, bx.y), ImVec2(bx.z, bx.w), frame, ts * 0.2f, 0, t.here || linked ? 1.8f : 1.0f);
+        const char *name = known ? automap_area_name(t.area) : unknown_area;
+        char named[128];
+        bool twin = false; // (the stairwell's three sections share one name: their numbers tell them apart)
+        for (int j = 0; j < count && known; j++) {
+            twin |= list[j].area != t.area && tower_known(list[j]) &&
+                    std::strcmp(automap_area_name(list[j].area), name) == 0;
+        }
+        if (twin) {
+            std::snprintf(named, sizeof named, "%s (%d)", name, t.area);
+            name = named;
+        }
+        float tx = bx.x + ts * 0.35f, ty = bx.y + (bx.w - bx.y - small * 1.2f) * 0.5f;
+        float name_w = bx.z - bx.x - explored_r - num_w - ts * 0.8f;
+        dl->PushClipRect(ImVec2(bx.x, bx.y), ImVec2(bx.x + ts * 0.35f + name_w, bx.w), true);
+        text(dl, ImVec2(tx, ty), gw < 1000.0f ? small : small * 1.05f, known ? palette.text : palette.dim, name);
+        dl->PopClipRect();
+        char pct[16];
+        if (known && t.explored_pct >= 0) {
+            std::snprintf(pct, sizeof pct, "%d%%", t.explored_pct);
+        } else {
+            std::snprintf(pct, sizeof pct, "%s", t.has_map ? "-" : "");
+        }
+        ImVec2 e = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, pct);
+        text(dl, ImVec2(bx.z - explored_r - e.x, ty), small, col(150, 200, 230), pct);
+        if (known && t.kill_pct >= 0) {
+            std::snprintf(pct, sizeof pct, "%d%%", t.kill_pct);
+        } else {
+            std::snprintf(pct, sizeof pct, "%s", t.kill_pct >= 0 ? "-" : "");
+        }
+        e = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, pct);
+        text(dl, ImVec2(bx.z - kills_r - e.x, ty), small, col(230, 140, 120), pct);
+    }
+    // the line at the bottom: the area under the mouse, where its ways lead; a click opens its map
+    std::string line = "Point at an area for its ways; click it for its map.";
+    if (under >= 0) {
+        for (int i = 0; i < count; i++) {
+            const PortAutomapTowerArea &t = list[i];
+            if (t.area != under) {
+                continue;
+            }
+            if (!tower_known(t)) {
+                line = std::string(unknown_area) + ": not visited yet.";
+                break;
+            }
+            line = std::string(automap_area_name(t.area)) + (t.has_map ? "" : " (no map: the title only)") + ": ";
+            if (t.link_count == 0) {
+                line += "no ways out to other areas";
+            }
+            for (int k = 0; k < t.link_count; k++) {
+                const PortAutomapTowerArea *to = nullptr;
+                for (int j = 0; j < count; j++) {
+                    to = list[j].area == t.links[k] ? &list[j] : to;
+                }
+                line += k == 0 ? "to " : ", ";
+                line += to != nullptr && tower_known(*to) ? automap_area_name(t.links[k]) : unknown_area;
+            }
+            if (test_tower_point >= 0 && line != tower_logged) {
+                tower_logged = line;
+                port_log("[automap] tower: %s\n", line.c_str());
+            }
+            if (click) {
+                open_from_tower(t.area);
+                return;
+            }
+        }
+    }
+    text(dl, ImVec2(g0.x + margin, g1.y - ts * 1.8f), ts * 0.9f, palette.dim, line.c_str());
+}
+
+// ---- The full map -----------------------------------------------------------------------------------------------
+void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
+    float gw = g1.x - g0.x, gh = g1.y - g0.y;
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    ImGuiIO &io = ImGui::GetIO();
+    // a click: the left button let go without dragging the map (holyland's)
+    bool click = !test_hover && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && io.MouseDragMaxDistanceSqr[0] < 36.0f;
+    if (tower_shown) {
+        draw_tower(g0, g1, click);
+        return;
+    }
+    // the area shown: the player's own, or the one browsed (seen from its way back)
+    int browsing = port_automap_browsing();
+    PortAutomapPlayer player = own;
+    const PortAutomapPlan *shown = port_automap_plan();
+    if (browsing >= 0) {
+        port_automap_browse_focus(&player);
+        shown = port_automap_browse_plan();
+        shown_count = port_automap_browse_markers(&shown_list);
+    } else {
+        shown_count = port_automap_markers(&shown_list);
+    }
+    if (browsing != shown_browsed) {
+        // another area: fitted again, at the level it is seen from
+        shown_browsed = browsing;
+        zoom = 1.0f;
+        centred = false;
+        view_level = browsing >= 0 ? 0 : test_level;
+        view_level_set = false;
+    }
     dl->AddRectFilled(g0, g1, col(6, 5, 4, (float)port_automap.full_opacity / 100.0f));
     float ts = text_size_for(gh);
     text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.02f), ts * 1.4f, col(240, 220, 170), player.title);
-    const PortAutomapPlan *p = player.has_map ? current_plan(player, true) : nullptr;
-    char sub[128];
-    char level[80] = "";
+    const PortAutomapPlan *p = player.has_map ? current_plan(shown, player, true) : nullptr;
+    char sub[160];
+    char level[96] = "";
     if (view_level != 0) {
-        std::snprintf(level, sizeof level, "   %d level%s %s yours (Home: yours)", std::abs(view_level),
-                      std::abs(view_level) == 1 ? "" : "s", view_level > 0 ? "above" : "below");
+        std::snprintf(level, sizeof level, "   %d level%s %s %s (Home: yours)", std::abs(view_level),
+                      std::abs(view_level) == 1 ? "" : "s", view_level > 0 ? "above" : "below",
+                      browsing >= 0 ? "the way in" : "yours");
     }
-    std::snprintf(sub, sizeof sub, "area %d%s", player.area, level);
+    std::snprintf(sub, sizeof sub, "area %d%s%s", player.area, browsing >= 0 ? " (browsing)" : "", level);
     ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts * 1.4f, FLT_MAX, 0.0f, player.title);
     text(dl, ImVec2(g0.x + gh * 0.04f + ext.x + ts, g0.y + gh * 0.02f + ts * 0.35f), ts * 0.9f, palette.dim, sub);
+    // the map browser: Back and Home
+    if (browsing >= 0) {
+        Button buttons[2];
+        int hit = browse_buttons(dl, g0, g1, ts * 0.85f, io.MousePos, click, buttons);
+        if (hit == 0) {
+            go_back();
+            return;
+        }
+        if (hit == 1) {
+            go_home();
+            return;
+        }
+    }
     if (p == nullptr) {
         text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.12f), ts, palette.dim,
              player.has_map ? "No map of this area yet." : "No map here (the tower's stairwell and the shops).");
-        text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.12f + ts * 1.5f), ts * 0.85f, palette.dim, "M / Esc: close");
+        text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.12f + ts * 1.5f), ts * 0.85f, palette.dim,
+             browsing >= 0 ? "Backspace: back    Home: your map    M / Esc: close" : "Tab: the Tower    M / Esc: close");
         return;
     }
 
-    // what has been drawn, with a little room, and the player
+    // what has been drawn, with a little room, and the player (or the point a browsed area is shown from)
     float x0 = player.x, x1 = player.x, z0 = player.z, z1 = player.z;
+    if (cache.x1 >= cache.x0 && browsing >= 0) { // (a browsed area: what has been seen of it, its focus may not be)
+        x0 = x1 = p->x0 + cache.x0 * CELL;
+        z0 = z1 = p->z0 + cache.z0 * CELL;
+    }
     if (cache.x1 >= cache.x0) {
         x0 = std::fmin(x0, p->x0 + cache.x0 * CELL);
         x1 = std::fmax(x1, p->x0 + (cache.x1 + 1) * CELL);
@@ -1071,7 +1515,6 @@ void draw_full(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
     v.cz = centre_z;
     v.s = fit * zoom;
 
-    ImGuiIO &io = ImGui::GetIO();
     ImVec2 mouse = io.MousePos;
     bool inside = mouse.x >= area_x && mouse.x < area_x + area_w && mouse.y >= area_y && mouse.y < area_y + area_h;
     float wheel = io.MouseWheel;
@@ -1108,15 +1551,23 @@ void draw_full(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
     v.cx = centre_x;
     v.cz = centre_z;
 
+    // the player's arrow: on his own area only
+    bool arrow = browsing < 0;
+    float arrow_size = std::fmax(9.0f, std::fmin(gh / 45.0f, v.s * 1300.0f));
     ImVec2 c0(area_x, area_y), c1(area_x + area_w, area_y + area_h);
     dl->PushClipRect(c0, c1, true);
     draw_cells(dl, p, v, c0, c1, 1.0f, std::fmax(10.0f, std::fmin(20.0f, v.s * CELL * 0.8f)));
-    shown_count = port_automap_markers(&shown_list);
     float r = std::fmax(8.0f, v.s * 900.0f);
     r = r > gh / 40.0f ? gh / 40.0f : r;
-    draw_markers(dl, p, v, c0, c1, true, r, ts);
-    draw_player(dl, v, player, std::fmax(9.0f, std::fmin(gh / 45.0f, v.s * 1300.0f)));
+    draw_markers(dl, p, v, c0, c1, true, r, ts, v.at(player.x, player.z), arrow ? arrow_size : 0.0f);
+    if (arrow) {
+        draw_player(dl, v, player, arrow_size);
+    }
     dl->PopClipRect();
+    if (cache.x1 < cache.x0) {
+        // a browsed area the player has not seen anything of yet (the fog: all of it with the reveal cheat)
+        text(dl, ImVec2(area_x, area_y + ts * 0.5f), ts, palette.dim, "Not explored yet: nothing of this area seen.");
+    }
     if (test_hover) {
         // the mouse on the point, or on the marker asked for
         if (test_hover_kind >= 0) {
@@ -1133,10 +1584,17 @@ void draw_full(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
             inside = true;
         }
     }
+    float reach = std::fmax(12.0f, r * 1.4f);
     if (inside) {
-        draw_hover(dl, v, mouse, g0, g1, ts, std::fmax(12.0f, r * 1.4f));
+        draw_hover(dl, v, mouse, g0, g1, ts, reach);
     }
     draw_legend(dl, p, ImVec2(g1.x - legend_w, g0.y + gh * 0.1f), ts);
+    if (click && inside) {
+        int bi = pick_marker(v, mouse, reach);
+        if (bi >= 0) {
+            browse_way(shown_list[bi]);
+        }
+    }
 }
 
 } // namespace
@@ -1204,9 +1662,17 @@ bool automap_view_event(const SDL_Event *e) {
             return false; // (full screen: platform_sdl.c's)
         case SDL_SCANCODE_PAGEUP:
         case SDL_SCANCODE_PAGEDOWN:
-        case SDL_SCANCODE_HOME:
-            view_level = e->key.scancode == SDL_SCANCODE_HOME ? 0 : view_level + (e->key.scancode == SDL_SCANCODE_PAGEUP ? 1 : -1);
+            view_level += e->key.scancode == SDL_SCANCODE_PAGEUP ? 1 : -1;
             view_level_set = false;
+            return true;
+        case SDL_SCANCODE_HOME: // the player's own map, at his own level
+            go_home();
+            return true;
+        case SDL_SCANCODE_BACKSPACE: // the map browser: the area shown before
+            go_back();
+            return true;
+        case SDL_SCANCODE_TAB: // the Tower view
+            tower_shown = !tower_shown;
             return true;
         default:
             break;
@@ -1242,14 +1708,45 @@ bool automap_view_event(const SDL_Event *e) {
     }
 }
 
+// the full map opens: fitted, at the player's level (or --automap-level's), on his own area
+static void full_opened() {
+    zoom = 1.0f;
+    centred = false;
+    view_level = test_level;
+    view_level_set = false;
+    tower_shown = false;
+    from_tower = false;
+    shown_browsed = -1;
+    port_automap_browse_home();
+    full_was_open = true;
+}
+
+void automap_view_shot_opened(bool tower) {
+    full_opened();
+    tower_shown = tower;
+    test_browse_steps();
+}
+
+bool automap_view_set_test_browse(const char *steps) {
+    std::string spec = steps;
+    size_t at = 0;
+    test_browse.clear();
+    while (at <= spec.size()) {
+        size_t end = spec.find(',', at);
+        test_browse.push_back(spec.substr(at, end == std::string::npos ? std::string::npos : end - at));
+        if (end == std::string::npos) {
+            break;
+        }
+        at = end + 1;
+    }
+    return !test_browse.empty();
+}
+
 void automap_view_draw(float w, float h) {
     bool full = port_automap_full_open();
     if (full != full_was_open) {
         if (full) {
-            zoom = 1.0f;
-            centred = false;
-            view_level = test_level;
-            view_level_set = false;
+            full_opened();
         }
         full_was_open = full;
     }
