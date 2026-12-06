@@ -14,6 +14,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <port/automap.h>
 #include <port/controls.h>
 #include <port/host.h>
 #include <port/platform.h>
@@ -354,7 +355,7 @@ static int set_option(const char *key, const char *value) {
     } else if (strcmp(key, "film_grain") == 0) {
         return percent(value, &render_settings.film_grain);
     } else {
-        return -1;
+        return port_automap_set_option(key, value) == 0 ? 0 : -1; /* (automap_*: port/automap/automap.c) */
     }
     return 0;
 }
@@ -368,6 +369,9 @@ static const char *const option_names[] = {
     "filter_picture", "draw_distance", "debug", "interpolate", "vsync", "frame_cap", "extrapolate_camera",
     "display_hz", "volume", "menu_pause", "show_fps", "ui_scale", "texture_aa", "sharpness",
     "smooth_shading", "texture_deband", "dither", "fog_shape", "darkness", "ssao", "vignette", "film_grain",
+    /* the automap's (port/automap/automap.c keeps them) */
+    "automap", "automap_minimap", "automap_minimap_corner", "automap_minimap_size", "automap_minimap_zoom",
+    "automap_minimap_opacity", "automap_full_opacity", "automap_pause",
 };
 #define OPTION_COUNT ((int)(sizeof option_names / sizeof option_names[0]))
 static unsigned char option_changed[OPTION_COUNT];
@@ -479,6 +483,8 @@ int render_get_option(const char *key, char *out, int size) {
         snprintf(out, (size_t)size, "%d", s->vignette);
     } else if (strcmp(key, "film_grain") == 0) {
         snprintf(out, (size_t)size, "%d", s->film_grain);
+    } else if (port_automap_get_option(key, out, size) == 0) {
+        /* (an automap_* key) */
     } else {
         if (size > 0) {
             out[0] = 0;
@@ -619,6 +625,10 @@ int render_parse_option(int argc, char **argv, int *i) {
     }
     if (strcmp(arg, "--fullscreen") == 0) {
         cmdline_set("fullscreen", "1");
+        return 1;
+    }
+    if (strcmp(arg, "--automap") == 0) {
+        cmdline_set("automap", "1"); /* (docs/AUTOMAP.md: a setting, so the command line wins over the file) */
         return 1;
     }
     if (strcmp(arg, "--realtime") == 0) {
@@ -787,7 +797,18 @@ static const char settings_template[] =
     "# in percent (ui_scale)\n"
     "menu_pause = 1\n"
     "show_fps = 0\n"
-    "ui_scale = 100\n";
+    "ui_scale = 100\n"
+    "# the automap (docs/AUTOMAP.md): on (1) or off; the corner minimap, its corner (0 top right, 1 bottom right,\n"
+    "# 2 top left, 3 bottom left), size (percent of the picture's height), zoom (blocks from its centre to its edge)\n"
+    "# and opacity; the full map's opacity; the game holds still while the full map is open (1)\n"
+    "automap = 0\n"
+    "automap_minimap = 1\n"
+    "automap_minimap_corner = 0\n"
+    "automap_minimap_size = 24\n"
+    "automap_minimap_zoom = 3\n"
+    "automap_minimap_opacity = 85\n"
+    "automap_full_opacity = 92\n"
+    "automap_pause = 1\n";
 
 static void read_settings(const char *path, int write_missing) {
     FILE *f = fopen(path, "r");

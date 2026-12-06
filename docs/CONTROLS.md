@@ -39,6 +39,7 @@ front end, dialogue and door scenes.
 | `pad_l1` / `pad_r1` | Z / C | L1 / R1 as they are (a menu's pages) | L1 / R1 |
 | `cancel` | Backspace | CIRCLE as it is | CIRCLE |
 | `release_mouse` | F8 | let the mouse go, or take it back | same |
+| `map` | M | the automap's full map, with the automap on ([AUTOMAP.md](AUTOMAP.md)); M, Escape or B close it | nothing |
 | (mouse) | moving | turn and look | nothing |
 
 - **The game's own button configuration.** In play, the game's actions press whatever button the in-game button
@@ -98,7 +99,10 @@ right_hand = Space, Mouse Left
 
 - **Names.** Keys use SDL's scancode names (`SDL_GetScancodeName`: `W`, `Up`, `Space`, `Left Ctrl`, `PageUp`,
   `Return`, `Escape`, `F8`, `1`, ...). The mouse uses `Mouse Left`, `Mouse Right`, `Mouse Middle`, `Mouse X1`,
-  `Mouse X2`, `Wheel Up` and `Wheel Down`. A wheel notch counts as a press of 6 vblanks.
+  `Mouse X2`, `Wheel Up` and `Wheel Down`. A wheel notch counts as a press of 6 vblanks. A controller's buttons are
+  `Pad ` and SDL's name (`Pad a`, `Pad b`, `Pad x`, `Pad y`, `Pad back`, `Pad start`, `Pad leftshoulder`,
+  `Pad rightstick`, ...). A controller button bound to an action is that action's only: the game no longer sees it
+  as its PS1 button (`port_controls_pad_reserved`, used by `platform_sdl.c`'s pad mapping).
 - **Empty or unknown.** An empty value unbinds the action. An unknown name is logged and skipped.
 - **Command line.** The command line wins over the file: `--mouse-sensitivity S`, `--mouse-invert-y 0|1`,
   `--mouse-look 0|1`, `--mouse-lead 0|1`.
@@ -204,7 +208,8 @@ The controls' host state (what is held, the movement waiting) is not in a save s
 ## 5. Tests and tools
 
 - `--kbm-events FILE` pushes synthetic SDL events into SDL's own queue at given vblanks, headless too, so they take
-  the real event path. The lines are `<vblank> key down|up NAME`, `button down|up Mouse Left`, `motion DX DY`,
+  the real event path. The lines are `<vblank> key down|up NAME`, `button down|up Mouse Left`, `pad down|up Pad y`
+  (a controller's button), `motion DX DY`,
   `wheel up|down` and `focus lost|gained`.
 - `--kbm-log` prints one line per `player_update_look`: the vblank, the view's yaw and signed pitch, the position,
   `pad_state.held`, and the mouse's turn this tick.

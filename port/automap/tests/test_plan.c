@@ -184,7 +184,7 @@ static void make_parts(void) {
 }
 
 static void test_room(void) {
-    PortAutomapPlan plan = { -1 };
+    PortAutomapPlan plan = { .area = -1 };
     const PortAutomapLayer *l;
     int floor_cells, layers, walls;
 
@@ -217,7 +217,7 @@ static void test_turns(void) {
     int t;
 
     for (t = 0; t < 4; t++) {
-        PortAutomapPlan plan = { -1 };
+        PortAutomapPlan plan = { .area = -1 };
         const PortAutomapLayer *hi, *lo;
         float ox = 20 * 4096.0f, oz = 20 * 4096.0f, oy = 4 * 4096.0f;
         /* points along the ramp's own +x, at its middle in z (1024), turned */
@@ -242,7 +242,7 @@ static void test_turns(void) {
 /* two rooms one above the other (cell_y 5 and 6, y_offset 128): two layers a cell, 4096 apart, the upper first;
  * and the y_offset step (128 units) */
 static void test_levels(void) {
-    PortAutomapPlan plan = { -1 };
+    PortAutomapPlan plan = { .area = -1 };
     long cell;
     const PortAutomapLayer *l;
     unsigned int h0, h1;
@@ -266,7 +266,7 @@ static void test_levels(void) {
 
 /* water over the low floor; the riser between the floor and the step is no wall */
 static void test_kinds(void) {
-    PortAutomapPlan plan = { -1 };
+    PortAutomapPlan plan = { .area = -1 };
     const PortAutomapLayer *l;
     float ox = 50 * 4096.0f, oz = 50 * 4096.0f;
     int y = 10 * 4096;
@@ -286,7 +286,7 @@ static void test_kinds(void) {
 }
 
 static void test_bad_input(void) {
-    PortAutomapPlan plan = { -1 };
+    PortAutomapPlan plan = { .area = -1 };
 
     memset(records, 0, sizeof records);
     CHECK(amap_plan_build(&plan, 0, records, file, file_size) != 0, "no block: no plan");

@@ -517,8 +517,8 @@ if(ST_SDL3)
     target_link_libraries(st_imgui PUBLIC SDL3::SDL3)
     set_target_properties(st_imgui PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
     target_compile_options(st_imgui PRIVATE -fno-exceptions -fno-rtti)
-    target_sources(st_platform PRIVATE port/ui/menu.cpp port/ui/menu_controls.cpp)
-    set_source_files_properties(port/ui/menu.cpp port/ui/menu_controls.cpp PROPERTIES
+    target_sources(st_platform PRIVATE port/ui/menu.cpp port/ui/menu_controls.cpp port/ui/automap_view.cpp)
+    set_source_files_properties(port/ui/menu.cpp port/ui/menu_controls.cpp port/ui/automap_view.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions;-fno-rtti;-std=c++17")
     target_link_libraries(st_platform PUBLIC st_imgui)
     if(WIN32)
@@ -836,6 +836,39 @@ st_disc_test(automap_dump
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:shadowtower> -DDIR=${CMAKE_BINARY_DIR}/test_automap/dump
         -DDISC=${ST_TEST_DISC} -DEXPECTED=${CMAKE_SOURCE_DIR}/tools/automap/expected_counts.tsv
         -P ${CMAKE_SOURCE_DIR}/cmake/automap_dump.cmake)
+# the automap's pictures (docs/AUTOMAP.md, "Tests"): the full map and the minimap in area 12, over either renderer
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_automap/oracle)
+if(ST_SDL3)
+    st_disc_test(automap_shot_native COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1200 --renderer native --window 1280x720 --automap
+        --automap-shot full@900,mini@1000 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap)
+    set_tests_properties(automap_shot_native PROPERTIES PASS_REGULAR_EXPRESSION
+        "automap. area 12: plan [^
+]*.*1280x720, [^
+]*amap_full_000900.png.*1280x720, [^
+]*amap_mini_001000.png")
+    st_disc_test(automap_shot_oracle COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1200 --window 800x600 --automap --automap-level 1
+        --automap-shot full@900,mini@1000 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap/oracle)
+    set_tests_properties(automap_shot_oracle PROPERTIES PASS_REGULAR_EXPRESSION
+        "800x600, [^
+]*amap_full_000900.png.*800x600, [^
+]*amap_mini_001000.png")
+    # off by default: no plan is built, the map never opens
+    st_disc_test(automap_off COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --max-vblanks 1000 --automap-shot full@900 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap)
+    set_tests_properties(automap_off PROPERTIES PASS_REGULAR_EXPRESSION "Teleported: area 12"
+        FAIL_REGULAR_EXPRESSION "automap. area|amap_full")
+    # its keys (tools/kbm/automap_events.txt): M, and the controller's Y bound to the map in the settings file, open
+    # the full map; Escape, B and F5 close it; W while it is open does not walk (the player stays where he arrived)
+    configure_file(tools/kbm/automap_settings.ini ${CMAKE_BINARY_DIR}/test_automap/automap_settings.ini COPYONLY)
+    st_disc_test(automap_keys COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend
+        --teleport 12:1 --render-settings ${CMAKE_BINARY_DIR}/test_automap/automap_settings.ini
+        --kbm-events ${CMAKE_SOURCE_DIR}/tools/kbm/automap_events.txt --kbm-log --max-vblanks 950
+        --automap-shot mini@450 --automap-shot-dir ${CMAKE_BINARY_DIR}/test_automap)
+    set_tests_properties(automap_keys PROPERTIES PASS_REGULAR_EXPRESSION
+        "full map open .vblank 500.*vblank 591 look yaw 3072 pitch 0 pos 203776 264640 294912.*full map closed .vblank 600.*full map open .vblank 700.*full map closed .vblank 760.*full map open .vblank 800.*full map closed .vblank 840")
+endif()
 # texture sharpness (docs/M2_TEXTURES.md): play with the sharp filter and 16 texture AA samples; the defaults'
 # line (bicubic, texture AA 4)
 st_disc_test(render_native_dump_texture COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio
@@ -955,6 +988,18 @@ if(ST_SDL3)
         "--skip-frontend;--renderer;native")
     st_state_test(menu_oracle 1000 2000 "--skip-frontend;--ui-shot;graphics@1100;--ui-shot-dir;${state_dir}" start
         "--skip-frontend")
+endif()
+# the automap open (its full map and minimap, with every cheat shown: host reads only) changes nothing in the game:
+# the run that loads the first state without it reaches the same second state
+if(ST_SDL3)
+    st_state_test(automap 600 1200
+        "--skip-frontend;--teleport;12:1;--automap;--automap-cheats;--automap-shot;full@700,mini@900;--automap-shot-dir;${state_dir}"
+        start "--skip-frontend")
+    # and its keys: every press while the full map is open is the map's, so the run that loads the first state
+    # without the map or the presses reaches the same second state
+    st_state_test(automap_keys 450 900
+        "--skip-frontend;--teleport;12:1;--render-settings;${CMAKE_BINARY_DIR}/test_automap/automap_settings.ini;--kbm-events;${CMAKE_SOURCE_DIR}/tools/kbm/automap_events.txt;--automap-shot;mini@460;--automap-shot-dir;${state_dir}"
+        start "--skip-frontend")
 endif()
 # the boot movie's first frames, in the opening movie with its XA, in the title
 st_state_test(from_boot 1000 2000 "--skip-frontend" 5 "")

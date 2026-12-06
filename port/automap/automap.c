@@ -4,6 +4,9 @@
  * Runs on the host's stack at the end of each vblank (port/platform/savestate.c host_vblank), never on the
  * game's fiber, and only reads the game's memory (game/st_automap.c): the game runs the same with or without it.
  *
+ * With the automap on (port_automap.enabled), each vblank the game's side is read (game/st_automap.c): the player,
+ * and the plan rebuilt when the area or its blocks' layout hash changes (a door's part swap). Off, nothing is read.
+ *
  * --automap-dump DIR: once ST.EXE is in play, every area's plan is built from the disc (FDAT.T members
  * area * 10 + 1, the map blocks, and area * 10 + 5, the collision model) and written as DIR/area_NN.png (the top
  * view: screen up is +z, right +x; floors shaded by height, lighter is higher) and DIR/area_NN.txt (its counts);
@@ -16,7 +19,9 @@
 #include <string.h>
 
 #include <port/automap.h>
+#include <port/controls.h>
 #include <port/host.h>
+#include <port/names.h>
 #include <port/overlays.h>
 
 #include "../render/render_png.h"
@@ -29,12 +34,25 @@
 static char dump_dir_buf[1024];
 static const char *dump_dir;
 static unsigned int dump_at; /* --automap-dump DIR@VBLANK: not before then */
-static PortAutomapPlan live_plan = { -1 };
+static PortAutomapPlan live_plan = { .area = -1 };
+static PortAutomapPlayer player = { .area = -1 };
+static int full_open;
+static int tried_area = -1;        /* the plan last built (or tried) */
+static unsigned int tried_layout;
+
+PortAutomapSettings port_automap = {
+    .minimap = 1, .minimap_size = 24, .minimap_zoom = 3, .opacity = 85, .full_opacity = 92, .pause = 1,
+};
 static int disc_floor_cells[48]; /* the dump: each area's floor cells built from the disc (0: none) */
 
 int port_automap_parse_option(int argc, char **argv, int *i) {
     const char *arg = argv[*i];
 
+    if (strcmp(arg, "--automap-cheats") == 0) {
+        port_automap.reveal = port_automap.items = port_automap.creatures = port_automap.secrets =
+            port_automap.hints = 1;
+        return 1;
+    }
     if (*i + 1 >= argc) {
         return 0;
     }
@@ -55,12 +73,100 @@ int port_automap_parse_option(int argc, char **argv, int *i) {
 
 const char *port_automap_usage(void) {
     return "the automap (docs/AUTOMAP.md):\n"
+           "  --automap         the automap on for this run (the settings file's automap = 1)\n"
+           "  --automap-cheats  every cheat on (tests)\n"
            "  --automap-dump DIR  once in play, every area's floor plan from the disc as DIR/area_NN.png and\n"
            "                    DIR/area_NN.txt, then exit\n";
 }
 
 const PortAutomapPlan *port_automap_plan(void) {
-    return live_plan.layers != NULL ? &live_plan : NULL;
+    return live_plan.layers != NULL && live_plan.area == player.area ? &live_plan : NULL;
+}
+
+/* ---- settings ---------------------------------------------------------------------------------------------- */
+
+static const struct {
+    const char *key;
+    int *value;
+    int min, max;
+} keys[] = {
+    { "automap", &port_automap.enabled, 0, 1 },
+    { "automap_minimap", &port_automap.minimap, 0, 1 },
+    { "automap_minimap_corner", &port_automap.minimap_corner, 0, 3 },
+    { "automap_minimap_size", &port_automap.minimap_size, 10, 45 },
+    { "automap_minimap_zoom", &port_automap.minimap_zoom, 1, 8 },
+    { "automap_minimap_opacity", &port_automap.opacity, 20, 100 },
+    { "automap_full_opacity", &port_automap.full_opacity, 40, 100 },
+    { "automap_pause", &port_automap.pause, 0, 1 },
+};
+
+int port_automap_set_option(const char *key, const char *value) {
+    size_t k;
+
+    for (k = 0; k < sizeof keys / sizeof keys[0]; k++) {
+        if (strcmp(key, keys[k].key) == 0) {
+            char *end;
+            long n = strtol(value, &end, 10);
+
+            if (end == value || *end != 0 || n < keys[k].min || n > keys[k].max) {
+                return -1;
+            }
+            *keys[k].value = (int)n;
+            if (!port_automap.enabled) {
+                full_open = 0;
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int port_automap_get_option(const char *key, char *out, int size) {
+    size_t k;
+
+    for (k = 0; k < sizeof keys / sizeof keys[0]; k++) {
+        if (strcmp(key, keys[k].key) == 0) {
+            snprintf(out, (size_t)size, "%d", *keys[k].value);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* ---- the full map, the player --------------------------------------------------------------------------------- */
+
+const char *automap_area_name(int area) {
+    static char name[32];
+    const char *s = st_names_area(area); /* the game's own (port/include/port/names.h, docs/NAMES.md) */
+
+    if (s != NULL && s[0] != 0) {
+        return s;
+    }
+    snprintf(name, sizeof name, "Area %d", area);
+    return name;
+}
+
+static int area_has_map(int area) {
+    /* the owner's call: the tower's stairwell (0, 40, 41) and the shops (44-47) get a title only */
+    return area >= 0 && area != 0 && area != 40 && area != 41 && !(area >= 44 && area <= 47);
+}
+
+int port_automap_full_open(void) {
+    return full_open;
+}
+
+void port_automap_set_full_open(int open) {
+    if (open && (!port_automap.enabled || !player.in_play)) {
+        return;
+    }
+    if (open != full_open) {
+        full_open = open;
+        port_log("[automap] full map %s (vblank %u)\n", open ? "open" : "closed", port_vblank_count);
+    }
+}
+
+void port_automap_player(PortAutomapPlayer *out) {
+    *out = player;
 }
 
 /* ---- the dump ------------------------------------------------------------------------------------------- */
@@ -130,7 +236,7 @@ static int write_picture(const PortAutomapPlan *p, const char *path, long mark) 
 }
 
 static int dump_area(int area, unsigned char *records, unsigned char *collision, const PortAutomapGame *g) {
-    PortAutomapPlan plan = { -1 };
+    PortAutomapPlan plan = { .area = -1 };
     char path[1100];
     int size, floor_cells, layers, walls;
     long mark = -1;
@@ -237,11 +343,43 @@ static void run_dump(const PortAutomapGame *g) {
 void port_automap_vblank(void) {
     PortAutomapGame g;
 
-    if (dump_dir == NULL || port_vblank_count < dump_at) {
+    if (dump_dir != NULL && port_vblank_count >= dump_at) {
+        st_automap_read(&g);
+        if (g.ready && st_fdat_ready()) {
+            run_dump(&g);
+        }
+        return;
+    }
+    if (!port_automap.enabled) {
+        full_open = 0;
+        player.in_play = 0;
         return;
     }
     st_automap_read(&g);
-    if (g.ready && st_fdat_ready()) {
-        run_dump(&g);
+    player.in_play = g.ready && !st_controls_menu_open();
+    if (!g.ready) {
+        return; /* (the plan and the player stay as they were: a scene, a load, a menu) */
+    }
+    if (g.area != player.area) {
+        player.area = g.area;
+        player.has_map = area_has_map(g.area);
+        snprintf(player.title, sizeof player.title, "%s", automap_area_name(g.area));
+    }
+    player.x = (float)g.position[0];
+    player.y = (float)(g.position[1] + EYE_HEIGHT);
+    player.z = (float)g.position[2];
+    player.heading = (float)g.heading * (6.2831853f / 4096.0f);
+    if (player.has_map && (tried_area != g.area || tried_layout != amap_layout_hash(g.area, g.records))) {
+        tried_area = g.area;
+        tried_layout = amap_layout_hash(g.area, g.records);
+        if (amap_plan_build(&live_plan, g.area, g.records, g.collision, g.collision_size) == 0) {
+            port_log("[automap] area %d: plan %d x %d cells (%d blocks)\n", g.area, live_plan.width, live_plan.height,
+                live_plan.blocks);
+        } else {
+            port_log("[automap] area %d: no plan\n", g.area);
+        }
+    }
+    if (!player.in_play) {
+        full_open = 0; /* (a menu or a scene came up under it) */
     }
 }

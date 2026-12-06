@@ -82,8 +82,47 @@ void st_automap_read(PortAutomapGame *out);
 int st_fdat_read_member(int member, unsigned char *buf, int max);
 int st_fdat_ready(void);
 
+/* ---- Settings (settings.ini through render_set_option, the F1 menu's Map tab; port/automap/automap.c) ---- */
+typedef struct {
+    int enabled;        /* automap: the mod, off by default */
+    int minimap;        /* automap_minimap: the corner minimap in play */
+    int minimap_corner; /* automap_minimap_corner: 0 top right, 1 bottom right, 2 top left, 3 bottom left */
+    int minimap_size;   /* automap_minimap_size: its side, percent of the picture's height (10 to 45) */
+    int minimap_zoom;   /* automap_minimap_zoom: blocks (4096 units) from its centre to its edge (1 to 8) */
+    int opacity;        /* automap_minimap_opacity: percent (20 to 100) */
+    int full_opacity;   /* automap_full_opacity: the full map's background, percent (40 to 100) */
+    int pause;          /* automap_pause: the game holds still while the full map is open (as the F1 menu) */
+    /* the cheats (--automap-cheats, for tests; their keys come with what they show: M3, M4, M6) */
+    int reveal, items, creatures, secrets, hints;
+} PortAutomapSettings;
+extern PortAutomapSettings port_automap;
+
+/* (port/render/render.c's set_option / render_get_option) an automap_* key: 0 set (or written into out), -1 not a
+ * value it takes, 1 not an automap key */
+int port_automap_set_option(const char *key, const char *value);
+int port_automap_get_option(const char *key, char *out, int size);
+
+/* ---- The full map ------------------------------------------------------------------------------------------ */
+int port_automap_full_open(void);
+/* opens only with the automap on, in play, in an area that has a map; closing always works */
+void port_automap_set_full_open(int open);
+
+/* ---- The player (the last poll) ---------------------------------------------------------------------------- */
+typedef struct {
+    float x, y, z;      /* y: the floor under him (the eye + 1600) */
+    float heading;      /* radians; forward is (x, z) = (-sin, cos) */
+    int area;           /* -1: none yet */
+    int in_play;        /* the last poll found him in play (no menu) */
+    int has_map;        /* the area is mapped (the stairwell's 0, 40, 41 and the shops 44-47: a title only) */
+    char title[96];     /* the area's name (automap_area_name) */
+} PortAutomapPlayer;
+void port_automap_player(PortAutomapPlayer *out);
+
+/* the area's name for the map's title: the game's own (st_names_area, port/include/port/names.h), else "Area N" */
+const char *automap_area_name(int area);
+
 /* ---- The host's side (port/automap/automap.c) ------------------------------------------------------------ */
-/* --automap-dump DIR: each area's plan from the disc as DIR/area_NN.png and .txt, then exit; 1 when taken */
+/* --automap (on for this run), --automap-cheats, --automap-dump DIR[@VBLANK]; 1 when taken */
 int port_automap_parse_option(int argc, char **argv, int *i);
 const char *port_automap_usage(void);
 /* each vblank, on the host's stack (host_vblank) */

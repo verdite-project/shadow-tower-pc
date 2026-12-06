@@ -1,0 +1,18 @@
+// The automap's drawing (port/ui/automap_view.cpp, docs/AUTOMAP.md), for the F1 menu's ImGui frame (port/ui/menu.cpp):
+// the full map and the corner minimap.
+#ifndef PORT_UI_AUTOMAP_VIEW_H
+#define PORT_UI_AUTOMAP_VIEW_H
+
+union SDL_Event;
+
+// the map wants a frame drawn: the full map is open, or the minimap is shown in play
+bool automap_view_visible();
+// an input event while the full map is open: true when the map took it (every press and motion; releases go on to
+// the controls, so a key let go while the map was open is not left held)
+bool automap_view_event(const SDL_Event *event);
+// inside the ImGui frame, under the F1 menu's windows: the picture is w x h (ImGui's coordinates)
+void automap_view_draw(float w, float h);
+// --automap-level N: the level the full map's test pictures show (0 the player's, n above, -n below)
+void automap_view_set_test_level(int level);
+
+#endif

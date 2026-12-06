@@ -143,8 +143,8 @@ Floor, wall and ceiling are decided by the flag bits alone (1, 2 and 4). A face 
 ### Names
 
 The area, world, creature and item names are glyph indices into each STAT.T member's own font, not text. They are
-decoded by the names decoder (`port/include/port/names.h`, PR #38). Until the map uses it (M4), the map labels
-areas by number through one function, `automap_area_name`.
+decoded by the names decoder (`port/include/port/names.h`, [NAMES.md](NAMES.md)). The map takes the area's title
+through one function, `automap_area_name`: `st_names_area`, or "Area N" when it has no name.
 
 ## The plan
 
@@ -186,10 +186,63 @@ It reads only when all of these hold (`game/st_automap.c`):
 While a scene holds the main loop (area 4's first arrival point, for one), the hook does not run, and the map keeps
 what it had.
 
+## The view
+
+The view is `port/ui/automap_view.cpp`, ported from holyland's `port/overlay/automap_view.cpp` (credited in its
+header). It draws with Dear ImGui inside the F1 menu's frame (`port/ui/menu.cpp`), under the menu's windows, over
+either renderer and at the window's resolution.
+
+- **Off by default.** With `automap = 0` nothing is read, built or drawn, and the map key does nothing.
+- **The minimap** shows the map around the player in a corner of the window, in play only: not in menus, scenes,
+  shops or the front end (`port_automap_player`, `in_play`). The top corners sit under the game's HP and MP gauges.
+  Its range is in the game's blocks (4096 units, 16 m) from its centre to its edge.
+- **The full map** opens on the map action (M by default, rebindable in the Controls tab, a controller button too).
+  It opens only in play. While it is open:
+  - it holds the input, as the F1 menu does: the game sees no keys, buttons or mouse;
+  - with `automap_pause` (default on) the game holds still. Headless runs and runs taking pictures never pause;
+  - M, Escape or the controller's B close it;
+  - the save state, quick save and teleport keys (F2, F4, F5, F6, F7, F9, F10) close it, then do what they do;
+  - F1 closes it and opens the menu.
+- **Its controls.** The wheel zooms at the cursor and a drag moves the map; a right click fits the area again.
+  PgUp and PgDn (or Shift+wheel, or the controller's L1 and R1) show the level above or below, and Home goes back
+  to the player's level.
+- **Levels.** A level is the floor the player can walk to from where he stands without climbing more than 400 units
+  per cell. It is found by filling outwards from the player's cell (`slice_of`). Floors of other levels are drawn
+  dimmed underneath, lower ones darker. Floors more than 1800 over the player count as above his head.
+- **The title** is the area's own name, from the game's text (`st_names_area`, [NAMES.md](NAMES.md)), or "Area N"
+  when it has none. The stairwell (areas 0, 40 and 41) and the shops (44 to 47) show the title only: "No map here".
+- **Cheats.** `--automap-cheats` sets the flags for the map's cheats (`reveal`, `items`, `creatures`, `secrets`,
+  `hints`). They show more only from M3 on (the fog) and M5 (items and creatures).
+
+### Settings
+
+The keys follow the renderer's pattern: `port_automap_set_option` and `port_automap_get_option` behind `set_option`
+and `render_get_option` (`port/render/render.c`). They are in `settings.ini` and the F1 menu's Map tab, and the
+command line wins over the file.
+
+| Key | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `automap` | 0, 1 | 0 | the automap at all (`--automap` sets it to 1) |
+| `automap_pause` | 0, 1 | 1 | the game holds still while the full map is open |
+| `automap_full_opacity` | 40..100 | 92 | the full map's background |
+| `automap_minimap` | 0, 1 | 1 | the corner minimap in play |
+| `automap_minimap_corner` | 0..3 | 0 | top right, bottom right, top left, bottom left |
+| `automap_minimap_size` | 10..45 | 24 | its side, in percent of the picture's height |
+| `automap_minimap_zoom` | 1..8 | 3 | blocks from its centre to its edge |
+| `automap_minimap_opacity` | 20..100 | 85 | the minimap's opacity |
+
+The map action is `map` in `[controls]` ([CONTROLS.md](CONTROLS.md)). A controller button bound to any action there
+(`map = M, Pad y`) is no longer the game's own (`port_controls_pad_reserved`).
+
 ## Options
 
 | Option | Meaning |
 | --- | --- |
+| `--automap` | the automap on (the `automap` key) |
+| `--automap-cheats` | the map's cheat flags on (see "The view") |
+| `--automap-shot full@VBLANK\|mini@VBLANK[,...]` | the full map opened (or the minimap waited for) once in play from that vblank; the window's picture written 4 pictures later as `DIR/amap_KIND_VBLANK.png`. Headless too; needs `--automap` |
+| `--automap-shot-dir DIR` | where (the same as `--ui-shot-dir`) |
+| `--automap-level N` | the level `--automap-shot`'s full map shows: 0 the player's, n above, -n below |
 | `--automap-dump DIR[@VBLANK]` | once in play (and not before VBLANK), every area's plan built from the disc as `DIR/area_NN.png` and `DIR/area_NN.txt`; then the player's area built from memory, which must match the disc's within 5% and have the player on a floor 1600 under his eye. Exits 1 if anything failed |
 
 The dump's picture is the top view, with screen up as +z. It shows each cell's highest open floor, lighter the
@@ -221,3 +274,17 @@ higher, coloured as follows:
   - the plan of area 12 built from memory matches the disc's, with the player on its floor.
 
   When the builder changes on purpose, look at the pictures, then write the new counts into the file.
+- `automap_shot_native` and `automap_shot_oracle` take the full map and the minimap in area 12, at 1280x720 over
+  the native renderer and at 800x600 over the oracle (the oracle's full map one level up, `--automap-level 1`).
+- `automap_off`: without `--automap` no plan is built and the map never opens.
+- `automap_keys` (events in `tools/kbm/automap_events.txt`, settings in `tools/kbm/automap_settings.ini`):
+  - M opens the full map, and W held while it is open does not move the player;
+  - PgDn and Escape go to the map: Escape closes it;
+  - the controller's Y, bound to the map in the settings file, opens it, and B closes it;
+  - F5 closes it.
+- `state_automap` and `state_automap_keys`: save state round trips. The first run has the map open (its pictures,
+  every cheat, the key events); the second loads its first state without the map and reaches the same second
+  state. The map and its keys change nothing in the game.
+- `menu_settings` also writes `automap` and `automap_minimap_corner` as the Map tab does.
+- The state comparison with PCSX-Redux (`tools/state-compare`, every schedule, `--port-only`) runs with
+  `--automap --automap-cheats` and pictures of both views, with either renderer. It must match as without them.

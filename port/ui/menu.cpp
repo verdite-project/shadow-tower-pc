@@ -4,7 +4,9 @@
 // The settings tabs are tables of Rows (menu_rows.h): each row is a settings-file key, changed live through
 // render_set_option and written into settings.ini at once. The Tools tab has the save states, the quick saves,
 // the teleport, the pictures-a-second readout and the renderer's debug view. The Controls tab is
-// menu_controls.cpp's.
+// menu_controls.cpp's. The Map tab has the automap's settings; the automap itself (port/ui/automap_view.cpp,
+// docs/AUTOMAP.md) is drawn in this menu's ImGui frame, under its windows, and its full map holds the input and the
+// game as the menu does.
 //
 // F1, or a controller's L3 + R3, opens and closes it; Escape, Start, or B with nothing open in the menu close it.
 // While it is open the game sees no input, the mouse cursor is shown, and the keyboard and the controller move
@@ -27,8 +29,10 @@
 #include "imgui.h"
 #include "imgui_internal.h" // (the context's windowing keys)
 
+#include "automap_view.h"
 #include "menu_rows.h"
 
+#include <port/automap.h>
 #include <port/menu.h>
 #include <port/platform.h>
 #include <port/quicksave.h>
@@ -84,14 +88,16 @@ Uint64 last_draw_ns;
 
 // ---- --ui-open, --ui-shot, --ui-set -------------------------------------------------------------------------------
 const char *open_tab_at_start;
+enum ShotKind { SHOT_MENU, SHOT_MAP_FULL, SHOT_MAP_MINI }; // --ui-shot's, --automap-shot's two
 struct Shot {
     char tab[32];
     unsigned int vblank;
+    ShotKind kind;
 };
 const int MAX_SHOTS = 16;
 Shot shots[MAX_SHOTS];
 int shot_count, shot_next;
-bool shot_opened;   // shots[shot_next]'s menu is open
+bool shot_opened;   // shots[shot_next]'s menu (or map) is open
 int shot_draws;     // pictures drawn since it opened
 const int SHOT_SETTLE = 4; // pictures before it is written (the windows' sizes settle in two)
 const char *shot_dir = ".";
@@ -265,6 +271,31 @@ const Row menu_rows[] = {
      200, 10, "%d%%"},
 };
 
+// the automap (port/automap/automap.c's keys, docs/AUTOMAP.md)
+const Choice map_corners[] = {{"Top right", "0"}, {"Bottom right", "1"}, {"Top left", "2"}, {"Bottom left", "3"}};
+
+const Row map_rows[] = {
+    {nullptr, "Automap", "", RowKind::heading},
+    {"automap", "Automap",
+     "A map of the areas as you walk them: the full map on the Map key (M, Controls tab), and a minimap in a "
+     "corner. Off: the PS1's game, no map.",
+     RowKind::toggle},
+    {"automap_pause", "Pause While Open", "The game holds still while the full map is open.", RowKind::toggle},
+    {"automap_full_opacity", "Full Map Opacity", "How much of the game shows through the full map (100: none).",
+     RowKind::slider, nullptr, 0, 40, 100, 5, "%d%%"},
+    {nullptr, "Minimap", "", RowKind::heading},
+    {"automap_minimap", "Minimap", "The map around you in a corner while you play (with the automap on).",
+     RowKind::toggle},
+    {"automap_minimap_corner", "Corner", "Where the minimap sits; the top corners keep clear of the game's gauges.",
+     RowKind::choice, map_corners, COUNT(map_corners)},
+    {"automap_minimap_size", "Size", "The minimap's side, in hundredths of the picture's height.", RowKind::slider,
+     nullptr, 0, 10, 45, 1, "%d%%"},
+    {"automap_minimap_zoom", "Range", "How far the minimap reaches from you, in the game's blocks (16 m each).",
+     RowKind::slider, nullptr, 0, 1, 8, 1, "%d"},
+    {"automap_minimap_opacity", "Opacity", "How much of the game shows through the minimap (100: none).",
+     RowKind::slider, nullptr, 0, 20, 100, 5, "%d%%"},
+};
+
 void tools_tab();
 
 const Tab tabs[] = {
@@ -273,6 +304,7 @@ const Tab tabs[] = {
     {"framerate", "Frame Rate", frame_rows, COUNT(frame_rows), nullptr},
     {"audio", "Audio", audio_rows, COUNT(audio_rows), nullptr},
     {"controls", "Controls", nullptr, 0, controls_tab},
+    {"map", "Map", map_rows, COUNT(map_rows), nullptr},
     {"tools", "Tools", nullptr, 0, tools_tab},
 };
 const int TAB_COUNT = COUNT(tabs);
@@ -346,6 +378,7 @@ void set_open(bool want) {
     is_open = want;
     ImGuiIO &io = ImGui::GetIO();
     if (is_open) {
+        port_automap_set_full_open(0); // (the menu over the full map: the map closes)
         io.ClearInputKeys();
         io.ClearInputMouse();
         focus_request = true;
@@ -856,7 +889,8 @@ void shot_write(unsigned int fbo, int w, int h) {
         std::memcpy(b, row, (size_t)w * 4);
     }
     char path[1100];
-    std::snprintf(path, sizeof path, "%s/ui_%s_%06u.png", shot_dir, shots[shot_next].tab, shots[shot_next].vblank);
+    std::snprintf(path, sizeof path, "%s/%s_%s_%06u.png", shot_dir, shots[shot_next].kind == SHOT_MENU ? "ui" : "amap",
+                  shots[shot_next].tab, shots[shot_next].vblank);
     if (render_write_png(path, rgba, w, h) == 0) {
         port_log("[menu] vblank %u: %dx%d, %s\n", port_vblank_count, w, h, path);
     } else {
@@ -917,7 +951,7 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
     }
     if (std::strcmp(arg, "--ui-open") == 0) {
         if (tab_index(next) < 0) {
-            std::fprintf(stderr, "--ui-open: no tab %s (display, graphics, framerate, audio, controls, tools)\n", next);
+            std::fprintf(stderr, "--ui-open: no tab %s (display, graphics, framerate, audio, controls, map, tools)\n", next);
             std::exit(1);
         }
         open_tab_at_start = next;
@@ -932,15 +966,37 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
             }
             *at = 0;
             if (tab_index(item) < 0) {
-                std::fprintf(stderr, "--ui-shot: no tab %s (display, graphics, framerate, audio, controls, tools)\n",
+                std::fprintf(stderr, "--ui-shot: no tab %s (display, graphics, framerate, audio, controls, map, tools)\n",
                              item);
                 std::exit(1);
             }
             std::snprintf(shots[shot_count].tab, sizeof shots[shot_count].tab, "%s", item);
             shots[shot_count].vblank = (unsigned int)std::strtoul(at + 1, nullptr, 10);
+            shots[shot_count].kind = SHOT_MENU;
             shot_count++;
         }
-    } else if (std::strcmp(arg, "--ui-shot-dir") == 0) {
+    } else if (std::strcmp(arg, "--automap-shot") == 0) {
+        char text[1024];
+        std::snprintf(text, sizeof text, "%s", next);
+        for (char *item = std::strtok(text, ","); item != nullptr; item = std::strtok(nullptr, ",")) {
+            char *at = std::strchr(item, '@');
+            if (at != nullptr) {
+                *at = 0;
+            }
+            if (at == nullptr || shot_count == MAX_SHOTS ||
+                (std::strcmp(item, "full") != 0 && std::strcmp(item, "mini") != 0)) {
+                std::fprintf(stderr, "--automap-shot wants full@VBLANK or mini@VBLANK[,...] (at most %d)\n",
+                             MAX_SHOTS);
+                std::exit(1);
+            }
+            std::snprintf(shots[shot_count].tab, sizeof shots[shot_count].tab, "%s", item);
+            shots[shot_count].vblank = (unsigned int)std::strtoul(at + 1, nullptr, 10);
+            shots[shot_count].kind = item[0] == 'f' ? SHOT_MAP_FULL : SHOT_MAP_MINI;
+            shot_count++;
+        }
+    } else if (std::strcmp(arg, "--automap-level") == 0) {
+        automap_view_set_test_level(std::atoi(next));
+    } else if (std::strcmp(arg, "--ui-shot-dir") == 0 || std::strcmp(arg, "--automap-shot-dir") == 0) {
         shot_dir = next;
     } else if (std::strcmp(arg, "--ui-set") == 0) {
         char text[1024];
@@ -969,11 +1025,15 @@ extern "C" int menu_parse_option(int argc, char **argv, int *i) {
 extern "C" const char *menu_usage(void) {
     return "the F1 menu (docs/F1_MENU.md):\n"
            "  --ui-open TAB     open the menu at the start on TAB (display, graphics, framerate, audio, controls,\n"
-           "                    tools)\n"
+           "                    map, tools)\n"
            "  --ui-shot TAB@VBLANK[,...]  open the menu on TAB at that vblank and write the window's picture, the menu\n"
            "                    over the game, as DIR/ui_TAB_VBLANK.png a few pictures later (headless too)\n"
            "  --ui-shot-dir DIR where --ui-shot writes (default .)\n"
-           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n";
+           "  --ui-set VBLANK:KEY=VALUE[,...]  change a setting at that vblank as the menu does (tests)\n"
+           "  --automap-shot full@VBLANK|mini@VBLANK[,...]  with --automap: open the full map (or wait for the\n"
+           "                    minimap) once in play from that vblank and write DIR/amap_KIND_VBLANK.png\n"
+           "  --automap-shot-dir DIR  the same as --ui-shot-dir\n"
+           "  --automap-level N the level --automap-shot's full map shows (0 the player's, n above, -n below)\n";
 }
 
 extern "C" int menu_init(void *sdl_window, void *sdl_gl_context, int es, int is_headless) {
@@ -1059,7 +1119,15 @@ extern "C" int menu_event(const void *sdl_event) {
         }
     }
     if (!is_open) {
-        return 0;
+        if (!port_automap_full_open()) {
+            return 0;
+        }
+        // the full map has the input (its own keys; the save states' close it and go on: automap_view_event)
+        bool taken = automap_view_event(e);
+        if (port_automap_full_open()) {
+            ImGui_ImplSDL3_ProcessEvent(e); // (its mouse: drag and wheel)
+        }
+        return taken ? 1 : 0;
     }
     // F11 / Alt+Enter still switch fullscreen (platform_sdl.c's)
     if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) &&
@@ -1072,20 +1140,29 @@ extern "C" int menu_event(const void *sdl_event) {
 }
 
 extern "C" unsigned int menu_pad_filter(unsigned int held) {
+    static bool map_was_open;
     if (is_open) {
         return 0;
+    }
+    if (port_automap_full_open()) {
+        map_was_open = true;
+        return 0;
+    }
+    if (map_was_open) { // (the buttons held as the map closed are the game's once let go, as the menu's)
+        map_was_open = false;
+        held_at_close = held;
     }
     held_at_close &= held; // (a button let go is the game's again)
     return held & ~held_at_close;
 }
 
 extern "C" int menu_holds_input(void) {
-    return is_open ? 1 : 0;
+    return is_open || port_automap_full_open() ? 1 : 0;
 }
 
 extern "C" int menu_paused(void) {
-    return is_open && !headless && shot_count == 0 && int_of("menu_pause") != 0 && !port_state_pending() &&
-           port_quick_wanted() == PORT_QUICK_NONE;
+    bool held = (is_open && int_of("menu_pause") != 0) || (port_automap_full_open() && port_automap.pause);
+    return held && !headless && shot_count == 0 && !port_state_pending() && port_quick_wanted() == PORT_QUICK_NONE;
 }
 
 extern "C" void menu_vblank(void) {
@@ -1096,9 +1173,20 @@ extern "C" void menu_vblank(void) {
     if (!ready || shot_next >= shot_count || shot_opened || port_vblank_count < shots[shot_next].vblank) {
         return;
     }
-    tab_request = tab_index(shots[shot_next].tab);
-    help_shown = help_text = nullptr;
-    set_open(true);
+    if (shots[shot_next].kind == SHOT_MAP_FULL) { // (once in play: until then it does not open)
+        port_automap_set_full_open(1);
+        if (!port_automap_full_open()) {
+            return;
+        }
+    } else if (shots[shot_next].kind == SHOT_MAP_MINI) {
+        if (!automap_view_visible()) {
+            return;
+        }
+    } else {
+        tab_request = tab_index(shots[shot_next].tab);
+        help_shown = help_text = nullptr;
+        set_open(true);
+    }
     shot_opened = true;
     shot_draws = 0;
 }
@@ -1115,7 +1203,8 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
     }
     last_draw_ns = now;
     bool fps = int_of("show_fps") != 0;
-    if (!is_open && !fps) {
+    bool map = automap_view_visible();
+    if (!is_open && !fps && !map && !shot_opened) {
         return;
     }
     float scale = wanted_scale(h);
@@ -1132,6 +1221,9 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
     }
     ImGui::NewFrame();
     help_text = nullptr;
+    if (map) {
+        automap_view_draw((float)w, (float)h); // (under the menu's windows)
+    }
     if (is_open) {
         draw_menu(w, h);
     }
@@ -1153,6 +1245,9 @@ extern "C" void menu_draw(unsigned int fbo, int w, int h) {
     if (shot_opened && ++shot_draws >= SHOT_SETTLE) {
         shot_write(fbo, w, h);
         shot_opened = false;
+        if (shots[shot_next].kind == SHOT_MAP_FULL) {
+            port_automap_set_full_open(0);
+        }
         shot_next++;
         if (shot_next >= shot_count || shots[shot_next].vblank > port_vblank_count + 1) {
             set_open(false);
