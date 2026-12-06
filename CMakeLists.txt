@@ -482,6 +482,7 @@ add_library(st_platform STATIC
     port/platform/images.c
     port/platform/lz4_block.c
     port/platform/memory.c
+    port/platform/names.c
     port/platform/osd.c
     port/platform/keys.c
     port/platform/quicksave.c
@@ -589,6 +590,11 @@ target_compile_options(st_state_tool PRIVATE -Wall -Wextra)
 add_executable(st_osd_test port/platform/tests/test_osd.c port/platform/osd.c)
 target_include_directories(st_osd_test PRIVATE port/include)
 add_test(NAME st_osd_test COMMAND st_osd_test)
+# the names decoder (port/platform/names.c, docs/NAMES.md) on a made-up STAT.T; st_names_disc below
+add_executable(st_names_test port/platform/tests/test_names.c port/platform/names.c port/platform/disc.c)
+target_include_directories(st_names_test PRIVATE port/include)
+target_compile_options(st_names_test PRIVATE -Wall -Wextra)
+add_test(NAME st_names_test COMMAND st_names_test)
 # the native renderer's core (port/render/tests): ordering, batching, VRAM dirty tiles, tick factors
 # without GL; then, on a hidden GL context, synthetic records drawn natively at 1x in the PS1 look
 # against the same primitives drawn by the oracle, per path (skipped, 77, where no GL context opens)
@@ -644,6 +650,11 @@ function(st_disc_test name)
         set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: needs the retail disc")
     endif()
 endfunction()
+# the game's names off the disc (port/platform/names.c): known names, no unknown glyph, the glyph
+# tables line up with the disc's fonts; the list in test_names/names.txt
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test_names)
+st_disc_test(st_names_disc COMMAND st_names_test --disc ${ST_TEST_DISC} --dump ${CMAKE_BINARY_DIR}/test_names/names.txt)
+st_disc_test(dump_names COMMAND shadowtower --disc ${ST_TEST_DISC} --dump-names ${CMAKE_BINARY_DIR}/test_names/names_cli.txt)
 st_disc_test(boot_headless COMMAND shadowtower --disc ${ST_TEST_DISC} --headless --no-audio --skip-frontend --frames 300
     --max-vblanks 20000)
 # the renderers (docs/M2_CORE.md): the oracle and the native renderer each boot and draw; the native
