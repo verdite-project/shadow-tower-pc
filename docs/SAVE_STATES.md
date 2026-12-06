@@ -158,8 +158,13 @@ in a state).
 A quick save is the game's own save data: the `StSaveData` image `save_pack_data` fills for the
 memory card (the area, the player's position and heading, HP and MP, stats, items, equipment, the
 world's flags), behind a small PC header (`quicksave.c`: magic `STQUICK`, the vblank, the build,
-the area and position for the message). Taking one changes nothing in the game (the first card
-save's `save_id`, drawn from VSync and `rand()`, is put back).
+the area and position for the message). Like the card saves (the save point, the save prompt), it
+first records the area the player is in (`area_save_snapshot`: its creatures killed, ground items
+taken, doors opened), from which a load counts the area list's kill percentages. Taking one changes
+nothing in the game (that record and the first card save's `save_id`, drawn from VSync and
+`rand()`, are put back). Quick saves made before 2026-12-05 lack the record of the area they were
+taken in: their image loads that area as it was when the player last entered it (or saved on a
+card), with its kills since then at 0%.
 
 F4 loads it the way the pause menu's "Load data" does after its card screen (`player_update`):
 the sound sources stopped, the save unpacked, the fades, the equipment reloaded, the area loaded
@@ -221,7 +226,7 @@ With `ST_TEST_DISC` (docs/BUILDING.md, "Tests"):
 - `state_keys`: F5 in play, then F7 in the boot movie and F2 after it, by `--press`.
 - `quick_image` (`cmake/quick_round_trip.cmake`): a quick save in area 3, loaded from its image in
   a new run, puts the player back in area 3 where it was; asked for in the title, it goes
-  straight into the game.
+  straight into the game; its image holds area 3 as the game records it on leaving the area.
 - `st_osd_test`: the on-screen line.
 
 The state-compare schedules, `s_end` and the front-end comparisons match as before

@@ -8,9 +8,11 @@
  * the point of the frame where a warp object's door (objects_update) or the pause menu's load
  * (player_update) would have run, it:
  *
- * - saves: save_pack_data into an image, as the card save does, without its side effect on
- *   game_progress.save_id (the first save draws one from VSync and rand: undone, so a quick save
- *   changes nothing in the game);
+ * - saves: save_pack_data into an image, as the card save does, without its side effects: the
+ *   card save first records the area the player is in (area_save_snapshot: its creatures killed,
+ *   ground items taken, doors opened, in game_progress, which save_pack_data copies and from which
+ *   save_unpack_data counts the area list's kills), and the first save draws game_progress.save_id
+ *   from VSync and rand; both are undone, so a quick save changes nothing in the game;
  * - loads an image: save_unpack_data, then the pause menu's steps after a card load
  *   (player_update, src/game/player/player_update.c: the sound objects stopped, the equipment
  *   reloaded, the area loaded blocking, the motion stopped), as the game does when "Load data" is
@@ -26,6 +28,7 @@
 #include <game/core/data.h>
 #include <game/cd/cd.h>
 #include <game/area/area.h>
+#include <game/area/area_ids.h>
 #include <game/effect/effect.h>
 #include <game/input/pad.h>
 #include <game/menu/menu.h>
@@ -78,13 +81,59 @@ static const char *not_now(int kind) {
     return NULL;
 }
 
+/* game_progress's rows for one area, the ones area_save_snapshot writes */
+typedef struct {
+    u32 creatures_gone[2];
+    u32 ground_items_gone[1];
+    u32 objects_removed[8];
+    u32 objects_unlocked[8];
+    u32 objects_finished[8];
+} AreaRows;
+
+/* copies an area's rows out of game_progress (to_game 0) or back into it (1) */
+static void area_rows_copy(AreaRows *rows, int area, int to_game) {
+    struct {
+        void *game, *copy;
+        unsigned int size;
+    } row[] = {
+        {game_progress.creatures_gone[area], rows->creatures_gone, sizeof(rows->creatures_gone)},
+        {game_progress.ground_items_gone[area], rows->ground_items_gone, sizeof(rows->ground_items_gone)},
+        {game_progress.objects_removed[area], rows->objects_removed, sizeof(rows->objects_removed)},
+        {game_progress.objects_unlocked[area], rows->objects_unlocked, sizeof(rows->objects_unlocked)},
+        {game_progress.objects_finished[area], rows->objects_finished, sizeof(rows->objects_finished)},
+    };
+    unsigned int i;
+
+    for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+        if (to_game) {
+            memcpy(row[i].game, row[i].copy, row[i].size);
+        } else {
+            memcpy(row[i].copy, row[i].game, row[i].size);
+        }
+    }
+}
+
 static void quick_save(void) {
     PortQuickInfo info;
+    AreaRows rows;
     s32 save_id = game_progress.save_id;
     unsigned int seed = port_rand_state();
+    int area = area_state.loaded_area;
+    int snapshot = area >= 0 && area < AREAS;
 
     memset(&image, 0, sizeof(image));
+    /* The card saves record the area first (the save point, player_examine; the save prompt,
+     * menu_save_prompt_run): without it the image holds the area as it was when the player last
+     * came in, its kills (the area list's percentage), items taken and doors opened since then lost
+     * on loading the image. */
+    if (snapshot) {
+        area_rows_copy(&rows, area, 0);
+        area_save_snapshot(area);
+    }
     save_pack_data(&image, 0);
+    if (snapshot) {
+        area_rows_copy(&rows, area, 1);
+    }
     /* a first save draws its id from VSync and rand(): the game is left as it was */
     game_progress.save_id = save_id;
     port_rand_seed(seed);
